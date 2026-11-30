@@ -9,6 +9,7 @@ import {
   seedSignerOverageEligibility,
   seedSignerSpendableBalance,
 } from "@/lib/oidc/signer-balance-gate";
+import { __setBalanceAuthorityForTests } from "@/lib/clearinghouse/authority";
 import { __setTryAutoTopUpIfEnabledForTests } from "@/lib/stripe/auto-topup";
 
 function identity(subject: string): UsageIdentity {
@@ -33,8 +34,10 @@ function withOpenMeterConfigured(t: test.TestContext) {
     else process.env.OPENMETER_TEST_LIVE = prevLive;
     __resetSignerBalanceCachesForTests();
     __setTryAutoTopUpIfEnabledForTests(null);
+    __setBalanceAuthorityForTests(null);
   });
 
+  __setBalanceAuthorityForTests(async () => "openmeter");
   process.env.OPENMETER_URL = "https://us.api.konghq.com/v3/openmeter";
   process.env.OPENMETER_API_KEY = "om_test_key";
   process.env.OPENMETER_TEST_LIVE = "1";
@@ -225,6 +228,68 @@ test("buildSignerBalanceCheck prefers auto-top-up over overage when both apply",
   });
   assert.ok(result && typeof result === "object" && "expiry" in result);
   assert.equal(topUpCalls, 1);
+});
+
+function authorize(check: NonNullable<ReturnType<typeof buildSignerBalanceCheck>>, subject: string) {
+  return check({
+    identity: identity(subject),
+    expiry: Math.floor(Date.now() / 1000) + 60,
+    payload: {},
+    request: new Request("http://localhost/authorize"),
+  });
+}
+
+test("buildSignerBalanceCheck never auto-tops-up or extends overage for an M4 app", async (t) => {
+  withOpenMeterConfigured(t);
+  __setBalanceAuthorityForTests(async () => "m4");
+  let topUpCalls = 0;
+  __setTryAutoTopUpIfEnabledForTests(async () => {
+    topUpCalls += 1;
+    return { status: "charged", paymentIntentId: "pi_never", grantedUsdMicros: "10000000" };
+  });
+  seedSignerSpendableBalance("app_test_overage", "eu_m4", "0");
+  seedSignerOverageEligibility("app_test_overage", "eu_m4", true);
+
+  const check = buildSignerBalanceCheck();
+  assert.ok(check);
+  await assert.rejects(
+    async () => authorize(check, "eu_m4"),
+    (err: unknown) => err instanceof WebhookError && err.status === 483,
+  );
+  assert.equal(topUpCalls, 0);
+});
+
+test("buildSignerBalanceCheck fails closed when the balance authority cannot be read", async (t) => {
+  withOpenMeterConfigured(t);
+  __setBalanceAuthorityForTests(async () => {
+    throw new Error("db down");
+  });
+  let topUpCalls = 0;
+  __setTryAutoTopUpIfEnabledForTests(async () => {
+    topUpCalls += 1;
+    return { status: "skipped", reason: "test" };
+  });
+  seedSignerSpendableBalance("app_test_overage", "eu_authority_down", "0");
+  const check = buildSignerBalanceCheck();
+  assert.ok(check);
+  await assert.rejects(
+    async () => authorize(check, "eu_authority_down"),
+    (err: unknown) => err instanceof WebhookError && err.status !== 483,
+  );
+  assert.equal(topUpCalls, 0);
+});
+
+test("buildSignerBalanceCheck does not authorize on funding_pending, even when overage eligible", async (t) => {
+  withOpenMeterConfigured(t);
+  __setTryAutoTopUpIfEnabledForTests(async () => ({ status: "funding_pending", paymentIntentId: "pi_pending" }));
+  seedSignerSpendableBalance("app_test_overage", "eu_pending", "0");
+  seedSignerOverageEligibility("app_test_overage", "eu_pending", true);
+  const check = buildSignerBalanceCheck();
+  assert.ok(check);
+  await assert.rejects(
+    async () => authorize(check, "eu_pending"),
+    (err: unknown) => err instanceof WebhookError && err.status === 483,
+  );
 });
 
 test("__resetSignerBalanceCachesForTests is test-only", () => {

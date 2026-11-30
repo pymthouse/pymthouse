@@ -448,6 +448,102 @@ async function enforceMintSoftNegativeOrOverage(input: {
   });
 }
 
+/**
+ * Spendable gate for a mint: auto-top-up, then soft-negative/overage, then
+ * the plain allowance gate. M4 apps skip the first two entirely: their
+ * prepaid payments fund the clearinghouse, never this OpenMeter balance.
+ * Throws MintUserSignerTokenError when the mint must be refused.
+ */
+export async function enforceMintSpendable(input: {
+  publicClientId: string;
+  provisionExternalUserId: string;
+  identity: Awaited<ReturnType<typeof resolveOpenMeterBillingIdentity>>;
+  allowance: TrialCreditBalance | null;
+  gateSubject: string;
+}): Promise<{ allowsOverageInvoicing: boolean }> {
+  // M4 apps: prepaid payments fund the clearinghouse, never this OpenMeter
+  // balance, so neither auto-top-up (it would recharge the card on every
+  // mint) nor overage/soft-negative credit applies. The plain gate remains.
+  const m4App = await mintBalanceAuthorityIsM4(input.publicClientId);
+  const { resolveAllowsOverageInvoicing } = await import(
+    "@/lib/billing/overage-invoicing"
+  );
+  const allowsOverageInvoicing = m4App
+    ? false
+    : await resolveAllowsOverageInvoicing({
+        clientId: input.publicClientId,
+        externalUserId: input.provisionExternalUserId,
+        identity: input.identity,
+      });
+  const spendableMicros = BigInt(input.allowance?.balanceUsdMicros ?? "0");
+
+  if (isHostedAdminClientAvailable() && spendableMicros <= 0n && !m4App) {
+    const { tryAutoTopUpIfEnabled } = await import("@/lib/stripe/auto-topup");
+    let topped: Awaited<ReturnType<typeof tryAutoTopUpIfEnabled>> | null = null;
+    try {
+      topped = await tryAutoTopUpIfEnabled({
+        publicClientId: input.publicClientId,
+        externalUserId: input.provisionExternalUserId,
+      });
+    } catch (err) {
+      console.warn(
+        `[mint] auto-top-up failed subject=${input.provisionExternalUserId}:`,
+        err,
+      );
+    }
+    if (topped?.status === "charged") {
+      seedSignerSpendableBalance(
+        input.publicClientId,
+        input.gateSubject,
+        topped.grantedUsdMicros,
+      );
+      enforceMintAllowanceGate(
+        {
+          hasAccess: true,
+          balanceUsdMicros: topped.grantedUsdMicros,
+          consumedUsdMicros: input.allowance?.consumedUsdMicros ?? "0",
+          lifetimeGrantedUsdMicros: topped.grantedUsdMicros,
+        },
+        { allowsOverageInvoicing },
+      );
+    } else if (topped?.status === "funding_pending") {
+      // Charged, but nothing is spendable until the webhook credits it.
+      enforceMintAllowanceGate(input.allowance, {
+        allowsOverageInvoicing: false,
+        reason: "overage_not_available",
+      });
+    } else {
+      await enforceMintSoftNegativeOrOverage({
+        publicClientId: input.publicClientId,
+        // Debt / invoice / PM use the integrator id — not gateSubject
+        // (`eu_…` live / `sbx_eu_…` sandbox).
+        lookupExternalUserId: input.provisionExternalUserId,
+        allowance: input.allowance,
+        allowsOverageInvoicing,
+        spendableMicros,
+      });
+    }
+  } else {
+    enforceMintAllowanceGate(input.allowance, { allowsOverageInvoicing });
+  }
+  return { allowsOverageInvoicing };
+}
+
+/** Fails closed (503) so an unreadable authority never reaches a card charge. */
+async function mintBalanceAuthorityIsM4(publicClientId: string): Promise<boolean> {
+  const { isM4BalanceApp } = await import("@/lib/clearinghouse/authority");
+  try {
+    return await isM4BalanceApp(publicClientId);
+  } catch (err) {
+    throw new MintUserSignerTokenError(
+      "billing_unavailable",
+      `Balance authority could not be read: ${err instanceof Error ? err.message : String(err)}`,
+      503,
+      "billing_unavailable",
+    );
+  }
+}
+
 export async function mintSignerJwtForExternalUser(input: {
   publicClientId: string;
   developerAppId: string;
@@ -481,60 +577,14 @@ export async function mintSignerJwtForExternalUser(input: {
     provisionExternalUserId,
     identity,
   });
-  const { resolveAllowsOverageInvoicing } = await import(
-    "@/lib/billing/overage-invoicing"
-  );
-  const allowsOverageInvoicing = await resolveAllowsOverageInvoicing({
-    clientId: input.publicClientId,
-    externalUserId: provisionExternalUserId,
-    identity,
-  });
-  const spendableMicros = BigInt(allowance?.balanceUsdMicros ?? "0");
   const gateSubject = signerBalanceGateSubject(identity, provisionExternalUserId);
-
-  if (isHostedAdminClientAvailable() && spendableMicros <= 0n) {
-    const { tryAutoTopUpIfEnabled } = await import("@/lib/stripe/auto-topup");
-    let topped: Awaited<ReturnType<typeof tryAutoTopUpIfEnabled>> | null = null;
-    try {
-      topped = await tryAutoTopUpIfEnabled({
-        publicClientId: input.publicClientId,
-        externalUserId: provisionExternalUserId,
-      });
-    } catch (err) {
-      console.warn(
-        `[mint] auto-top-up failed subject=${provisionExternalUserId}:`,
-        err,
-      );
-    }
-    if (topped?.status === "charged") {
-      seedSignerSpendableBalance(
-        input.publicClientId,
-        gateSubject,
-        topped.grantedUsdMicros,
-      );
-      enforceMintAllowanceGate(
-        {
-          hasAccess: true,
-          balanceUsdMicros: topped.grantedUsdMicros,
-          consumedUsdMicros: allowance?.consumedUsdMicros ?? "0",
-          lifetimeGrantedUsdMicros: topped.grantedUsdMicros,
-        },
-        { allowsOverageInvoicing },
-      );
-    } else {
-      await enforceMintSoftNegativeOrOverage({
-        publicClientId: input.publicClientId,
-        // Debt / invoice / PM use the integrator id — not gateSubject
-        // (`eu_…` live / `sbx_eu_…` sandbox).
-        lookupExternalUserId: provisionExternalUserId,
-        allowance,
-        allowsOverageInvoicing,
-        spendableMicros,
-      });
-    }
-  } else {
-    enforceMintAllowanceGate(allowance, { allowsOverageInvoicing });
-  }
+  const { allowsOverageInvoicing } = await enforceMintSpendable({
+    publicClientId: input.publicClientId,
+    provisionExternalUserId,
+    identity,
+    allowance,
+    gateSubject,
+  });
   // Warm the live webhook overage cache so mid-stream reauth matches mint.
   seedSignerOverageEligibility(
     input.publicClientId,

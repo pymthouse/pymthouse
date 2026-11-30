@@ -1,8 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
+import { __setBalanceAuthorityForTests } from "@/lib/clearinghouse/authority";
+import { __setTryAutoTopUpIfEnabledForTests } from "@/lib/stripe/auto-topup";
+
 import {
   enforceMintAllowanceGate,
+  enforceMintSpendable,
   isM2mOwnerSignJobRequest,
   isMintUserSignerTokenRequest,
   mintAllowanceGateDecision,
@@ -230,4 +234,78 @@ test("enforceMintAllowanceGate throws billing_unavailable when allowance is null
       process.env.OPENMETER_TEST_LIVE = previousLive;
     }
   }
+});
+
+function withHostedOpenMeter(t: test.TestContext) {
+  const prev = {
+    url: process.env.OPENMETER_URL,
+    key: process.env.OPENMETER_API_KEY,
+    live: process.env.OPENMETER_TEST_LIVE,
+  };
+  t.after(() => {
+    for (const [name, value] of [
+      ["OPENMETER_URL", prev.url],
+      ["OPENMETER_API_KEY", prev.key],
+      ["OPENMETER_TEST_LIVE", prev.live],
+    ] as const) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    __setBalanceAuthorityForTests(null);
+    __setTryAutoTopUpIfEnabledForTests(null);
+  });
+  process.env.OPENMETER_URL = "https://us.api.konghq.com/v3/openmeter";
+  process.env.OPENMETER_API_KEY = "om_test_key";
+  process.env.OPENMETER_TEST_LIVE = "1";
+}
+
+const zeroAllowance = {
+  hasAccess: true,
+  balanceUsdMicros: "0",
+  consumedUsdMicros: "0",
+  lifetimeGrantedUsdMicros: "0",
+};
+
+test("enforceMintSpendable never auto-tops-up an M4 app and refuses at zero", async (t) => {
+  withHostedOpenMeter(t);
+  __setBalanceAuthorityForTests(async () => "m4");
+  let topUpCalls = 0;
+  __setTryAutoTopUpIfEnabledForTests(async () => {
+    topUpCalls += 1;
+    return { status: "charged", paymentIntentId: "pi_never", grantedUsdMicros: "10000000" };
+  });
+  await assert.rejects(
+    enforceMintSpendable({
+      publicClientId: "app_m4",
+      provisionExternalUserId: "user_1",
+      identity: {} as Parameters<typeof enforceMintSpendable>[0]["identity"],
+      allowance: zeroAllowance,
+      gateSubject: "eu_user_1",
+    }),
+    (err: unknown) => err instanceof MintUserSignerTokenError && err.status === 402,
+  );
+  assert.equal(topUpCalls, 0);
+});
+
+test("enforceMintSpendable fails closed with 503 when the authority cannot be read", async (t) => {
+  withHostedOpenMeter(t);
+  __setBalanceAuthorityForTests(async () => {
+    throw new Error("db down");
+  });
+  let topUpCalls = 0;
+  __setTryAutoTopUpIfEnabledForTests(async () => {
+    topUpCalls += 1;
+    return { status: "skipped", reason: "test" };
+  });
+  await assert.rejects(
+    enforceMintSpendable({
+      publicClientId: "app_m4",
+      provisionExternalUserId: "user_1",
+      identity: {} as Parameters<typeof enforceMintSpendable>[0]["identity"],
+      allowance: zeroAllowance,
+      gateSubject: "eu_user_1",
+    }),
+    (err: unknown) => err instanceof MintUserSignerTokenError && err.status === 503,
+  );
+  assert.equal(topUpCalls, 0);
 });

@@ -19,6 +19,7 @@ import {
   resolveSoftNegativeGate,
   softNegativeDenyReason,
 } from "@/lib/billing/soft-negative-gate";
+import { isM4BalanceApp } from "@/lib/clearinghouse/authority";
 import { isHostedAdminClientAvailable } from "@/lib/openmeter/admin-client";
 import {
   signerSpendableCacheSubject,
@@ -26,7 +27,10 @@ import {
 } from "@/lib/openmeter/billing-identity";
 import { getSpendableUsdMicros } from "@/lib/openmeter/spendable-allowance";
 import { sanitizeForLog } from "@/lib/sanitize-for-log";
-import { tryAutoTopUpIfEnabled } from "@/lib/stripe/auto-topup";
+import {
+  tryAutoTopUpIfEnabled,
+  type AutoTopUpResult,
+} from "@/lib/stripe/auto-topup";
 
 const DEFAULT_EXPIRY_TTL_SECONDS = 60;
 const DEFAULT_BALANCE_CACHE_TTL_SECONDS = 20;
@@ -177,6 +181,15 @@ export function __resetSignerBalanceCachesForTests(): void {
   sharedOverageCache = null;
 }
 
+function insufficientBalance(reason: BillingReason): WebhookError {
+  // The webhook wire has no separate machine field beyond `code`, which
+  // go-livepeer matches on, so the reason has to ride in the message.
+  return new WebhookError(BILLING_REASON_MESSAGE[reason], {
+    status: REMOTE_SIGNER_HTTP_STATUS.INSUFFICIENT_BALANCE,
+    code: REMOTE_SIGNER_ERROR_CODE.INSUFFICIENT_BALANCE,
+  });
+}
+
 async function identityAllowsOverage(identity: UsageIdentity): Promise<boolean> {
   const cacheSubject = signerSpendableCacheSubject(identity.usage_subject);
   const lookupSubject = signerSpendableLookupSubject(identity.usage_subject);
@@ -244,11 +257,32 @@ export function buildSignerBalanceCheck(): BalanceCheck | undefined {
         ctx.identity.usage_subject,
       );
 
+      // M4 apps: prepaid payments fund the clearinghouse, never this
+      // OpenMeter balance, so auto-top-up would recharge the card on every
+      // request and overage would extend credit M4 never sees. Deny instead.
+      let m4App: boolean;
+      try {
+        m4App = await isM4BalanceApp(ctx.identity.client_id);
+      } catch (err) {
+        console.warn(
+          `[remote-signer] balance authority lookup failed client_id=${sanitizeForLog(ctx.identity.client_id)}:`,
+          sanitizeForLog(err),
+        );
+        throw new WebhookError("billing balance lookup failed", {
+          status: REMOTE_SIGNER_HTTP_STATUS.BILLING_UNAVAILABLE,
+          code: REMOTE_SIGNER_ERROR_CODE.BILLING_UNAVAILABLE,
+        });
+      }
+      if (m4App) {
+        throw insufficientBalance("overage_not_available");
+      }
+
       // Match mint: try auto-top-up before soft-negative overage. Users with a
       // saved card are overage-eligible, which would otherwise skip reload and
       // only raise pending_usage / mid-cycle invoices.
+      let topped: AutoTopUpResult | null = null;
       try {
-        const topped = await tryAutoTopUpIfEnabled({
+        topped = await tryAutoTopUpIfEnabled({
           publicClientId: ctx.identity.client_id,
           externalUserId: lookupSubject,
         });
@@ -270,6 +304,10 @@ export function buildSignerBalanceCheck(): BalanceCheck | undefined {
           `[remote-signer] auto-top-up failed client_id=${sanitizeForLog(ctx.identity.client_id)} subject=${sanitizeForLog(ctx.identity.usage_subject)}:`,
           sanitizeForLog(err),
         );
+      }
+      if (topped?.status === "funding_pending") {
+        // Charged, but nothing is spendable until the webhook credits it.
+        throw insufficientBalance("overage_not_available");
       }
 
       let allowsOverage = false;
