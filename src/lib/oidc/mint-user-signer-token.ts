@@ -6,6 +6,7 @@ import { developerApps, oidcClients } from "@/db/schema";
 import { validateClientSecret } from "@/lib/oidc/clients";
 import { ACCESS_TOKEN_JWT_TYP, ensureSigningKey } from "@/lib/oidc/jwks";
 import { getIssuer } from "@/lib/oidc/issuer-urls";
+import { usesBatteriesSigner } from "@/lib/oidc/batteries-signer";
 import { AppActivationError } from "@/lib/activation/app-activation";
 import {
   BILLING_REASON_MESSAGE,
@@ -453,6 +454,13 @@ export async function mintSignerJwtForExternalUser(input: {
   developerAppId: string;
   externalUserId: string;
 }) {
+  if (usesBatteriesSigner()) {
+    throw new MintUserSignerTokenError(
+      "allocation_key_required",
+      "The worker must sign with the end user's M4 allocation key.",
+      409,
+    );
+  }
   const externalUserId = input.externalUserId.trim();
   if (!externalUserId) {
     throw new MintUserSignerTokenError(
