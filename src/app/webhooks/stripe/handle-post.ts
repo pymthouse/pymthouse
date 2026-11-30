@@ -6,6 +6,7 @@ import {
 } from "@/lib/openmeter/app-user-payment-method";
 import { grantAllowanceUsdMicros } from "@/lib/openmeter/grant-allowance";
 import { sanitizeForLog } from "@/lib/sanitize-for-log";
+import { getProviderAppByClientId } from "@/lib/provider-apps";
 import { InvalidPayment, fundVerifiedPrepaid } from "@/lib/stripe/m4-payment";
 import { parseM4Prepaid } from "@/lib/stripe/m4-prepaid-event";
 import {
@@ -13,6 +14,7 @@ import {
   appLivemodeMatchesWebhookPlane,
   applyConnectedAccountWebhookUpdate,
   findAppUserStripeCustomerByStripeId,
+  resolveMerchantConnectAccountPlane,
 } from "@/lib/stripe/merchant-connect";
 import {
   merchantActiveConnectedAccountMatches,
@@ -809,11 +811,19 @@ export async function handleStripeWebhookPost(
     if (prepaid) {
       const { payment, owner } = prepaid;
       const account = stripeEventAccount(rawBody);
-      if (owner === Boolean(account)) throw new InvalidPayment("Payment account does not match the recipient");
-      const denied = await authorizeLegacyAutoTopUpTenancy({
-        rawBody, secretKind, clientId: payment.clientId, externalUserId: payment.endUserId, livemode,
-      });
-      if (denied) return denied;
+      if (owner) {
+        if (account) throw new InvalidPayment("A connected account cannot credit an owner wallet");
+        const denied = await authorizeLegacyAutoTopUpTenancy({
+          rawBody, secretKind, clientId: payment.clientId, externalUserId: payment.endUserId, livemode,
+        });
+        if (denied) return denied;
+      } else {
+        if (!account || secretKind !== "connect") throw new InvalidPayment("A Connect-signed payment is required");
+        // Stripe metadata carries the public OIDC client. Connect registrations belong to developer_apps.id.
+        const app = await getProviderAppByClientId(payment.clientId);
+        const plane = app && await resolveMerchantConnectAccountPlane(app.id, account);
+        if (!plane || plane.livemode !== livemode) throw new InvalidPayment("Payment account or Stripe plane mismatch");
+      }
       await fundVerifiedPrepaid(payment);
       return NextResponse.json({ received: true, credited: true, paymentIntentId: payment.sourcePaymentId });
     }

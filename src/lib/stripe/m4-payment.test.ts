@@ -4,10 +4,9 @@ import test from "node:test";
 import { eq } from "drizzle-orm";
 
 import { db } from "@/db";
-import { users, oidcClients, developerApps, clearinghousePaymentRoutes as routes, clearinghousePrepaidReceipts as receipts } from "@/db/schema";
+import { users, oidcClients, developerApps, appBillingConfig, appStripeConnectAccounts,
+  clearinghousePaymentRoutes as routes, clearinghousePrepaidReceipts as receipts } from "@/db/schema";
 import { handleStripeWebhookPost } from "@/app/webhooks/stripe/handle-post";
-import { __setResolveAppLivemodeForWebhookForTests } from "./merchant-connect";
-import { __setMerchantTopUpAccountMatchesForTests } from "./topup-ownership";
 import { InvalidPayment, prepaidMetadata } from "./m4-payment";
 import { parseM4Prepaid } from "./m4-prepaid-event";
 
@@ -47,19 +46,23 @@ test("signed Checkout and PI deliveries share durable grant and conditional allo
   await db.insert(users).values({ id, oauthSubject: id, oauthProvider: "bootstrap" });
   await db.insert(oidcClients).values({ id, clientId: route.clientId, displayName: id, redirectUris: "[]" });
   await db.insert(developerApps).values({ id, ownerId: id, name: id, oidcClientId: id });
+  const sandboxAccount = "acct_sandbox_" + id;
+  const liveAccount = "acct_live_" + id;
+  await db.insert(appBillingConfig).values({ id, clientId: route.appId, billingMode: "merchant",
+    stripeLivemode: false, stripeConnectedAccountId: sandboxAccount });
+  await db.insert(appStripeConnectAccounts).values({ id, clientId: route.appId, livemode: true,
+    stripeConnectedAccountId: liveAccount });
   await db.insert(routes).values(route);
   t.after(async () => {
     await db.delete(receipts).where(eq(receipts.appId, id));
     await db.delete(routes).where(eq(routes.appId, id));
+    await db.delete(appStripeConnectAccounts).where(eq(appStripeConnectAccounts.clientId, id));
+    await db.delete(appBillingConfig).where(eq(appBillingConfig.clientId, id));
     await db.delete(developerApps).where(eq(developerApps.id, id));
     await db.delete(oidcClients).where(eq(oidcClients.id, id));
     await db.delete(users).where(eq(users.id, id));
-    __setResolveAppLivemodeForWebhookForTests(null);
-    __setMerchantTopUpAccountMatchesForTests(null);
   });
-  __setMerchantTopUpAccountMatchesForTests(async () => true);
-  __setResolveAppLivemodeForWebhookForTests(async () => false);
-  const adminToken = randomUUID(), tenantToken = randomUUID(), webhookSecret = randomUUID();
+  const adminToken = randomUUID(), tenantToken = randomUUID(), webhookSecret = randomUUID(), platformSecret = randomUUID();
   Object.assign(process.env, { PYMTHOUSE_PAYMENT_BRIDGE: "m4", M4_PUBLIC_URL: "http://public.invalid",
     M4_PRIVATE_URL: "http://private.invalid", M4_ADMIN_TOKEN: adminToken, M4_TENANT_TOKENS: JSON.stringify({ [route.grantId]: tenantToken }) });
   const actor = { tenant_id: route.grantId, grant_id: route.grantId, actor_id: route.actorId,
@@ -93,19 +96,27 @@ test("signed Checkout and PI deliveries share durable grant and conditional allo
   const metadata = { ...meta, client_id: route.clientId, ...await prepaidMetadata(route) };
   const checkout = event("checkout.session.completed", { id: "cs_fixture", mode: "payment", payment_status: "paid",
     currency: "usd", amount_total: 2000, payment_intent: pi, metadata });
-  const post = async (body: string) => {
+  const post = async (body: string, account = sandboxAccount, secret = webhookSecret) => {
+    body = JSON.stringify({ ...JSON.parse(body), account });
     const ts = Math.floor(Date.now() / 1000);
-    const mac = createHmac("sha256", webhookSecret).update(ts + "." + body).digest("hex");
+    const mac = createHmac("sha256", secret).update(ts + "." + body).digest("hex");
     return handleStripeWebhookPost(new Request("http://localhost/webhooks/stripe/sandbox", { method: "POST", body,
-      headers: { "stripe-signature": "t=" + ts + ",v1=" + mac } }), () => [{ kind: "connect", secret: webhookSecret }], false);
+      headers: { "stripe-signature": "t=" + ts + ",v1=" + mac } }),
+    () => [{ kind: "connect", secret: webhookSecret }, { kind: "platform", secret: platformSecret }], false);
   };
   assert.equal((await post(checkout)).status, 500); // unpatched M4, before moving money
+  assert.equal((await post(checkout, sandboxAccount, platformSecret)).status, 400);
+  assert.equal((await post(checkout, liveAccount)).status, 400); // valid account for a different plane
+  assert.equal((await post(checkout, "acct_other")).status, 400);
   assert.equal(moves.size, 0);
   conditional = true;
   assert.equal((await post(checkout)).status, 500); // allocation write succeeded, response lost
   const getReceipt = async () => (await db.select().from(receipts).where(eq(receipts.sourcePaymentId, pi)))[0];
   assert.ok((await getReceipt()).grantCreditedAt);
   assert.equal((await getReceipt()).creditedAt, null);
+  // A delayed sandbox payment still belongs to its account after the app switches to live.
+  await db.update(appBillingConfig).set({ stripeLivemode: true, stripeConnectedAccountId: liveAccount }).where(eq(appBillingConfig.id, id));
+  await db.update(appStripeConnectAccounts).set({ livemode: false, stripeConnectedAccountId: sandboxAccount }).where(eq(appStripeConnectAccounts.id, id));
   process.env.PYMTHOUSE_PAYMENT_BRIDGE = "openmeter"; // the original capture still belongs to M4
   const intent = event("payment_intent.succeeded", { ...object, id: pi, metadata });
   const concurrent = await Promise.all([post(intent), post(checkout)]);
