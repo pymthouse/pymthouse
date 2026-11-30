@@ -1,0 +1,123 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { fundAllocation, fundGrant, formatUsdMicros, getActor } from "@/lib/clearinghouse/m4-client";
+
+const allocation = {
+  tenant_id: "tenant_1",
+  actor_id: "actor_1",
+  allocation_id: "alloc_1",
+  status: "active",
+  currency: "USD",
+  grant_id: "tenant_1",
+};
+
+function withM4(t: test.TestContext, respond: (url: URL, init: RequestInit) => Response | Promise<Response>) {
+  const previous = { url: process.env.M4_PRIVATE_URL, token: process.env.M4_ADMIN_TOKEN };
+  process.env.M4_PRIVATE_URL = "http://m4-private.invalid";
+  process.env.M4_ADMIN_TOKEN = "admin-token";
+  const seen: Array<{ url: URL; init: RequestInit }> = [];
+  t.mock.method(globalThis, "fetch", async (input: string, init: RequestInit) => {
+    const url = new URL(input);
+    seen.push({ url, init });
+    return respond(url, init);
+  });
+  t.after(() => {
+    process.env.M4_PRIVATE_URL = previous.url;
+    process.env.M4_ADMIN_TOKEN = previous.token;
+  });
+  return seen;
+}
+
+test("fundGrant posts the admin named-tenant grant top-up on the private listener", async (t) => {
+  const seen = withM4(t, () => new Response(null, { status: 204 }));
+  assert.deepEqual(await fundGrant("tenant_1", 20_000_000n, "prepaid-grant:v1:live:acct_1:pi_1"), {
+    kind: "applied",
+    value: undefined,
+  });
+  const [{ url, init }] = seen;
+  assert.equal(url.origin, "http://m4-private.invalid");
+  assert.equal(url.pathname, "/v1/clearinghouse/tenants/tenant_1/grant/top-up");
+  assert.equal(init.method, "POST");
+  assert.equal(init.redirect, "error");
+  assert.equal(new Headers(init.headers).get("authorization"), "Bearer admin-token");
+  assert.deepEqual(JSON.parse(String(init.body)), {
+    amount: { amount: "20.000000", currency: "USD" },
+    operation_ref: "prepaid-grant:v1:live:acct_1:pi_1",
+  });
+});
+
+test("fundAllocation sends expected_allocation_id and checks the confirmed allocation", async (t) => {
+  let answer: Record<string, unknown> = allocation;
+  const seen = withM4(t, () => Response.json(answer));
+  const ok = await fundAllocation("tenant_1", "actor_1", "alloc_1", 1_230_000n, "prepaid-alloc:v1:sbx:acct_1:pi_1");
+  assert.equal(ok.kind, "applied");
+  assert.equal(seen[0].url.pathname, "/v1/clearinghouse/tenants/tenant_1/actors/actor_1/allocation/top-up");
+  assert.deepEqual(JSON.parse(String(seen[0].init.body)), {
+    amount: { amount: "1.230000", currency: "USD" },
+    operation_ref: "prepaid-alloc:v1:sbx:acct_1:pi_1",
+    expected_allocation_id: "alloc_1",
+  });
+  answer = { ...allocation, allocation_id: "alloc_other" };
+  const wrong = await fundAllocation("tenant_1", "actor_1", "alloc_1", 1n, "r");
+  assert.equal(wrong.kind, "permanent");
+});
+
+test("getActor reads the admin named-tenant allocation", async (t) => {
+  const seen = withM4(t, () => Response.json(allocation));
+  const result = await getActor("tenant_1", "actor 1");
+  assert.equal(seen[0].init.method, "GET");
+  assert.equal(seen[0].url.pathname, "/v1/clearinghouse/tenants/tenant_1/actors/actor%201/allocation");
+  assert.deepEqual(result, {
+    kind: "applied",
+    value: { tenantId: "tenant_1", actorId: "actor_1", allocationId: "alloc_1", status: "active", currency: "USD" },
+  });
+});
+
+test("classifies M4 answers: 4xx permanent, 409 conflict, retryable 409/408/429/5xx/network transient", async (t) => {
+  const cases: Array<[() => Response, string]> = [
+    [() => Response.json({ error: "bad" }, { status: 400 }), "permanent"],
+    [() => Response.json({ error: "forbidden" }, { status: 403 }), "permanent"],
+    [() => Response.json({ error: "missing" }, { status: 404 }), "permanent"],
+    [() => Response.json({ error: "extra field" }, { status: 422 }), "permanent"],
+    [() => Response.json({ error: "reused", code: "operation_conflict" }, { status: 409 }), "conflict"],
+    [() => Response.json({ error: "running", code: "operation_in_progress" }, { status: 409, headers: { "Retry-After": "2" } }), "transient"],
+    [() => Response.json({ error: "slow" }, { status: 408 }), "transient"],
+    [() => Response.json({ error: "busy" }, { status: 429 }), "transient"],
+    [() => new Response("boom", { status: 500 }), "transient"],
+    [() => new Response("down", { status: 503 }), "transient"],
+  ];
+  let current = cases[0][0];
+  withM4(t, () => current());
+  for (const [respond, kind] of cases) {
+    current = respond;
+    const result = await fundGrant("tenant_1", 1n, "r");
+    assert.equal(result.kind, kind, `status ${respond().status}`);
+  }
+  t.mock.method(globalThis, "fetch", async () => {
+    throw new TypeError("fetch failed");
+  });
+  assert.equal((await fundGrant("tenant_1", 1n, "r")).kind, "transient");
+});
+
+test("missing configuration is transient and makes no request", async (t) => {
+  const seen = withM4(t, () => new Response(null, { status: 204 }));
+  delete process.env.M4_ADMIN_TOKEN;
+  assert.equal((await fundGrant("tenant_1", 1n, "r")).kind, "transient");
+  process.env.M4_ADMIN_TOKEN = "x";
+  process.env.M4_PRIVATE_URL = "http://m4.invalid/some/path";
+  assert.equal((await fundGrant("tenant_1", 1n, "r")).kind, "transient");
+  assert.equal(seen.length, 0);
+});
+
+test("an identifier that is not one path segment is refused without a request", async (t) => {
+  const seen = withM4(t, () => new Response(null, { status: 204 }));
+  assert.equal((await fundGrant("../admin", 1n, "r")).kind, "permanent");
+  assert.equal((await getActor("tenant_1", "a/b")).kind, "permanent");
+  assert.equal(seen.length, 0);
+});
+
+test("formats micros as a six-place USD decimal", () => {
+  assert.equal(formatUsdMicros(20_000_000n), "20.000000");
+  assert.equal(formatUsdMicros(1n), "0.000001");
+});
