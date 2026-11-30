@@ -1,0 +1,18 @@
+{
+  "batteries": [
+    "livepeer/clearinghouse-batteries",
+    "03bc9fb5e15b073e68986ec0261e68d7ecd9598b"
+  ],
+  "m4": [
+    "eliteprox/livepeer-builder-core",
+    "c3ec6b1ac221fd68706e1e3f6014b77ad5eb884c"
+  ],
+  "builder": [
+    "eliteprox/pymthouse",
+    "ca63a6c7328e2fa787896a5625d71a17ce48ec22"
+  ],
+  "settlement": [
+    "eliteprox/settlement",
+    "2f217f3189f9f35ff11cdbdd1f458993fe5e7173"
+  ]
+}

@@ -1,0 +1,173 @@
+# run.py writes the generated service env files and supplies the pinned source paths.
+x-settlement: &settlement
+  image: pymthouse-e2e/settlement:${SETTLEMENT_TAG}
+  build: {context: "${SETTLEMENT_SRC}", dockerfile: deploy/Dockerfile}
+x-messaging: &messaging
+  SETTLEMENT_KAFKA_BROKERS: redpanda:9092
+  SETTLEMENT_KAFKA_TOPIC_STRIPE: billing.stripe.events.v1
+  SETTLEMENT_KAFKA_TOPIC_OPENMETER: billing.openmeter.invoices.v1
+  SETTLEMENT_KAFKA_TOPIC_DLQ: billing.settlement.dlq.v1
+  SETTLEMENT_KAFKA_REQUIRED_ACKS: "1"
+x-fixture: &fixture
+  image: pymthouse-e2e/fixture:local
+  build: {context: ., dockerfile: fixture.Dockerfile}
+
+services:
+  batteries:
+    image: pymthouse-e2e/batteries:03bc9fb
+    build: {context: "${BATTERIES_SRC}", dockerfile: examples/compose/Dockerfile}
+    command: [serve, --config-file, /etc/batteries.toml]
+    volumes:
+      - ./batteries.toml:/etc/batteries.toml:ro
+      - ${RUN_DIR}/batteries-creds.toml:/run/batteries-creds.toml:ro
+      - batteries-data:/data
+    healthcheck:
+      test: [CMD, curl, -fsS, http://localhost:8081/readyz]
+      interval: 2s
+      retries: 60
+  kafka-tls:
+    <<: *fixture
+    network_mode: service:batteries
+    command: [python, /fixture/tls.py]
+    volumes:
+      - ${RUN_DIR}/ca.crt:/cert.pem:ro
+      - ${RUN_DIR}/tls.key:/key.pem:ro
+    depends_on: {batteries: {condition: service_healthy}}
+  geth:
+    image: &geth-image livepeer/geth-with-livepeer-protocol:confluence@sha256:136417209c360b73186e1bd1fd1925aecfe633d3b8ffc17b9d9115e8827f3673
+    network_mode: service:batteries
+  signer-wallet:
+    image: *geth-image
+    profiles: [tools]
+    network_mode: none
+    entrypoint: [/bin/sh, -ec]
+    command:
+      - |
+        set -- /data/keystore/UTC--*
+        if [ ! -f "$$1" ]; then
+          /usr/local/bin/geth account new --keystore /data/keystore --password /run/signer-password >/dev/null
+        fi
+    volumes:
+      - ${RUN_DIR}/signer-password:/run/signer-password:ro
+      - signer-data:/data
+  signer:
+    image: livepeer/go-livepeer:sha-4c0796460277e6db069fb9131891ab9f3401aa78@sha256:3c456b63b21bf25944632a324c6821a460d0a2cc531b9d8b01e2277d27e72e5f
+    network_mode: service:batteries
+    entrypoint: [/bin/sh, -ec]
+    command:
+      - >-
+        exec /usr/local/bin/livepeer -remoteSigner -network=devnet
+        -ethUrl=http://127.0.0.1:8545 -ethController="$$LOCAL_CONTROLLER"
+        -ethPassword=/run/signer-password -datadir=/data -remoteDiscovery=false
+        -httpAddr=0.0.0.0:8937 -cliAddr=127.0.0.1:7935
+        -remoteSignerWebhookUrl=http://127.0.0.1:8080/v1/signer/authorize
+        -remoteSignerWebhookHeaders="Livepeer-Clearinghouse-Token:$$WEBHOOK_TOKEN"
+        -monitor -kafkaBootstrapServers=batteries:9093 -kafkaGatewayTopic=livepeer-signing
+    environment:
+      SSL_CERT_FILE: /run/ca.crt
+    env_file: ${RUN_DIR}/signer.env
+    volumes:
+      - ${RUN_DIR}/signer-password:/run/signer-password:ro
+      - ${RUN_DIR}/ca.crt:/run/ca.crt:ro
+      - signer-data:/data
+    depends_on: [geth, kafka-tls]
+  m4:
+    image: pymthouse-e2e/m4:${M4_TAG}
+    build: {context: "${M4_SRC}", dockerfile: deploy/dev-stack/engine/Dockerfile}
+    environment:
+      LPB_ROLE: clearinghouse
+      LPB_ENGINE_ID: e2e-clearinghouse
+      LPB_HTTP_PRIVATE_PORT: "8081"
+      LPB_BATTERIES_URL: http://batteries:8081
+      LPB_SIGNER_URL: http://batteries:8937
+      LPB_DISCOVERY_URL: http://openmeter:8888/discovery
+      LPB_DEFAULT_CURRENCY: USD
+    env_file: ${RUN_DIR}/m4.env
+    volumes: [m4-data:/data]
+    depends_on: {batteries: {condition: service_healthy}}
+  postgres:
+    image: postgres:17.11-alpine
+    env_file: ${RUN_DIR}/db.env
+    volumes: [app-db:/var/lib/postgresql/data]
+    healthcheck:
+      test: [CMD, pg_isready, -U, e2e, -d, e2e]
+      interval: 2s
+      retries: 45
+  builder:
+    image: pymthouse-e2e/builder:${BUILDER_TAG}
+    build: {context: "${BUILDER_SRC}", dockerfile: "${HARNESS_DIR}/pymthouse.Dockerfile"}
+    network_mode: service:m4
+    environment:
+      NEXT_TELEMETRY_DISABLED: "1"
+      NEXTAUTH_URL: http://localhost:3001
+      PYMTHOUSE_PAYMENT_BRIDGE: m4
+      M4_PRIVATE_URL: http://127.0.0.1:8081
+      M4_PUBLIC_URL: http://m4:8080
+    env_file: ${RUN_DIR}/builder.env
+    command: [/bin/sh, -ec, "npm run db:migrate && exec ./node_modules/.bin/next dev -H 0.0.0.0 -p 3001 --webpack"]
+    depends_on: {postgres: {condition: service_healthy}, m4: {condition: service_started}}
+  redpanda:
+    image: docker.redpanda.com/redpandadata/redpanda:v24.2.4
+    command: [redpanda, start, --smp=1, --overprovisioned, --node-id=0, --kafka-addr=PLAINTEXT://0.0.0.0:9092, --advertise-kafka-addr=PLAINTEXT://redpanda:9092, --check=false]
+    healthcheck:
+      test: [CMD-SHELL, "rpk cluster metadata -X brokers=127.0.0.1:9092 >/dev/null 2>&1"]
+      interval: 2s
+      retries: 60
+  redis:
+    image: redis:7-alpine
+    command: [redis-server, --appendonly, "yes", --maxmemory-policy, noeviction]
+  producer:
+    <<: *settlement
+    command: [producer]
+    environment: {<<: *messaging, SETTLEMENT_HTTP_ADDR: ":8080"}
+    env_file: ${RUN_DIR}/producer.env
+    depends_on: {redpanda: {condition: service_healthy}}
+  topics:
+    <<: *settlement
+    profiles: [tools]
+    entrypoint: [/usr/local/bin/settlementctl]
+    command: [topics, ensure, --partitions, "1"]
+    environment: *messaging
+    env_file: ${RUN_DIR}/producer.env
+  stripefake:
+    <<: *settlement
+    command: [stripefake]
+    environment:
+      SETTLEMENT_STRIPEFAKE_ADDR: ":12111"
+      SETTLEMENT_STRIPE_WEBHOOK_URL: ""
+    env_file: ${RUN_DIR}/producer.env
+    depends_on: [producer]
+  openmeter:
+    <<: *fixture
+    command: [python, /fixture/openmeter.py]
+    volumes: [./fixtures:/fixture:ro]
+  worker:
+    <<: *settlement
+    network_mode: service:m4
+    command: [worker]
+    environment:
+      <<: *messaging
+      SETTLEMENT_KAFKA_CONSUMER_GROUP: e2e-settler
+      SETTLEMENT_METRICS_ADDR: ":8181"
+      SETTLEMENT_REDIS_URL: redis://redis:6379/0
+      SETTLEMENT_OPENMETER_URL: http://openmeter:8888
+      SETTLEMENT_STRIPE_API_BASE: http://stripefake:12111
+      SETTLEMENT_STRIPE_CHARGE_MODEL: platform
+      SETTLEMENT_START_OFFSET: first
+      SETTLEMENT_PAYMENT_BRIDGE: m4
+      M4_PRIVATE_URL: http://127.0.0.1:8081
+    env_file: ${RUN_DIR}/worker.env
+    depends_on: [m4, stripefake, redis, openmeter]
+  fixture:
+    <<: *fixture
+    profiles: [tools]
+    network_mode: service:m4
+    volumes: ["${RUN_DIR}:/run/e2e", "./fixtures:/fixture:ro"]
+
+networks:
+  default: {internal: true}
+volumes:
+  batteries-data:
+  m4-data:
+  app-db:
+  signer-data:

@@ -1,0 +1,10 @@
+DBPath = "/data/ledger.db"
+CredsFile = "/run/batteries-creds.toml"
+EnableAuthWebhook = "unsafe@0.0.0.0:8080"
+EnableManagementAPI = "unsafe@0.0.0.0:8081"
+EnableAccounting = true
+EnableMetrics = "unsafe@0.0.0.0:9094"
+EnableKafka = true
+KafkaBind = "127.0.0.1:9092"
+KafkaAdvertisedAddr = "batteries:9093"
+KafkaTopic = "livepeer-signing"
