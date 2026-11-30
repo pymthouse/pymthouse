@@ -132,7 +132,7 @@ def launch(args):
     print("Local project " + project, flush=True)
     try:
         compose("config", "--quiet")
-        compose("build", "fixture", "builder", "worker", "m4", "batteries")
+        compose("build", "fixture", "builder", "worker", "m4", "batteries", "delivery-worker")
         run_process(["docker", "run", "--rm", "--network", "none", "-v", str(directory) + ":/out",
                      "pymthouse-e2e/fixture:local", "openssl", "req", "-x509", "-newkey", "rsa:2048",
                      "-nodes", "-days", "2", "-subj", "/CN=batteries", "-addext",
@@ -174,7 +174,9 @@ def launch(args):
                 "-v", "tenant=" + c["tenant"], "-v", "allocation=" + c["allocation"], stdin=sql)
         for action in ("prepaid", "usage", "invoice"):
             print(fixture(action).strip(), flush=True)
-        print("Payment, replay and usage assertions passed.", flush=True)
+        print(compose("run", "--rm", "--no-deps", "-T", "delivery-worker", capture=True).strip(),
+              flush=True)
+        print("Payment, replay, usage and delivery-credit assertions passed.", flush=True)
     finally:
         if args.keep:
             print("Preserved run files in " + str(directory), flush=True)

@@ -163,6 +163,24 @@ services:
     profiles: [tools]
     network_mode: service:m4
     volumes: ["${RUN_DIR}:/run/e2e", "./fixtures:/fixture:ro"]
+  delivery-worker:
+    profiles: [tools]
+    image: pymthouse-e2e/delivery-worker:${M4_TAG}
+    build:
+      context: ./fixtures
+      additional_contexts:
+        engine: service:m4
+        fixture_deps: service:fixture
+      dockerfile_inline: |
+        FROM engine
+        COPY --from=fixture_deps /usr/local/lib/python3.13/site-packages/kafka /opt/e2e-python/kafka
+        ENV PYTHONPATH=/opt/e2e-python
+    network_mode: service:m4
+    # Read the per-run, owner-only credentials using the same identity as the fixture.
+    user: "0:0"
+    working_dir: /tmp
+    volumes: ["${RUN_DIR}:/run/e2e:ro", "./fixtures:/fixture:ro"]
+    command: [python, /fixture/delivery.py]
 
 networks:
   default: {internal: true}
