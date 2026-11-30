@@ -53,6 +53,7 @@ const BUILDER_OPERATION_KEYS = new Set([
   "GET /api/v1/apps/{clientId}/users/{externalUserId}/invoices/{invoiceId}/hosted-url",
   "GET /api/v1/apps/{clientId}/users/{externalUserId}/payment-methods",
   "POST /api/v1/apps/{clientId}/users/{externalUserId}/payment-methods",
+  "PUT /api/v1/apps/{clientId}/users/{externalUserId}/clearinghouse-route",
   "POST /api/v1/apps/{clientId}/oidc/token",
   "POST /api/v1/oidc/token",
   "GET /api/v1/builder/apps/{clientId}/usage",
