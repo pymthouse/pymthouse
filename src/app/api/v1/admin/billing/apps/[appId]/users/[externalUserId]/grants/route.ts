@@ -8,6 +8,8 @@ import {
   decideAppUserCreditGrant,
   loadAppCreditContext,
 } from "@/lib/billing/admin-app-rollup";
+import { m4BalanceAppProblem } from "@/lib/billing/m4-balance-problem";
+import { isM4BalanceApp } from "@/lib/clearinghouse/authority";
 import { grantAllowanceUsdMicros } from "@/lib/openmeter/grant-allowance";
 
 /**
@@ -31,6 +33,9 @@ export const POST = withAdminGuardParams<{
       { error: "externalUserId is required" },
       { status: 400 },
     );
+  }
+  if (await isM4BalanceApp(app.publicClientId)) {
+    return m4BalanceAppProblem(app.publicClientId);
   }
 
   let body: unknown;

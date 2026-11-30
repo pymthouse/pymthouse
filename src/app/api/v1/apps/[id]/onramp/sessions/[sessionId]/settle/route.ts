@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAdminUser } from "@/lib/admin-auth";
 import { getAuthorizedProviderApp } from "@/lib/provider-apps";
+import { M4BalanceAppError } from "@/lib/clearinghouse/authority";
 import { settleOnRampSession } from "@/lib/onramp/sessions";
 
 /**
@@ -38,6 +39,9 @@ export async function POST(
       balanceUsdMicros: result.balanceUsdMicros,
     });
   } catch (error) {
+    if (error instanceof M4BalanceAppError) {
+      return NextResponse.json({ error: error.message, code: error.code }, { status: 409 });
+    }
     const message = error instanceof Error ? error.message : "Settlement failed";
     console.error("[onramp/sessions/settle] failed:", error);
 
