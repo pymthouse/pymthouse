@@ -8,6 +8,10 @@ Batteries evaluates the particular fee, key, allocation, session binding and acc
 
 M4 worker engines already hold their per-actor keys and can call a published signer wired directly to Batteries. This adapter supports signers that retain the Builder callback URL. Use an actor key from the worker's secret store, through a private signer connection or a gateway that accepts allocation credentials. The existing Apache JWT-only DMZ and JWT mint/exchange clients require an integration change. In this mode the shared signer JWT mint returns `allocation_key_required` before provisioning, reading OpenMeter or attempting a card charge. The platform never substitutes a shared tenant key, exposes an allocation key through a token response, or guesses which actor owns a credential.
 
+### Signer compatibility
+
+The signer must include the fee in its original payment state. Batteries v0.0.3 reads `FeeUSD` for USD allocations and `FeeWei` for ETH, and rejects malformed fees. The go-livepeer image at `4c079646` omits both fields from `RemotePaymentState`. A funded allocation using that image can therefore receive a 400. Select a fee-aware signer implementation for a native payment trial. A fabricated zero fee would prevent the ledger from checking whether the particular ticket fits the allocation. [Batteries decision](https://github.com/livepeer/clearinghouse-batteries/blob/03bc9fb5e15b073e68986ec0261e68d7ecd9598b/internal/store/auth.go) · [go-livepeer webhook and payment state](https://github.com/livepeer/go-livepeer/blob/4c0796460277e6db069fb9131891ab9f3401aa78/server/remote_signer.go)
+
 ## Dependency inventory
 
 File paths are relative to the repository root at `e1bbfac`. Several routes share a handler.
