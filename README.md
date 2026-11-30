@@ -182,13 +182,63 @@ See [docs/vercel-deployment.md](docs/vercel-deployment.md) for full step-by-step
 
 ## Prepaid credit through the M4 clearinghouse
 
-`PYMTHOUSE_PAYMENT_BRIDGE=m4` selects M4 for newly created USD top-ups. The default selects OpenMeter. Checkout and off-session auto-top-up stamp the selected authority in Stripe metadata. Delivery continues to the original authority across a flag change. While M4 is selected, a recognized paid top-up without routing metadata is rejected. Drain older unmarked checkouts through the legacy path before cutover.
+Code: `src/lib/clearinghouse/`. The Stripe webhook only parses and dispatches (`src/lib/stripe/clearinghouse-prepaid-webhook.ts`); pymthouse coordinates, M4 holds the money.
 
-After applying migration 0055, provision a row in `clearinghouse_payment_routes` for each public client, end user and Stripe plane. Use `owner:<user id>` for an owner wallet. Bind the app to its existing M4 grant, actor and allocation; provision separate grants for live and sandbox. The worker retains its allocation API key. Configure `M4_PRIVATE_URL` and `M4_PUBLIC_URL` as the listener origins, `M4_ADMIN_TOKEN` for the private listener and `M4_TENANT_TOKENS` as a JSON object mapping grant IDs to tenant-admin credentials. Keep the M4 principal for each command stable on retries.
+### Authority and cutover
 
-A signed paid Checkout event and its successful PaymentIntent share the PaymentIntent ID. Builder checks the payment plane, app ownership and registered recipient, then credits the gross USD payment to the grant and the actor's allocation. PostgreSQL records each confirmed step in `clearinghouse_prepaid_receipts`. A lost reply can replay the same M4 operation reference. A receipt with `grant_credited_at` set and `credited_at` empty still needs its allocation funded. Inspect such receipts after Stripe exhausts retries and redeliver the original signed event. The confirmed timestamp is the publication point for payment notifications.
+`developer_apps.balance_authority` (`openmeter` default, or `m4`) decides where an app's prepaid balance lives; `getAppBalanceAuthority` is the only accessor. Checkout and off-session auto-top-up pin the answer per payment in Stripe metadata (`pymthouse_credit_authority`, plus `m4_purpose`, `m4_payer_id`, `m4_tenant_id`, `m4_actor_id`, `m4_allocation_id`). The webhook follows the pin: `m4` goes to the saga; absent or `openmeter` goes to the legacy OpenMeter handlers, so payments created before a cutover still settle where they started.
 
-The allocation command requires `expected_allocation_id` from the companion builder-core delivery prototype. On the M4 base commit `4b900e4`, Builder rejects funding before the private grant write because an actor's allocation can be replaced between a lookup and a top-up. The operator must resolve a replaced allocation before retrying a pending payment. For the database-backed replay test, set `M4_BRIDGE_TEST_DATABASE_URL` to a disposable, migrated PostgreSQL database and run `node --import ./src/test-env.ts --import tsx --test --test-force-exit src/lib/stripe/m4-payment.test.ts`.
+Cutover for one app:
+
+1. Bind the app to its M4 tenant (the tenant id is its grant id): `npx tsx scripts/clearinghouse-bind-app-tenant.ts --app <app_…> --tenant <tenant> --apply`.
+2. Give every end user a pre-provisioned, zero-amount allocation in that tenant and register it per Stripe plane, from the app backend with `PUT /api/v1/apps/{clientId}/users/{externalUserId}/clearinghouse-route` (M2M Basic; body `{ "livemode", "actor_id", "allocation_id" }`) or in bulk with `npx tsx scripts/clearinghouse-backfill-routes.ts --client-id <app_…> --file routes.json --apply`. Registration asks M4 that the actor holds the allocation and that it is not revoked, then writes `m4_grant_id` onto the payer's OpenMeter customer. Re-registering replaces the route for payments created afterwards.
+3. Switch: `npx tsx scripts/clearinghouse-bind-app-tenant.ts --app <app_…> --authority m4 --apply`. From then on checkout refuses (409 `route_missing`) an end user without a route; owner top-ups need no registration and fund the grant only.
+
+For `m4` apps the signer gate and mint never auto-top-up and never extend soft-negative/overage credit (both read OpenMeter balances M4 payments never raise); admin grant routes and on-ramp settlement answer 409 `m4_balance_authority`.
+
+### What a payment funds
+
+A verified, captured USD payment (amount from Stripe `amount_received` / `amount_total`, gross of fees) is recorded in `clearinghouse_prepaid_receipts`, keyed by `(livemode, stripe_account_id, payment_intent_id)` so Checkout and its PaymentIntent share one receipt.
+
+- `end_user_prepaid` (merchant end user): `GET` the actor's allocation, then `POST …/tenants/{t}/grant/top-up` (+$X grant), then `POST …/tenants/{t}/actors/{a}/allocation/top-up` with `expected_allocation_id` (+$X allocation).
+- `developer_grant_funding` (owner wallet top-up): grant leg only.
+
+States: `received → grant_applied → completed` (grant-only goes straight to `completed`), plus `retry_due`, `needs_operator` and `held`. Every transition persists `attempts`, `last_error` and `next_attempt_at`.
+
+| Outcome | Receipt | Webhook |
+| --- | --- | --- |
+| M4 applied | `completed` | 200 |
+| M4 5xx / 408 / 429 / 409 in progress / network / missing config | `retry_due` (backoff 1m doubling to 6h) | 500, Stripe redelivers |
+| M4 other 4xx, 409 conflict, or a different allocation confirmed | `needs_operator` (logged at error) | 200 |
+| Owner tenancy denied, or the app was rebound to another tenant | `held` | 200 `held: true` |
+| Object that can never fund M4 (wrong plane/account, amount mismatch, carries `openmeter_invoice_id`, changed replay) | none | 400 |
+
+`needs_operator` and `held` receipts are never retried automatically; a person resolves them (fund manually in M4 with the same ref, or refund).
+
+### M4 connection
+
+All calls use the clearinghouse-admin named-tenant routes on the private listener: `M4_PRIVATE_URL` (bare http(s) origin) and `M4_ADMIN_TOKEN`. The allocation leg needs an M4 build whose allocation top-up accepts `expected_allocation_id` (builder-core `pr-207` or later); an older M4 answers 422 and the receipt lands in `needs_operator` after its grant leg.
+
+### Operation refs (shared contract with settlement)
+
+```
+<kind>:v1:<plane>:<scope>:<id>
+kind  ∈ prepaid-grant | prepaid-alloc | owner-grant | invoice-grant
+plane ∈ live | sbx
+prepaid-*/owner-grant: scope = Stripe connected account id (acct_…) or "platform"; id = PaymentIntent id (pi_…)
+invoice-grant: scope = "om"; id = OpenMeter invoice id
+If the ref exceeds 200 UTF-8 bytes: <kind>:v1:h:<base64url-no-padding(sha256(utf8(full unhashed ref)))>
+```
+
+Components may not contain `:` or control characters. M4's ledger keys commands by (caller tenant, caller actor, operation_ref), and every leg runs as the one admin caller, so each leg has its own kind. Refs come only from the receipt key, so every replay sends the same ref.
+
+### Reconcile
+
+`POST /api/internal/clearinghouse/reconcile[?limit=25]` with `Authorization: Bearer $CRON_SECRET` leases due receipts (`received`, `grant_applied` or `retry_due` whose `next_attempt_at` has passed; fresh steps get a five-minute grace so the webhook is not raced) with `FOR UPDATE SKIP LOCKED`, replays the saga and returns counts. Schedule it every few minutes from any scheduler, for example:
+
+```bash
+curl -fsS -X POST -H "Authorization: Bearer $CRON_SECRET" https://<host>/api/internal/clearinghouse/reconcile
+```
 
 ## Troubleshooting
 
