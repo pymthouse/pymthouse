@@ -12,7 +12,13 @@ import {
 } from "@/lib/clearinghouse/payment-routes";
 import { ACTOR, fakeM4 } from "@/test-utils/clearinghouse";
 
-const m4App: AppBalanceBinding = { appId: "dev_app_1", ownerId: "owner_1", authority: "m4", m4TenantId: ACTOR.tenantId };
+const SANDBOX_TENANT = "tenant_sbx";
+const m4App: AppBalanceBinding = {
+  appId: "dev_app_1",
+  ownerId: "owner_1",
+  authority: "m4",
+  m4Tenants: { live: ACTOR.tenantId, sandbox: SANDBOX_TENANT },
+};
 
 function memoryRoutes(): PaymentRouteRepository & { rows: Map<string, PaymentRoute> } {
   const rows = new Map<string, PaymentRoute>();
@@ -99,7 +105,7 @@ test("registration rejects a mismatched or revoked actor", async () => {
 });
 
 test("registration rejects apps without an M4 tenant and owner payers", async () => {
-  const unbound = deps({ ...m4App, m4TenantId: null });
+  const unbound = deps({ ...m4App, m4Tenants: { live: null, sandbox: null } });
   await rejectsWith(registerEndUserRoute(request, unbound.d), "tenant_unbound");
   assert.equal(unbound.m4.calls.length, 0);
   await rejectsWith(registerEndUserRoute(request, deps(null).d), "app_not_found");
@@ -138,7 +144,7 @@ test("owner checkout pins a grant-only route; OpenMeter apps pin the legacy auth
   const { d, repository } = deps();
   const checkout = { loadBinding: d.loadBinding, repository };
   assert.deepEqual(
-    await prepaidPaymentMetadata({ app: "app_public", payer: { ownerUserId: "owner_1" }, livemode: false }, checkout),
+    await prepaidPaymentMetadata({ app: "app_public", payer: { ownerUserId: "owner_1" }, livemode: true }, checkout),
     {
       pymthouse_credit_authority: "m4",
       m4_purpose: "developer_grant_funding",
@@ -152,4 +158,44 @@ test("owner checkout pins a grant-only route; OpenMeter apps pin the legacy auth
     await prepaidPaymentMetadata({ app: "app_public", payer: { externalUserId: "u" }, livemode: true }, legacy),
     { pymthouse_credit_authority: "openmeter" },
   );
+});
+
+test("registration and checkout select the tenant by the payment's plane, never the other plane's", async () => {
+  // Sandbox registration asks M4 about the sandbox tenant and stores it.
+  const { d, repository, m4 } = deps();
+  m4.next("getActor", { kind: "applied", value: { ...ACTOR, tenantId: SANDBOX_TENANT } });
+  const { route } = await registerEndUserRoute({ ...request, livemode: false }, d);
+  assert.equal(route.tenantId, SANDBOX_TENANT);
+  assert.equal(m4.calls[0].tenantId, SANDBOX_TENANT);
+  const checkout = { loadBinding: d.loadBinding, repository };
+  const sandboxMeta = await prepaidPaymentMetadata(
+    { app: "app_public", payer: { externalUserId: "user_1" }, livemode: false },
+    checkout,
+  );
+  assert.equal(sandboxMeta.m4_tenant_id, SANDBOX_TENANT);
+  const ownerSandbox = await prepaidPaymentMetadata(
+    { app: "app_public", payer: { ownerUserId: "owner_1" }, livemode: false },
+    checkout,
+  );
+  assert.equal(ownerSandbox.m4_tenant_id, SANDBOX_TENANT);
+  const ownerLive = await prepaidPaymentMetadata(
+    { app: "app_public", payer: { ownerUserId: "owner_1" }, livemode: true },
+    checkout,
+  );
+  assert.equal(ownerLive.m4_tenant_id, ACTOR.tenantId);
+});
+
+test("a plane with no tenant refuses registration and checkout (409), even when the other plane is bound", async () => {
+  const liveOnly = deps({ ...m4App, m4Tenants: { live: ACTOR.tenantId, sandbox: null } });
+  await rejectsWith(registerEndUserRoute({ ...request, livemode: false }, liveOnly.d), "tenant_unbound");
+  assert.equal(liveOnly.m4.calls.length, 0);
+  const checkout = { loadBinding: liveOnly.d.loadBinding, repository: liveOnly.repository };
+  const err = await prepaidPaymentMetadata(
+    { app: "app_public", payer: { ownerUserId: "owner_1" }, livemode: false },
+    checkout,
+  ).catch((e) => e);
+  assert.ok(err instanceof PaymentRouteError && err.code === "tenant_unbound" && err.status === 409);
+  assert.equal(liveOnly.repository.rows.size, 0, "no owner route is created on the unbound plane");
+  // The live plane still works.
+  await registerEndUserRoute(request, liveOnly.d);
 });

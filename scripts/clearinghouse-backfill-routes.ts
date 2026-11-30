@@ -55,9 +55,13 @@ async function main() {
   const args = parseArgs(process.argv.slice(2));
   const binding = await loadAppBalanceBinding(args.clientId);
   if (!binding) throw new Error(`App not found: ${args.clientId}`);
-  if (!binding.m4TenantId) throw new Error("Bind the app to an M4 tenant first (clearinghouse-bind-app-tenant.ts)");
+  if (!binding.m4Tenants.live && !binding.m4Tenants.sandbox) {
+    throw new Error("Bind the app's Stripe planes to M4 tenants first (clearinghouse-bind-app-tenant.ts)");
+  }
   const entries = readEntries(args.file);
-  console.log(`${entries.length} routes for app ${binding.appId} (tenant ${binding.m4TenantId})`);
+  console.log(
+    `${entries.length} routes for app ${binding.appId} (live tenant ${binding.m4Tenants.live ?? "unbound"}, sandbox tenant ${binding.m4Tenants.sandbox ?? "unbound"})`,
+  );
   if (!args.apply) {
     console.log("Dry run; pass --apply to register.");
     return;

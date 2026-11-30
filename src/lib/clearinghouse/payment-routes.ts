@@ -7,7 +7,9 @@
  * - Owner wallets (`owner:<users.id>`): grant only, derived from the app's
  *   tenant binding when the owner starts a top-up.
  *
- * The tenant always comes from `developer_apps.m4_tenant_id` (admin-set).
+ * The tenant always comes from the app's admin-set binding for the payment's
+ * Stripe plane (`m4_tenant_id_live` / `m4_tenant_id_sandbox`); a plane with
+ * no tenant refuses, so a sandbox payment can never fund the live grant.
  * Re-registering replaces the route; payments already created keep the ids
  * their Stripe metadata pinned.
  */
@@ -15,7 +17,11 @@ import { and, eq } from "drizzle-orm";
 
 import { db } from "@/db/index";
 import { clearinghousePaymentRoutes as routes } from "@/db/schema";
-import { loadAppBalanceBinding, type AppBalanceBinding } from "@/lib/clearinghouse/authority";
+import {
+  loadAppBalanceBinding,
+  tenantForPlane,
+  type AppBalanceBinding,
+} from "@/lib/clearinghouse/authority";
 import { m4Client, type M4Port } from "@/lib/clearinghouse/m4-client";
 import {
   m4PrepaidMetadata,
@@ -137,14 +143,22 @@ export const defaultRouteDeps: RouteRegistrationDeps = {
   stampGrant: stampM4GrantOnPayerCustomer,
 };
 
-function requireTenant(binding: AppBalanceBinding | null): AppBalanceBinding & { m4TenantId: string } {
+/** The app and the M4 tenant its `livemode` plane funds; 409 when that plane is unbound. */
+function requireTenant(
+  binding: AppBalanceBinding | null,
+  livemode: boolean,
+): { appId: string; tenantId: string } {
   if (!binding) {
     throw new PaymentRouteError("app_not_found", "App not found");
   }
-  if (!binding.m4TenantId) {
-    throw new PaymentRouteError("tenant_unbound", "App is not bound to an M4 clearinghouse tenant");
+  const tenantId = tenantForPlane(binding, livemode);
+  if (!tenantId) {
+    throw new PaymentRouteError(
+      "tenant_unbound",
+      `App is not bound to an M4 clearinghouse tenant for the ${livemode ? "live" : "sandbox"} Stripe plane`,
+    );
   }
-  return binding as AppBalanceBinding & { m4TenantId: string };
+  return { appId: binding.appId, tenantId };
 }
 
 function requireId(name: string, value: string): string {
@@ -178,7 +192,7 @@ export async function registerEndUserRoute(
   },
   deps: RouteRegistrationDeps = defaultRouteDeps,
 ): Promise<RegisteredRoute> {
-  const binding = requireTenant(await deps.loadBinding(input.app));
+  const binding = requireTenant(await deps.loadBinding(input.app), input.livemode);
   const externalUserId = requireId("externalUserId", input.externalUserId);
   if (externalUserId.startsWith(OWNER_PAYER_PREFIX)) {
     throw new PaymentRouteError("invalid_request", "Owner wallets fund the grant only and take no allocation route");
@@ -186,7 +200,7 @@ export async function registerEndUserRoute(
   const actorId = requireId("actor_id", input.actorId);
   const allocationId = requireId("allocation_id", input.allocationId);
 
-  const actor = await deps.m4.getActor(binding.m4TenantId, actorId);
+  const actor = await deps.m4.getActor(binding.tenantId, actorId);
   if (actor.kind === "transient") {
     throw new PaymentRouteError("clearinghouse_unavailable", "M4 clearinghouse is unavailable; retry");
   }
@@ -194,7 +208,7 @@ export async function registerEndUserRoute(
     throw new PaymentRouteError("actor_mismatch", "M4 does not know this actor in the app's tenant");
   }
   const held = actor.value;
-  if (held.tenantId !== binding.m4TenantId || held.actorId !== actorId || held.allocationId !== allocationId) {
+  if (held.tenantId !== binding.tenantId || held.actorId !== actorId || held.allocationId !== allocationId) {
     throw new PaymentRouteError("actor_mismatch", "The actor does not hold that allocation in the app's tenant");
   }
   if (held.currency !== "USD") {
@@ -208,7 +222,7 @@ export async function registerEndUserRoute(
     appId: binding.appId,
     payerId: externalUserId,
     livemode: input.livemode,
-    tenantId: binding.m4TenantId,
+    tenantId: binding.tenantId,
     actorId,
     allocationId,
   });
@@ -218,7 +232,7 @@ export async function registerEndUserRoute(
     publicClientId: input.publicClientId,
     externalUserId,
     livemode: input.livemode,
-    grantId: binding.m4TenantId,
+    grantId: binding.tenantId,
   });
   return { route, openMeterStamp };
 }
@@ -230,15 +244,15 @@ export async function ensureOwnerRoute(
   livemode: boolean,
   repository: PaymentRouteRepository = drizzlePaymentRoutes,
 ): Promise<PaymentRoute> {
-  const bound = requireTenant(binding);
+  const bound = requireTenant(binding, livemode);
   const payerId = ownerPayerId(requireId("ownerUserId", ownerUserId));
   const existing = await repository.find(bound.appId, payerId, livemode);
-  if (existing?.tenantId === bound.m4TenantId) return existing;
+  if (existing?.tenantId === bound.tenantId) return existing;
   return repository.upsert({
     appId: bound.appId,
     payerId,
     livemode,
-    tenantId: bound.m4TenantId,
+    tenantId: bound.tenantId,
     actorId: null,
     allocationId: null,
   });
@@ -274,10 +288,10 @@ export async function prepaidPaymentMetadata(
     const route = await ensureOwnerRoute(binding, input.payer.ownerUserId, input.livemode, deps.repository);
     pinned = { purpose: "developer_grant_funding", ...route, actorId: null, allocationId: null };
   } else {
-    const bound = requireTenant(binding);
+    const bound = requireTenant(binding, input.livemode);
     const route = await deps.repository.find(bound.appId, input.payer.externalUserId.trim(), input.livemode);
     // A route registered under a tenant the app has since been rebound from is stale.
-    if (!route?.actorId || !route.allocationId || route.tenantId !== bound.m4TenantId) {
+    if (!route?.actorId || !route.allocationId || route.tenantId !== bound.tenantId) {
       throw new PaymentRouteError(
         "route_missing",
         "This user has no clearinghouse allocation registered for this Stripe plane",

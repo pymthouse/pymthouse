@@ -189,8 +189,8 @@ defineRouteMetadata("put", userPath("/clearinghouse-route"), {
   summary: "Register end-user clearinghouse route",
   description:
     "M2M Basic only. Registers (or replaces) the pre-provisioned M4 allocation this end user's " +
-    "prepaid top-ups fund on one Stripe plane. The tenant is the app's admin-bound M4 tenant " +
-    "(409 when unbound). M4 must confirm the actor holds `allocation_id` and it is not revoked " +
+    "prepaid top-ups fund on one Stripe plane. The tenant is the app's admin-bound M4 tenant for " +
+    "that plane (409 when the plane is unbound). M4 must confirm the actor holds `allocation_id` and it is not revoked " +
     "(422 otherwise). A replacement affects only payments created afterwards.",
   security: m2mSecurity,
   request: {
@@ -216,7 +216,7 @@ defineRouteMetadata("put", userPath("/clearinghouse-route"), {
     200: jsonSuccess,
     ...builderErrorResponses,
     409: {
-      description: "App not bound to an M4 tenant, or allocation already routes another payer",
+      description: "Plane not bound to an M4 tenant, or allocation already routes another payer",
       content: { "application/json": { schema: OAuthErrorSchema } },
     },
     422: {

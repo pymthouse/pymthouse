@@ -19,9 +19,17 @@ export type AppBalanceBinding = {
   appId: string;
   ownerId: string;
   authority: BalanceAuthority;
-  /** M4 tenant (= grant id) the app funds; null until an admin binds it. */
-  m4TenantId: string | null;
+  /**
+   * M4 tenant (= grant id) each Stripe plane funds; null until an admin binds
+   * that plane. A payment only ever funds its own plane's tenant.
+   */
+  m4Tenants: { live: string | null; sandbox: string | null };
 };
+
+/** The tenant a payment on this plane funds, or null when the plane is unbound. */
+export function tenantForPlane(binding: AppBalanceBinding, livemode: boolean): string | null {
+  return livemode ? binding.m4Tenants.live : binding.m4Tenants.sandbox;
+}
 
 const cache = createAsyncTtlCache<AppBalanceBinding | null>({
   ttlSeconds: resolveCacheTtlSeconds("CLEARINGHOUSE_AUTHORITY_CACHE_TTL_SECONDS", 30),
@@ -50,7 +58,8 @@ export async function loadAppBalanceBinding(appOrClientId: string): Promise<AppB
     appId: developerApps.id,
     ownerId: developerApps.ownerId,
     authority: developerApps.balanceAuthority,
-    m4TenantId: developerApps.m4TenantId,
+    m4TenantIdLive: developerApps.m4TenantIdLive,
+    m4TenantIdSandbox: developerApps.m4TenantIdSandbox,
   };
   const [byClient] = await db
     .select(columns)
@@ -69,7 +78,10 @@ export async function loadAppBalanceBinding(appOrClientId: string): Promise<AppB
     appId: row.appId,
     ownerId: row.ownerId,
     authority: normalizeAuthority(row.authority),
-    m4TenantId: row.m4TenantId?.trim() || null,
+    m4Tenants: {
+      live: row.m4TenantIdLive?.trim() || null,
+      sandbox: row.m4TenantIdSandbox?.trim() || null,
+    },
   };
 }
 
@@ -103,16 +115,17 @@ export async function assertOpenMeterBalanceApp(appOrClientId: string): Promise<
 }
 
 /**
- * Admin-only: bind an app to its M4 tenant and/or switch its balance
- * authority. The schema refuses `m4` without a tenant. Used by
+ * Admin-only: bind an app's Stripe planes to M4 tenants and/or switch its
+ * balance authority. The schema refuses `m4` with no plane bound. Used by
  * scripts/clearinghouse-bind-app-tenant.ts.
  */
 export async function setAppBalanceBinding(
   appId: string,
-  change: { m4TenantId?: string | null; authority?: BalanceAuthority },
+  change: { live?: string | null; sandbox?: string | null; authority?: BalanceAuthority },
 ): Promise<AppBalanceBinding> {
   const set: Partial<typeof developerApps.$inferInsert> = { updatedAt: new Date().toISOString() };
-  if (change.m4TenantId !== undefined) set.m4TenantId = change.m4TenantId?.trim() || null;
+  if (change.live !== undefined) set.m4TenantIdLive = change.live?.trim() || null;
+  if (change.sandbox !== undefined) set.m4TenantIdSandbox = change.sandbox?.trim() || null;
   if (change.authority !== undefined) set.balanceAuthority = change.authority;
   await db.update(developerApps).set(set).where(eq(developerApps.id, appId));
   cache.delete(appId);

@@ -48,7 +48,14 @@ function checkoutEvent(meta: Record<string, unknown>, account?: string | null) {
   );
 }
 
-const binding: AppBalanceBinding = { appId: "dev_app_1", ownerId: "owner_1", authority: "m4", m4TenantId: ACTOR.tenantId };
+// These events are sandbox (livemode false): the sandbox plane funds ACTOR's tenant.
+const LIVE_TENANT = "tenant_live";
+const binding: AppBalanceBinding = {
+  appId: "dev_app_1",
+  ownerId: "owner_1",
+  authority: "m4",
+  m4Tenants: { live: LIVE_TENANT, sandbox: ACTOR.tenantId },
+};
 
 function harness(overrides: Partial<PrepaidWebhookDeps> = {}) {
   const store = memoryReceiptStore();
@@ -191,7 +198,9 @@ test("owner tenancy denial records a held receipt and answers 200 held", async (
 });
 
 test("a payment pinned to a tenant the app was rebound from is held", async () => {
-  const { post, m4 } = harness({ loadBinding: async () => ({ ...binding, m4TenantId: "tenant_new" }) });
+  const { post, m4 } = harness({
+    loadBinding: async () => ({ ...binding, m4Tenants: { live: LIVE_TENANT, sandbox: "tenant_new" } }),
+  });
   const response = await post(piEvent(endUserMeta));
   assert.equal(response?.body.held, true);
   assert.equal(m4.calls.length, 0);
@@ -204,4 +213,32 @@ test("an ownership lookup failure answers 500 so Stripe retries", async () => {
     },
   });
   assert.equal((await post(piEvent(ownerMeta, {}, null), "platform"))?.status, 500);
+});
+
+test("a sandbox payment never funds the live grant", async () => {
+  // Pinned (or forged) to the live tenant: held, no M4 call.
+  const { post, m4, store } = harness();
+  const response = await post(piEvent({ ...endUserMeta, m4_tenant_id: LIVE_TENANT }));
+  assert.equal(response?.status, 200);
+  assert.equal(response?.body.held, true);
+  assert.equal(response?.body.reason, "tenant_rebound");
+  assert.equal(m4.calls.length, 0);
+  assert.equal([...store.rows.values()][0].state, "held");
+});
+
+test("a sandbox owner top-up with no sandbox tenant is held, not routed to the live grant", async () => {
+  const { post, m4, store } = harness({
+    loadBinding: async () => ({ ...binding, m4Tenants: { live: LIVE_TENANT, sandbox: null } }),
+  });
+  for (const tenant of [ACTOR.tenantId, LIVE_TENANT]) {
+    const response = await post(
+      piEvent({ ...ownerMeta, m4_tenant_id: tenant }, { id: `pi_${tenant}` }, null),
+      "platform",
+    );
+    assert.equal(response?.status, 200);
+    assert.equal(response?.body.held, true);
+    assert.equal(response?.body.reason, "tenant_unbound_for_plane");
+  }
+  assert.equal(m4.calls.length, 0);
+  assert.deepEqual([...store.rows.values()].map((r) => r.state), ["held", "held"]);
 });

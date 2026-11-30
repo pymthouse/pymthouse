@@ -8,7 +8,11 @@
  *   500  transient; the receipt is durable in retry_due and Stripe redelivers
  *   200  everything else: completed, in progress, needs_operator, held
  */
-import { loadAppBalanceBinding, type AppBalanceBinding } from "@/lib/clearinghouse/authority";
+import {
+  loadAppBalanceBinding,
+  tenantForPlane,
+  type AppBalanceBinding,
+} from "@/lib/clearinghouse/authority";
 import { InvalidPayment, PaymentConflict, RetryableCreditError } from "@/lib/clearinghouse/errors";
 import {
   creditPrepaidPayment,
@@ -94,8 +98,11 @@ async function checkTenancy(
       throw new InvalidPayment("Payment account or Stripe plane mismatch");
     }
   }
+  // Only this payment's plane may be funded; never fall back to the other plane's grant.
+  const planeTenant = tenantForPlane(binding, input.livemode);
+  if (!planeTenant) return "tenant_unbound_for_plane";
   // Pinned at payment creation; an admin rebind since then needs a person.
-  if (binding.m4TenantId !== parsed.payment.tenantId) return "tenant_rebound";
+  if (planeTenant !== parsed.payment.tenantId) return "tenant_rebound";
   return null;
 }
 

@@ -6,8 +6,10 @@ DROP TABLE IF EXISTS "clearinghouse_prepaid_receipts";--> statement-breakpoint
 DROP TABLE IF EXISTS "clearinghouse_payment_routes";--> statement-breakpoint
 
 -- Which ledger holds an app's prepaid balance, and the M4 tenant (= grant) it
--- funds. Both are admin-set (scripts/clearinghouse-bind-app-tenant.ts).
-ALTER TABLE "developer_apps" ADD COLUMN IF NOT EXISTS "m4_tenant_id" text;--> statement-breakpoint
+-- funds per Stripe plane: a sandbox payment never funds the live grant. All
+-- admin-set (scripts/clearinghouse-bind-app-tenant.ts).
+ALTER TABLE "developer_apps" ADD COLUMN IF NOT EXISTS "m4_tenant_id_live" text;--> statement-breakpoint
+ALTER TABLE "developer_apps" ADD COLUMN IF NOT EXISTS "m4_tenant_id_sandbox" text;--> statement-breakpoint
 ALTER TABLE "developer_apps"
   ADD COLUMN IF NOT EXISTS "balance_authority" text NOT NULL DEFAULT 'openmeter';--> statement-breakpoint
 DO $$ BEGIN
@@ -20,7 +22,8 @@ END $$;--> statement-breakpoint
 DO $$ BEGIN
   ALTER TABLE "developer_apps"
     ADD CONSTRAINT "developer_apps_m4_authority_tenant_check"
-    CHECK ("balance_authority" <> 'm4' OR "m4_tenant_id" IS NOT NULL);
+    CHECK ("balance_authority" <> 'm4'
+      OR "m4_tenant_id_live" IS NOT NULL OR "m4_tenant_id_sandbox" IS NOT NULL);
 EXCEPTION
   WHEN duplicate_object THEN null;
 END $$;--> statement-breakpoint

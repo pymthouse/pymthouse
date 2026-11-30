@@ -14,7 +14,8 @@ import {
  *
  * Register (or replace) the M4 allocation an end user's prepaid payments
  * fund on one Stripe plane. Body: `{ livemode, actor_id, allocation_id }`.
- * The tenant is the app's admin-bound `m4_tenant_id` (409 when unbound). M4
+ * The tenant is the app's admin-bound tenant for that plane (409 when the
+ * plane is unbound). M4
  * must confirm the actor holds the allocation and it is not revoked. A
  * replacement affects only payments created afterwards. Auth: M2M Basic only.
  */

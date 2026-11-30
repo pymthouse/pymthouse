@@ -289,8 +289,10 @@ export const developerApps = pgTable("developer_apps", {
    * Config is platform-admin only; at most one row may be 1.
    */
   isPlatformDefault: integer("is_platform_default").notNull().default(0),
-  /** M4 clearinghouse tenant (= grant id) this app's prepaid payments fund. Admin-set. */
-  m4TenantId: text("m4_tenant_id"),
+  /** M4 tenant (= grant id) live-plane prepaid payments fund. Admin-set. */
+  m4TenantIdLive: text("m4_tenant_id_live"),
+  /** M4 tenant (= grant id) sandbox-plane prepaid payments fund. Admin-set. */
+  m4TenantIdSandbox: text("m4_tenant_id_sandbox"),
   /** `openmeter` (default) or `m4`; read through getAppBalanceAuthority. */
   balanceAuthority: text("balance_authority").$type<BalanceAuthority>().notNull().default("openmeter"),
 });

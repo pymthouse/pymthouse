@@ -24,14 +24,17 @@ async function seededM4App(t: { after: (fn: () => Promise<void>) => void }) {
   return app;
 }
 
-test("schema refuses the m4 authority without a tenant, and the binding round-trips", async (t) => {
+test("schema refuses the m4 authority with no plane bound, and per-plane bindings round-trip", async (t) => {
   const app = await seededM4App(t);
   await assert.rejects(setAppBalanceBinding(app.clientId, { authority: "m4" }));
-  const bound = await setAppBalanceBinding(app.clientId, { m4TenantId: ACTOR.tenantId, authority: "m4" });
+  // One bound plane is enough for the m4 authority.
+  const bound = await setAppBalanceBinding(app.clientId, { sandbox: ACTOR.tenantId, authority: "m4" });
   assert.deepEqual(
-    { authority: bound.authority, tenant: bound.m4TenantId, appId: bound.appId },
-    { authority: "m4", tenant: ACTOR.tenantId, appId: app.clientId },
+    { authority: bound.authority, tenants: bound.m4Tenants, appId: bound.appId },
+    { authority: "m4", tenants: { live: null, sandbox: ACTOR.tenantId }, appId: app.clientId },
   );
+  // Unbinding the last plane while on m4 is refused by the schema.
+  await assert.rejects(setAppBalanceBinding(app.clientId, { sandbox: null }));
   assert.equal((await loadAppBalanceBinding(app.clientId))?.authority, "m4");
 });
 

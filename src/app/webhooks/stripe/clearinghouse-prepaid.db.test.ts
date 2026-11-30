@@ -54,7 +54,9 @@ test("signed M4 prepaid deliveries fund through the webhook and Postgres", async
     stripeLivemode: false,
     stripeConnectedAccountId: account,
   });
-  await setAppBalanceBinding(appId, { m4TenantId: tenant, authority: "m4" });
+  // The webhook endpoint here is sandbox; the live plane funds a different tenant.
+  const liveTenant = `tenant_live_${randomUUID()}`;
+  await setAppBalanceBinding(appId, { sandbox: tenant, live: liveTenant, authority: "m4" });
   await drizzlePaymentRoutes.upsert({
     appId,
     payerId: "user_1",
@@ -147,4 +149,12 @@ test("signed M4 prepaid deliveries fund through the webhook and Postgres", async
   assert.equal(stranger.status, 200);
   assert.equal((await stranger.json()).held, true);
   assert.equal(moves.length, 3);
+
+  // A sandbox payment pinned to the live tenant never funds the live grant.
+  const crossPi = `pi_${randomUUID().replaceAll("-", "")}`;
+  const cross = await signedPost(intent(crossPi, { ...ownerMeta, m4_tenant_id: liveTenant }), platformSecret);
+  assert.equal(cross.status, 200);
+  assert.equal((await cross.json()).held, true);
+  assert.equal(moves.length, 3);
+  assert.ok(!moves.some((m) => m.includes(liveTenant)));
 });

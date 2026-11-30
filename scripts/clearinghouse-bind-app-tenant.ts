@@ -1,15 +1,19 @@
 /**
- * Bind a developer app to its M4 clearinghouse tenant (= grant id) and/or
- * switch where its prepaid balance lives. Admin-only; dry run by default.
+ * Bind a developer app's Stripe planes to M4 clearinghouse tenants (= grant
+ * ids) and/or switch where its prepaid balance lives. Each plane has its own
+ * tenant: a sandbox payment never funds the live grant. Admin-only; dry run
+ * by default. Pass "none" to unbind a plane.
  *
  * Usage:
- *   npx tsx scripts/clearinghouse-bind-app-tenant.ts --app <appId|app_…> --tenant <tenantId>
+ *   npx tsx scripts/clearinghouse-bind-app-tenant.ts --app <appId|app_…> --live-tenant <id> --sandbox-tenant <id>
+ *   npx tsx scripts/clearinghouse-bind-app-tenant.ts --app <appId|app_…> --sandbox-tenant none --apply
  *   npx tsx scripts/clearinghouse-bind-app-tenant.ts --app <appId|app_…> --authority m4 --apply
  *   npx tsx scripts/clearinghouse-bind-app-tenant.ts --app <appId|app_…> --authority openmeter --apply
  *
- * Switch to `m4` only after the tenant is bound and end-user routes are
- * registered (PUT …/clearinghouse-route or clearinghouse-backfill-routes.ts):
- * checkout refuses unrouted end users once the app is on M4.
+ * Switch to `m4` only after at least one plane is bound and end-user routes
+ * are registered (PUT …/clearinghouse-route or clearinghouse-backfill-routes.ts):
+ * checkout refuses unrouted end users, and any payment on an unbound plane,
+ * once the app is on M4.
  */
 import "./load-env-first";
 import { closeDb } from "../src/db/index";
@@ -20,7 +24,17 @@ import {
 } from "../src/lib/clearinghouse/authority";
 import { takeArgValue } from "./lib/openmeter-konnect-migrate";
 
-type Args = { app?: string; tenant?: string; authority?: BalanceAuthority; apply: boolean };
+type Args = {
+  app?: string;
+  live?: string | null;
+  sandbox?: string | null;
+  authority?: BalanceAuthority;
+  apply: boolean;
+};
+
+function tenantArg(value: string): string | null {
+  return value === "none" ? null : value;
+}
 
 function parseArgs(argv: string[]): Args {
   const args: Args = { apply: false };
@@ -29,23 +43,22 @@ function parseArgs(argv: string[]): Args {
     if (token === "--apply") {
       args.apply = true;
     } else if (token === "--app") {
-      args.app = takeArgValue(argv, i, token);
-      i += 1;
-    } else if (token === "--tenant") {
-      args.tenant = takeArgValue(argv, i, token);
-      i += 1;
+      args.app = takeArgValue(argv, i++, token);
+    } else if (token === "--live-tenant") {
+      args.live = tenantArg(takeArgValue(argv, i++, token));
+    } else if (token === "--sandbox-tenant") {
+      args.sandbox = tenantArg(takeArgValue(argv, i++, token));
     } else if (token === "--authority") {
-      const value = takeArgValue(argv, i, token);
+      const value = takeArgValue(argv, i++, token);
       if (value !== "m4" && value !== "openmeter") throw new Error("--authority must be m4 or openmeter");
       args.authority = value;
-      i += 1;
     } else {
       throw new Error(`Unknown argument: ${token}`);
     }
   }
   if (!args.app) throw new Error("--app is required");
-  if (args.tenant === undefined && args.authority === undefined) {
-    throw new Error("Pass --tenant and/or --authority");
+  if (args.live === undefined && args.sandbox === undefined && args.authority === undefined) {
+    throw new Error("Pass --live-tenant, --sandbox-tenant and/or --authority");
   }
   return args;
 }
@@ -56,11 +69,15 @@ async function main() {
   if (!current) throw new Error(`App not found: ${args.app}`);
   console.log("current:", current);
   const planned = {
-    m4TenantId: args.tenant ?? current.m4TenantId,
+    live: args.live === undefined ? current.m4Tenants.live : args.live,
+    sandbox: args.sandbox === undefined ? current.m4Tenants.sandbox : args.sandbox,
     authority: args.authority ?? current.authority,
   };
-  if (planned.authority === "m4" && !planned.m4TenantId) {
-    throw new Error("An app cannot use the m4 authority before it is bound to a tenant");
+  if (planned.live && planned.live === planned.sandbox) {
+    throw new Error("Live and sandbox must fund different M4 tenants");
+  }
+  if (planned.authority === "m4" && !planned.live && !planned.sandbox) {
+    throw new Error("An app cannot use the m4 authority before at least one Stripe plane is bound to a tenant");
   }
   console.log("planned:", planned);
   if (!args.apply) {
@@ -68,7 +85,8 @@ async function main() {
     return;
   }
   const updated = await setAppBalanceBinding(current.appId, {
-    ...(args.tenant !== undefined ? { m4TenantId: args.tenant } : {}),
+    ...(args.live !== undefined ? { live: args.live } : {}),
+    ...(args.sandbox !== undefined ? { sandbox: args.sandbox } : {}),
     ...(args.authority !== undefined ? { authority: args.authority } : {}),
   });
   console.log("updated:", updated);

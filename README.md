@@ -190,11 +190,11 @@ Code: `src/lib/clearinghouse/`. The Stripe webhook only parses and dispatches (`
 
 Cutover for one app:
 
-1. Bind the app to its M4 tenant (the tenant id is its grant id): `npx tsx scripts/clearinghouse-bind-app-tenant.ts --app <app_…> --tenant <tenant> --apply`.
-2. Give every end user a pre-provisioned, zero-amount allocation in that tenant and register it per Stripe plane, from the app backend with `PUT /api/v1/apps/{clientId}/users/{externalUserId}/clearinghouse-route` (M2M Basic; body `{ "livemode", "actor_id", "allocation_id" }`) or in bulk with `npx tsx scripts/clearinghouse-backfill-routes.ts --client-id <app_…> --file routes.json --apply`. Registration asks M4 that the actor holds the allocation and that it is not revoked, then writes `m4_grant_id` onto the payer's OpenMeter customer. Re-registering replaces the route for payments created afterwards. The response reports `openmeter_grant_metadata: "skipped"` when the payer has no OpenMeter customer yet; registering again later stamps it.
+1. Bind each Stripe plane the app takes payments on to its own M4 tenant (a tenant id is its grant id): `npx tsx scripts/clearinghouse-bind-app-tenant.ts --app <app_…> --live-tenant <tenant> --sandbox-tenant <tenant> --apply` (`developer_apps.m4_tenant_id_live` / `m4_tenant_id_sandbox`). A payment only ever funds its own plane's tenant: on a plane with no tenant, checkout and route registration answer 409 `tenant_unbound`, and a webhook delivery is recorded `held`. The `m4` authority needs at least one plane bound.
+2. Give every end user a pre-provisioned, zero-amount allocation in that plane's tenant and register it per Stripe plane, from the app backend with `PUT /api/v1/apps/{clientId}/users/{externalUserId}/clearinghouse-route` (M2M Basic; body `{ "livemode", "actor_id", "allocation_id" }`) or in bulk with `npx tsx scripts/clearinghouse-backfill-routes.ts --client-id <app_…> --file routes.json --apply`. Registration asks M4 that the actor holds the allocation and that it is not revoked, then writes `m4_grant_id` onto the payer's OpenMeter customer. Re-registering replaces the route for payments created afterwards. The response reports `openmeter_grant_metadata: "skipped"` when the payer has no OpenMeter customer yet; registering again later stamps it.
 3. Switch: `npx tsx scripts/clearinghouse-bind-app-tenant.ts --app <app_…> --authority m4 --apply`. From then on checkout refuses (409 `route_missing`) an end user without a route; owner top-ups need no registration and fund the grant only.
 
-For `m4` apps the signer gate and mint never auto-top-up and never extend soft-negative/overage credit (both read OpenMeter balances M4 payments never raise); admin grant routes and on-ramp settlement answer 409 `m4_balance_authority`.
+End users of `m4` apps sign with their M4 allocation keys, not through the pymthouse OpenMeter signer gate; that gate and the mint still apply the plain OpenMeter balance check to them, so they are refused there once that balance is zero. For `m4` apps the signer gate and mint never auto-top-up and never extend soft-negative/overage credit (both read OpenMeter balances M4 payments never raise); admin grant routes and on-ramp settlement answer 409 `m4_balance_authority`.
 
 ### What a payment funds
 
@@ -210,7 +210,7 @@ States: `received → grant_applied → completed` (grant-only goes straight to 
 | M4 applied | `completed` | 200 |
 | M4 5xx / 408 / 429 / 409 in progress / network / missing config | `retry_due` (backoff 1m doubling to 6h) | 500, Stripe redelivers |
 | M4 other 4xx, 409 conflict, or a different allocation confirmed | `needs_operator` (logged at error) | 200 |
-| Owner tenancy denied, or the app was rebound to another tenant | `held` | 200 `held: true` |
+| Owner tenancy denied, the payment's plane has no tenant, or it is pinned to a tenant the plane is no longer bound to | `held` | 200 `held: true` |
 | Object that can never fund M4 (wrong plane/account, amount mismatch, carries `openmeter_invoice_id`, changed replay) | none | 400 |
 
 `needs_operator` and `held` receipts are never retried automatically; a person resolves them (fund manually in M4 with the same ref, or refund).
