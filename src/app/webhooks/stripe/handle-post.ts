@@ -6,20 +6,18 @@ import {
 } from "@/lib/openmeter/app-user-payment-method";
 import { grantAllowanceUsdMicros } from "@/lib/openmeter/grant-allowance";
 import { sanitizeForLog } from "@/lib/sanitize-for-log";
-import { getProviderAppByClientId } from "@/lib/provider-apps";
-import { InvalidPayment, fundVerifiedPrepaid } from "@/lib/stripe/m4-payment";
-import { parseM4Prepaid } from "@/lib/stripe/m4-prepaid-event";
+import { handleClearinghousePrepaidEvent } from "@/lib/stripe/clearinghouse-prepaid-webhook";
 import {
   appActiveLivemodeMatchesWebhookPlane,
   appLivemodeMatchesWebhookPlane,
   applyConnectedAccountWebhookUpdate,
   findAppUserStripeCustomerByStripeId,
-  resolveMerchantConnectAccountPlane,
 } from "@/lib/stripe/merchant-connect";
 import {
   merchantActiveConnectedAccountMatches,
   merchantTopUpAccountMatches,
   normalizeStripeCurrency,
+  ownerTopUpTenancyDenial,
   resolveAppBillingCurrency,
   topUpClientOwnedByOwner,
 } from "@/lib/stripe/topup-ownership";
@@ -536,31 +534,32 @@ async function authorizeLegacyAutoTopUpTenancy(input: {
       ignored: "auto_topup_platform_requires_owner_subject",
     });
   }
-  const ownerUserId = input.externalUserId.slice(ownerPrefix.length).trim();
-  if (!ownerUserId) {
+  let denial: Awaited<ReturnType<typeof ownerTopUpTenancyDenial>>;
+  try {
+    denial = await ownerTopUpTenancyDenial({
+      secretKind: input.secretKind,
+      account: null,
+      clientId: input.clientId,
+      ownerUserId: input.externalUserId.slice(ownerPrefix.length),
+    });
+  } catch (err) {
+    logHandlerError("auto-topup ownership", err);
+    return NextResponse.json({ error: "handler_failed" }, { status: 500 });
+  }
+  if (denial === "owner_incomplete_metadata") {
     return NextResponse.json({
       received: true,
       ignored: "auto_topup_incomplete_metadata",
     });
   }
-  let owned: boolean;
-  try {
-    owned = await topUpClientOwnedByOwner(input.clientId, ownerUserId);
-  } catch (err) {
-    logHandlerError("auto-topup ownership", err);
-    return NextResponse.json({ error: "handler_failed" }, { status: 500 });
-  }
-  if (!owned) {
+  if (denial) {
     console.warn(
       TAG,
       "auto-topup ignored: clientId not owned by ownerUserId",
       sanitizeForLog(input.clientId),
-      sanitizeForLog(ownerUserId),
+      sanitizeForLog(input.externalUserId),
     );
-    return NextResponse.json({
-      received: true,
-      ignored: "client_not_owned_by_owner",
-    });
+    return NextResponse.json({ received: true, ignored: denial });
   }
   return null;
 }
@@ -806,31 +805,10 @@ export async function handleStripeWebhookPost(
   if (type === null) {
     return NextResponse.json({ error: "invalid_json" }, { status: 400 });
   }
-  try {
-    const prepaid = parseM4Prepaid(rawBody, livemode);
-    if (prepaid) {
-      const { payment, owner } = prepaid;
-      const account = stripeEventAccount(rawBody);
-      if (owner) {
-        if (account) throw new InvalidPayment("A connected account cannot credit an owner wallet");
-        const denied = await authorizeLegacyAutoTopUpTenancy({
-          rawBody, secretKind, clientId: payment.clientId, externalUserId: payment.endUserId, livemode,
-        });
-        if (denied) return denied;
-      } else {
-        if (!account || secretKind !== "connect") throw new InvalidPayment("A Connect-signed payment is required");
-        // Stripe metadata carries the public OIDC client. Connect registrations belong to developer_apps.id.
-        const app = await getProviderAppByClientId(payment.clientId);
-        const plane = app && await resolveMerchantConnectAccountPlane(app.id, account);
-        if (!plane || plane.livemode !== livemode) throw new InvalidPayment("Payment account or Stripe plane mismatch");
-      }
-      await fundVerifiedPrepaid(payment);
-      return NextResponse.json({ received: true, credited: true, paymentIntentId: payment.sourcePaymentId });
-    }
-  } catch (err) {
-    if (err instanceof InvalidPayment) return NextResponse.json({ error: "invalid_prepaid_payment" }, { status: 400 });
-    logHandlerError("clearinghouse prepaid payment", err);
-    return NextResponse.json({ error: "handler_failed" }, { status: 500 });
+  // M4-pinned prepaid payments; anything else falls through to legacy handlers.
+  const prepaid = await handleClearinghousePrepaidEvent({ rawBody, secretKind, livemode });
+  if (prepaid) {
+    return NextResponse.json(prepaid.body, { status: prepaid.status });
   }
   if (type === "account.updated") {
     return handleAccountUpdated(rawBody, livemode);

@@ -56,6 +56,7 @@ function merchantRuntime(
     }),
     grantAllowanceUsdMicros: async () => GRANT_RESULT,
     resolveAppUserExternalId: async ({ externalUserId }) => externalUserId,
+    prepaidPaymentMetadata: async () => ({ pymthouse_credit_authority: "openmeter" }),
     ...overrides,
   };
 }

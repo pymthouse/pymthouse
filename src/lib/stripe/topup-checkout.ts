@@ -8,7 +8,6 @@
  * grant idempotency key so webhook retries can never double-credit.
  */
 import { randomUUID } from "node:crypto";
-import { prepaidMetadata } from "./m4-payment";
 
 import { getPublicOrigin } from "@/lib/oidc/issuer-urls";
 import { sanitizeForLog } from "@/lib/sanitize-for-log";
@@ -23,7 +22,11 @@ import {
   getKonnectStripeBillingRefs,
   getStripeCustomerAppDataId,
 } from "@/lib/openmeter/stripe-customer-data";
-import { resolveStripePlatformSecretKeyOrNull } from "@/lib/stripe/connect-accounts";
+import { prepaidPaymentMetadata } from "@/lib/clearinghouse/payment-routes";
+import {
+  isStripeTestModeKey,
+  resolveStripePlatformSecretKeyOrNull,
+} from "@/lib/stripe/connect-accounts";
 
 export const TOP_UP_MIN_USD_MICROS = 1_000_000n; // $1.00
 export const TOP_UP_MAX_USD_MICROS = 10_000_000_000n; // $10,000.00
@@ -179,6 +182,13 @@ export async function createOwnerTopUpCheckoutSession(input: {
   if (!isHostedAdminClientAvailable()) {
     throw new Error("OpenMeter not configured");
   }
+  // Owner top-ups run on the platform key; its mode is the payment's plane.
+  const livemode = !isStripeTestModeKey(apiKey);
+  const creditRouting = await prepaidPaymentMetadata({
+    app: publicClientId,
+    payer: { ownerUserId },
+    livemode,
+  });
 
   const client = getHostedAdminClient();
   const publicClientIds = await listOwnedPublicClientIds(ownerUserId);
@@ -197,7 +207,6 @@ export async function createOwnerTopUpCheckoutSession(input: {
   const cancel = resolveTopUpReturnUrl(input.cancelUrl, `${origin}/billing`);
 
   const amountCents = (input.amountUsdMicros / 10_000n).toString();
-  const routing = await prepaidMetadata({ clientId: publicClientId, endUserId: "owner:" + ownerUserId, livemode: true });
   const body = new URLSearchParams({
     mode: "payment",
     success_url: success,
@@ -209,7 +218,7 @@ export async function createOwnerTopUpCheckoutSession(input: {
   });
   const metadata = {
     [TOP_UP_METADATA_FLAG]: "1", owner_user_id: ownerUserId, client_id: publicClientId,
-    amount_usd_micros: input.amountUsdMicros.toString(), ...routing,
+    amount_usd_micros: input.amountUsdMicros.toString(), ...creditRouting,
   };
   for (const [key, value] of Object.entries(metadata)) {
     body.set(`metadata[${key}]`, value);

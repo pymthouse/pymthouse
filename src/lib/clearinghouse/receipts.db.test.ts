@@ -1,0 +1,101 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+
+import { eq } from "drizzle-orm";
+
+import { db } from "@/db/index";
+import { clearinghousePaymentRoutes, clearinghousePrepaidReceipts } from "@/db/schema";
+import { loadAppBalanceBinding, setAppBalanceBinding } from "@/lib/clearinghouse/authority";
+import { drizzlePaymentRoutes, PaymentRouteError } from "@/lib/clearinghouse/payment-routes";
+import { creditPrepaidPayment } from "@/lib/clearinghouse/prepaid-credit";
+import { drizzleReceiptStore, receiptKey } from "@/lib/clearinghouse/receipts";
+import { reconcilePrepaidReceipts } from "@/lib/clearinghouse/reconcile";
+import { test } from "@/test-utils/db-guard";
+import { ACTOR, endUserPayment, fakeM4 } from "@/test-utils/clearinghouse";
+import { cleanupTestApp, seedDeveloperAppWithClient } from "@/test-utils/fixtures";
+
+async function seededM4App(t: { after: (fn: () => Promise<void>) => void }) {
+  const app = await seedDeveloperAppWithClient({ name: `Clearinghouse ${randomUUID().slice(0, 8)}` });
+  t.after(async () => {
+    await db.delete(clearinghousePrepaidReceipts).where(eq(clearinghousePrepaidReceipts.appId, app.clientId));
+    await db.delete(clearinghousePaymentRoutes).where(eq(clearinghousePaymentRoutes.appId, app.clientId));
+    await cleanupTestApp(app);
+  });
+  return app;
+}
+
+test("schema refuses the m4 authority without a tenant, and the binding round-trips", async (t) => {
+  const app = await seededM4App(t);
+  await assert.rejects(setAppBalanceBinding(app.clientId, { authority: "m4" }));
+  const bound = await setAppBalanceBinding(app.clientId, { m4TenantId: ACTOR.tenantId, authority: "m4" });
+  assert.deepEqual(
+    { authority: bound.authority, tenant: bound.m4TenantId, appId: bound.appId },
+    { authority: "m4", tenant: ACTOR.tenantId, appId: app.clientId },
+  );
+  assert.equal((await loadAppBalanceBinding(app.clientId))?.authority, "m4");
+});
+
+test("route repository upserts per payer and plane and enforces route shapes", async (t) => {
+  const app = await seededM4App(t);
+  const route = { appId: app.clientId, payerId: "user_1", livemode: true, tenantId: "t", actorId: "a", allocationId: "x" };
+  await drizzlePaymentRoutes.upsert(route);
+  await drizzlePaymentRoutes.upsert({ ...route, allocationId: "y" });
+  assert.equal((await drizzlePaymentRoutes.find(app.clientId, "user_1", true))?.allocationId, "y");
+  assert.equal(await drizzlePaymentRoutes.find(app.clientId, "user_1", false), null);
+  await assert.rejects(
+    drizzlePaymentRoutes.upsert({ ...route, payerId: "user_2", allocationId: "y" }),
+    (err) => err instanceof PaymentRouteError && err.code === "allocation_in_use",
+  );
+  // End users need an allocation; owners take none.
+  await assert.rejects(drizzlePaymentRoutes.upsert({ ...route, payerId: "user_3", actorId: null, allocationId: null }));
+  await assert.rejects(drizzlePaymentRoutes.upsert({ ...route, payerId: "owner:o", allocationId: "z" }));
+  await drizzlePaymentRoutes.upsert({ ...route, payerId: "owner:o", actorId: null, allocationId: null });
+});
+
+test("saga on Postgres: crash after the grant leg, then reconcile completes with no second grant", async (t) => {
+  const app = await seededM4App(t);
+  const payment = endUserPayment({ appId: app.clientId, paymentIntentId: `pi_${randomUUID().replaceAll("-", "")}` });
+  const m4 = fakeM4(ACTOR);
+  const clock = { now: new Date() };
+  const deps = { store: drizzleReceiptStore, m4: m4.port, now: () => new Date(clock.now) };
+  m4.next("fundAllocation", () => {
+    throw new Error("process died");
+  });
+  await assert.rejects(creditPrepaidPayment(payment, deps), /process died/);
+  const stranded = await drizzleReceiptStore.get(receiptKey(payment));
+  assert.equal(stranded?.state, "grant_applied");
+  assert.equal(stranded?.amountUsdMicros, payment.amountUsdMicros);
+
+  // A concurrent delivery while the lease is held moves no money.
+  assert.equal((await creditPrepaidPayment(payment, deps)).status, "in_progress");
+
+  clock.now = new Date(clock.now.getTime() + 6 * 60_000);
+  const summary = await reconcilePrepaidReceipts({ limit: 200 }, deps);
+  assert.ok(summary.completed >= 1);
+  const done = await drizzleReceiptStore.get(receiptKey(payment));
+  assert.equal(done?.state, "completed");
+  assert.ok(done?.completedAt);
+  assert.equal(m4.calls.filter((c) => c.op === "fundGrant").length, 1);
+  // A second reconcile leases nothing for this receipt.
+  const again = await drizzleReceiptStore.leaseDue(new Date(clock.now.getTime() + 60 * 60_000), new Date(), 200);
+  assert.ok(!again.some((r) => r.paymentIntentId === payment.paymentIntentId));
+});
+
+test("insert-on-conflict keeps the first receipt for a PaymentIntent", async (t) => {
+  const app = await seededM4App(t);
+  const payment = endUserPayment({ appId: app.clientId, paymentIntentId: `pi_${randomUUID().replaceAll("-", "")}` });
+  const now = new Date();
+  const first = await drizzleReceiptStore.open(payment, { state: "received", lastError: null, nextAttemptAt: now, now });
+  const second = await drizzleReceiptStore.open(
+    { ...payment, allocationId: "alloc_other" },
+    { state: "held", lastError: "x", nextAttemptAt: null, now },
+  );
+  assert.equal(second.allocationId, first.allocationId);
+  assert.equal(second.state, "received");
+  // Two concurrent claims: exactly one wins the lease.
+  const claims = await Promise.all([
+    drizzleReceiptStore.claim(receiptKey(payment), now, new Date(now.getTime() + 60_000)),
+    drizzleReceiptStore.claim(receiptKey(payment), now, new Date(now.getTime() + 60_000)),
+  ]);
+  assert.equal(claims.filter(Boolean).length, 1);
+});

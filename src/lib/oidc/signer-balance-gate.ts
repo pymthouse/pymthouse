@@ -263,7 +263,7 @@ export function buildSignerBalanceCheck(): BalanceCheck | undefined {
           };
         }
         console.info(
-          `[remote-signer] auto-top-up ${topped.status} client_id=${sanitizeForLog(ctx.identity.client_id)} subject=${sanitizeForLog(ctx.identity.usage_subject)} reason=${topped.reason}`,
+          `[remote-signer] auto-top-up ${topped.status} client_id=${sanitizeForLog(ctx.identity.client_id)} subject=${sanitizeForLog(ctx.identity.usage_subject)} reason=${"reason" in topped ? topped.reason : "funding_pending"}`,
         );
       } catch (err) {
         console.warn(

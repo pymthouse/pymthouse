@@ -9,6 +9,7 @@ import {
   resolveWalletBillingTarget,
 } from "@/lib/billing/wallet-billing-target";
 import { walletUpstreamErrorResponse } from "@/lib/billing/wallet-http";
+import { PaymentRouteError } from "@/lib/clearinghouse/payment-routes";
 import { createOwnerTopUpCheckoutSession, parseTopUpAmountUsd } from "@/lib/stripe/topup-checkout";
 import { createMerchantEndUserTopUpCheckoutSession } from "@/lib/stripe/topup-checkout-session";
 
@@ -85,6 +86,10 @@ export async function POST(
       amountUsdMicros: checkout.amountUsdMicros,
     });
   } catch (err) {
+    if (err instanceof PaymentRouteError) {
+      // M4 apps: the payer has no clearinghouse route (or the app no tenant).
+      return NextResponse.json({ error: err.message, code: err.code }, { status: err.status });
+    }
     return walletUpstreamErrorResponse(err, "top-up checkout");
   }
 }

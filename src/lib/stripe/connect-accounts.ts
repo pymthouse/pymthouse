@@ -120,7 +120,8 @@ function isStripeSecretOrRestrictedKey(key: string): boolean {
   return key.startsWith("sk_") || key.startsWith("rk_");
 }
 
-function isStripeTestModeKey(key: string): boolean {
+/** Test-mode (sandbox) Stripe secret or restricted key. */
+export function isStripeTestModeKey(key: string): boolean {
   return key.startsWith("sk_test_") || key.startsWith("rk_test_");
 }
 

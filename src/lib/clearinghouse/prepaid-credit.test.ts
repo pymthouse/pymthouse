@@ -1,0 +1,191 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { PaymentConflict, RetryableCreditError } from "@/lib/clearinghouse/errors";
+import {
+  advanceReceipt,
+  allocationOperationRef,
+  creditPrepaidPayment,
+  grantOperationRef,
+  holdPrepaidPayment,
+  retryDelayMs,
+} from "@/lib/clearinghouse/prepaid-credit";
+import { reconcilePrepaidReceipts } from "@/lib/clearinghouse/reconcile";
+import {
+  ACTOR,
+  creditDeps,
+  endUserPayment,
+  fakeM4,
+  memoryReceiptStore,
+  ownerPayment,
+  receiptKey,
+} from "@/test-utils/clearinghouse";
+
+function setup() {
+  const store = memoryReceiptStore();
+  const m4 = fakeM4(ACTOR);
+  const clock = { now: new Date("2026-11-30T12:00:00Z") };
+  return { store, m4, clock, deps: creditDeps(store, m4.port, clock) };
+}
+
+test("owner top-up funds the grant only, with an owner-grant ref", async () => {
+  const { m4, deps } = setup();
+  const outcome = await creditPrepaidPayment(ownerPayment(), deps);
+  assert.equal(outcome.status, "completed");
+  assert.deepEqual(m4.calls.map((c) => c.op), ["fundGrant"]);
+  assert.equal(m4.calls[0].ref, "owner-grant:v1:sbx:platform:pi_123");
+  assert.ok(outcome.receipt.grantAppliedAt);
+  assert.ok(outcome.receipt.completedAt);
+});
+
+test("end-user top-up verifies the allocation, then funds grant and allocation with distinct refs", async () => {
+  const { m4, deps } = setup();
+  const outcome = await creditPrepaidPayment(endUserPayment(), deps);
+  assert.equal(outcome.status, "completed");
+  assert.deepEqual(m4.calls.map((c) => c.op), ["getActor", "fundGrant", "fundAllocation"]);
+  const [grantRef, allocRef] = [m4.calls[1].ref, m4.calls[2].ref];
+  assert.equal(grantRef, "prepaid-grant:v1:sbx:acct_merchant:pi_123");
+  assert.equal(allocRef, "prepaid-alloc:v1:sbx:acct_merchant:pi_123");
+  assert.notEqual(grantRef, allocRef);
+  assert.equal(m4.applied.length, 2);
+});
+
+test("a permanent M4 refusal parks the receipt in needs_operator", async () => {
+  const { m4, deps, store } = setup();
+  m4.next("fundAllocation", { kind: "permanent", status: 422, detail: "HTTP 422: extra field" });
+  const outcome = await creditPrepaidPayment(endUserPayment(), deps);
+  assert.equal(outcome.status, "needs_operator");
+  const row = await store.get(receiptKey(endUserPayment()));
+  assert.equal(row?.state, "needs_operator");
+  assert.equal(row?.attempts, 1);
+  assert.match(row?.lastError ?? "", /422/);
+  assert.equal(row?.nextAttemptAt, null);
+  assert.ok(row?.grantAppliedAt, "the grant leg stays recorded");
+});
+
+test("an M4 conflict parks the receipt in needs_operator", async () => {
+  const { m4, deps } = setup();
+  m4.next("fundGrant", { kind: "conflict", detail: "HTTP 409: operation_conflict" });
+  const outcome = await creditPrepaidPayment(ownerPayment(), deps);
+  assert.equal(outcome.status, "needs_operator");
+  assert.match(outcome.receipt.lastError ?? "", /^conflict:/);
+});
+
+test("a revoked or replaced allocation refuses before any money moves", async () => {
+  for (const actor of [{ ...ACTOR, status: "revoked" }, { ...ACTOR, allocationId: "alloc_new" }]) {
+    const { m4, deps } = setup();
+    m4.next("getActor", { kind: "applied", value: actor });
+    const outcome = await creditPrepaidPayment(endUserPayment(), deps);
+    assert.equal(outcome.status, "needs_operator");
+    assert.deepEqual(m4.calls.map((c) => c.op), ["getActor"]);
+  }
+});
+
+test("a transient failure schedules retry_due with backoff and throws retryable", async () => {
+  const { m4, deps, store, clock } = setup();
+  m4.next("fundGrant", { kind: "transient", detail: "HTTP 503" });
+  await assert.rejects(creditPrepaidPayment(endUserPayment(), deps), RetryableCreditError);
+  const row = await store.get(receiptKey(endUserPayment()));
+  assert.equal(row?.state, "retry_due");
+  assert.equal(row?.attempts, 1);
+  assert.equal(row?.leaseExpiresAt, null);
+  assert.equal(row?.nextAttemptAt?.getTime(), clock.now.getTime() + 60_000);
+});
+
+test("backoff doubles from one minute and caps at six hours", () => {
+  assert.deepEqual([1, 2, 3, 4].map(retryDelayMs), [60_000, 120_000, 240_000, 480_000]);
+  assert.equal(retryDelayMs(50), 6 * 60 * 60_000);
+});
+
+test("a crash after the grant leg is finished by reconcile with the same refs and no second grant", async () => {
+  const { m4, deps, store, clock } = setup();
+  const payment = endUserPayment();
+  // The process dies after M4 applied the grant, before the allocation leg answered.
+  m4.next("fundAllocation", () => {
+    throw new Error("process died");
+  });
+  await assert.rejects(creditPrepaidPayment(payment, deps), /process died/);
+  const stranded = await store.get(receiptKey(payment));
+  assert.equal(stranded?.state, "grant_applied");
+  assert.ok(stranded?.leaseExpiresAt, "the dead worker's lease is still held");
+
+  // Within the grace period and the lease, reconcile leaves it alone.
+  assert.equal((await reconcilePrepaidReceipts({}, deps)).leased, 0);
+  clock.now = new Date(clock.now.getTime() + 6 * 60_000);
+  const summary = await reconcilePrepaidReceipts({}, deps);
+  assert.equal(summary.leased, 1);
+  assert.equal(summary.completed, 1);
+  assert.equal(m4.calls.filter((c) => c.op === "fundGrant").length, 1, "no second grant call");
+  const allocs = m4.calls.filter((c) => c.op === "fundAllocation");
+  assert.equal(allocs.length, 2);
+  assert.equal(allocs[0].ref, allocs[1].ref);
+  assert.equal(allocs[1].ref, allocationOperationRef(payment));
+  assert.equal((await store.get(receiptKey(payment)))?.state, "completed");
+});
+
+test("a lost grant reply replays the same grant ref until M4 confirms", async () => {
+  const { m4, deps, store, clock } = setup();
+  const payment = ownerPayment();
+  m4.next("fundGrant", { kind: "transient", detail: "timeout" });
+  await assert.rejects(creditPrepaidPayment(payment, deps), RetryableCreditError);
+  clock.now = new Date(clock.now.getTime() + 61_000);
+  const summary = await reconcilePrepaidReceipts({}, deps);
+  assert.equal(summary.completed, 1);
+  assert.deepEqual(
+    m4.calls.map((c) => c.ref),
+    [grantOperationRef(payment), grantOperationRef(payment)],
+  );
+  assert.equal((await store.get(receiptKey(payment)))?.attempts, 1);
+});
+
+test("reconcile counts transient failures as retry_due and respects the batch limit", async () => {
+  const { m4, deps, clock } = setup();
+  for (const id of ["pi_a", "pi_b", "pi_c"]) {
+    m4.next("fundGrant", { kind: "transient", detail: "down" });
+    await assert.rejects(creditPrepaidPayment(ownerPayment({ paymentIntentId: id }), deps), RetryableCreditError);
+  }
+  clock.now = new Date(clock.now.getTime() + 61_000);
+  m4.next("fundGrant", { kind: "transient", detail: "still down" });
+  const summary = await reconcilePrepaidReceipts({ limit: 2 }, deps);
+  assert.deepEqual(
+    { leased: summary.leased, completed: summary.completed, retryDue: summary.retryDue },
+    { leased: 2, completed: 1, retryDue: 1 },
+  );
+});
+
+test("redelivery of a completed payment moves no money", async () => {
+  const { m4, deps } = setup();
+  await creditPrepaidPayment(endUserPayment(), deps);
+  const again = await creditPrepaidPayment(endUserPayment(), deps);
+  assert.equal(again.status, "completed");
+  assert.equal(m4.calls.length, 3);
+});
+
+test("a replay with different funding details is a conflict and moves no money", async () => {
+  const { m4, deps } = setup();
+  await creditPrepaidPayment(endUserPayment(), deps);
+  await assert.rejects(
+    creditPrepaidPayment(endUserPayment({ allocationId: "alloc_other" }), deps),
+    PaymentConflict,
+  );
+  await assert.rejects(creditPrepaidPayment(endUserPayment({ amountUsdMicros: 1n }), deps), PaymentConflict);
+  assert.equal(m4.calls.length, 3);
+});
+
+test("a held payment is recorded and never funded, even if redelivered", async () => {
+  const { m4, deps, clock } = setup();
+  const held = await holdPrepaidPayment(ownerPayment(), "client_not_owned_by_owner", deps);
+  assert.equal(held.status, "held");
+  assert.equal(held.receipt.lastError, "client_not_owned_by_owner");
+  assert.equal((await creditPrepaidPayment(ownerPayment(), deps)).status, "held");
+  clock.now = new Date(clock.now.getTime() + 24 * 60 * 60_000);
+  assert.equal((await reconcilePrepaidReceipts({}, deps)).leased, 0);
+  assert.equal(m4.calls.length, 0);
+});
+
+test("advanceReceipt leaves terminal receipts alone", async () => {
+  const { m4, deps } = setup();
+  const done = await creditPrepaidPayment(ownerPayment(), deps);
+  assert.equal((await advanceReceipt(done.receipt, deps)).status, "completed");
+  assert.equal(m4.calls.length, 1);
+});
