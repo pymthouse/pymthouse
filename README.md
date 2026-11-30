@@ -213,7 +213,7 @@ States: `received → grant_applied → completed` (grant-only goes straight to 
 | Owner tenancy denied, the payment's plane has no tenant, or it is pinned to a tenant the plane is no longer bound to | `held` | 200 `held: true` |
 | Object that can never fund M4 (wrong plane/account, amount mismatch, carries `openmeter_invoice_id`, changed replay) | none | 400 |
 
-`needs_operator` and `held` receipts are never retried automatically; a person resolves them (fund manually in M4 with the same ref, or refund).
+`needs_operator` and `held` receipts are never retried automatically. Once the cause is fixed, release one back to `retry_due` (due immediately; the next reconcile run replays it with the same refs): `npx tsx scripts/clearinghouse-release-receipt.ts --receipt <live|sbx>:<acct_…|platform>:<pi_…> --operator <who> --reason "<why>" --apply` (or `--pi/--plane/--account`). The operator and reason are prepended to `last_error`, which keeps the earlier error, and logged. Completed and in-flight receipts are refused, and so is a receipt pinned to a tenant its Stripe plane is no longer bound to. Otherwise refund the payment in Stripe.
 
 ### M4 connection
 
