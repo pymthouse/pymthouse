@@ -42,6 +42,7 @@ function resolveApiServerUrl(): string {
 
 type OpenApiDoc = ReturnType<typeof generateOpenApiDocument> & {
   "x-tagGroups"?: Array<{ name: string; tags: string[] }>;
+  webhooks?: NonNullable<ReturnType<typeof generateOpenApiDocument>["paths"]>;
 };
 
 type PathItem = NonNullable<OpenApiDoc["paths"]>[string];
@@ -140,6 +141,23 @@ export function buildPublicOpenApiDocument(): OpenApiDoc {
   doc["x-tagGroups"] = BUILDER_TAG_GROUPS;
   doc.components = doc.components ?? {};
   doc.components.securitySchemes = publicSecuritySchemes();
+  doc.webhooks = {
+    paymentCredited: {
+      post: {
+        summary: "A prepaid payment funded the grant and end-user allocation",
+        description: "POST to your configured HTTPS URL. Deduplicate by eventId. Return 2xx after durable receipt.",
+        parameters: [{
+          in: "header", name: "Pymthouse-Signature", required: true,
+          schema: { type: "string" },
+          description: "t=<Unix seconds>,v1=<hex HMAC-SHA256 of timestamp + '.' + raw body>. Verify freshness and signature.",
+        }],
+        requestBody: { required: true, content: { "application/json": {
+          schema: { $ref: "#/components/schemas/PaymentCreditedEvent" },
+        } } },
+        responses: { "2XX": { description: "Event durably accepted" } },
+      },
+    },
+  };
   doc.externalDocs = {
     description: "OIDC issuer discovery (device flow, client_credentials)",
     url: `${oidcIssuer}/.well-known/openid-configuration`,

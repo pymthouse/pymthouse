@@ -10,6 +10,7 @@ export const OPENAPI_ROUTE_INVENTORY: ScannedRouteOperation[] = [
   inventoryOp("delete", "/api/v1/apps/{clientId}", "apps/[id]/route.ts", true, "not in Builder/End-user/Internal contract"),
   inventoryOp("delete", "/api/v1/apps/{clientId}/admins", "apps/[id]/admins/route.ts", true, "not in Builder/End-user/Internal contract"),
   inventoryOp("delete", "/api/v1/apps/{clientId}/billing/payment-methods", "apps/[id]/billing/payment-methods/route.ts"),
+  inventoryOp("delete", "/api/v1/apps/{clientId}/billing/payment-webhook", "apps/[id]/billing/payment-webhook/route.ts"),
   inventoryOp("delete", "/api/v1/apps/{clientId}/billing/stripe", "apps/[id]/billing/stripe/route.ts", true, "not in Builder/End-user/Internal contract"),
   inventoryOp("delete", "/api/v1/apps/{clientId}/billing/subscription", "apps/[id]/billing/subscription/route.ts"),
   inventoryOp("delete", "/api/v1/apps/{clientId}/billing/subscription/pending-change", "apps/[id]/billing/subscription/pending-change/route.ts"),
@@ -22,6 +23,7 @@ export const OPENAPI_ROUTE_INVENTORY: ScannedRouteOperation[] = [
   inventoryOp("delete", "/api/v1/apps/{clientId}/users/{externalUserId}/subscription", "apps/[id]/users/[externalUserId]/subscription/route.ts", true, "not in Builder/End-user/Internal contract"),
   inventoryOp("delete", "/api/v1/apps/{clientId}/users/{externalUserId}/subscription/pending-change", "apps/[id]/users/[externalUserId]/subscription/pending-change/route.ts", true, "not in Builder/End-user/Internal contract"),
   inventoryOp("delete", "/api/v1/mcp", "mcp/route.ts", true, "not in Builder/End-user/Internal contract"),
+  inventoryOp("delete", "/api/v1/me/account", "me/account/route.ts", true, "excluded prefix: me/"),
   inventoryOp("delete", "/api/v1/me/billing/payment-method", "me/billing/payment-method/route.ts", true, "excluded prefix: me/"),
   inventoryOp("delete", "/api/v1/me/keys/{keyId}", "me/keys/[keyId]/route.ts", true, "excluded prefix: me/"),
   inventoryOp("delete", "/api/v1/oidc/{...oidc}", "oidc/[...oidc]/route.ts", true, "excluded prefix: oidc/"),
@@ -38,6 +40,7 @@ export const OPENAPI_ROUTE_INVENTORY: ScannedRouteOperation[] = [
   inventoryOp("get", "/api/v1/apps/{clientId}/admins", "apps/[id]/admins/route.ts", true, "not in Builder/End-user/Internal contract"),
   inventoryOp("get", "/api/v1/apps/{clientId}/billing", "apps/[id]/billing/route.ts"),
   inventoryOp("get", "/api/v1/apps/{clientId}/billing/invoices", "apps/[id]/billing/invoices/route.ts", true, "not in Builder/End-user/Internal contract"),
+  inventoryOp("get", "/api/v1/apps/{clientId}/billing/payment-events", "apps/[id]/billing/payment-events/route.ts"),
   inventoryOp("get", "/api/v1/apps/{clientId}/billing/payment-methods", "apps/[id]/billing/payment-methods/route.ts"),
   inventoryOp("get", "/api/v1/apps/{clientId}/billing/state", "apps/[id]/billing/state/route.ts"),
   inventoryOp("get", "/api/v1/apps/{clientId}/billing/stripe", "apps/[id]/billing/stripe/route.ts", true, "not in Builder/End-user/Internal contract"),
@@ -89,6 +92,7 @@ export const OPENAPI_ROUTE_INVENTORY: ScannedRouteOperation[] = [
   inventoryOp("get", "/api/v1/marketplace", "marketplace/route.ts"),
   inventoryOp("get", "/api/v1/marketplace/{id}", "marketplace/[id]/route.ts"),
   inventoryOp("get", "/api/v1/mcp", "mcp/route.ts", true, "not in Builder/End-user/Internal contract"),
+  inventoryOp("get", "/api/v1/me/account/deletion-eligibility", "me/account/deletion-eligibility/route.ts", true, "excluded prefix: me/"),
   inventoryOp("get", "/api/v1/me/billing/owner-tiers", "me/billing/owner-tiers/route.ts", true, "excluded prefix: me/"),
   inventoryOp("get", "/api/v1/me/billing/payment-method", "me/billing/payment-method/route.ts", true, "excluded prefix: me/"),
   inventoryOp("get", "/api/v1/me/credits", "me/credits/route.ts", true, "excluded prefix: me/"),
@@ -121,6 +125,7 @@ export const OPENAPI_ROUTE_INVENTORY: ScannedRouteOperation[] = [
   inventoryOp("patch", "/api/v1/apps/{clientId}/users/{externalUserId}/payment-methods", "apps/[id]/users/[externalUserId]/payment-methods/route.ts", true, "not in Builder/End-user/Internal contract"),
   inventoryOp("patch", "/api/v1/me/billing/payment-method", "me/billing/payment-method/route.ts", true, "excluded prefix: me/"),
   inventoryOp("patch", "/api/v1/signer", "signer/route.ts", true, "excluded prefix: signer/"),
+  inventoryOp("post", "/api/v1/admin/apps/{clientId}/owner", "admin/apps/[id]/owner/route.ts", true, "excluded prefix: admin/"),
   inventoryOp("post", "/api/v1/admin/billing/apps/{appId}/users/{externalUserId}/grants", "admin/billing/apps/[appId]/users/[externalUserId]/grants/route.ts", true, "excluded prefix: admin/"),
   inventoryOp("post", "/api/v1/admin/billing/owner-tiers", "admin/billing/owner-tiers/route.ts", true, "excluded prefix: admin/"),
   inventoryOp("post", "/api/v1/admin/billing/owners/{userId}/grants", "admin/billing/owners/[userId]/grants/route.ts", true, "excluded prefix: admin/"),
@@ -152,6 +157,7 @@ export const OPENAPI_ROUTE_INVENTORY: ScannedRouteOperation[] = [
   inventoryOp("post", "/api/v1/auth/validate", "auth/validate/route.ts"),
   inventoryOp("post", "/api/v1/end-users", "end-users/route.ts"),
   inventoryOp("post", "/api/v1/mcp", "mcp/route.ts", true, "not in Builder/End-user/Internal contract"),
+  inventoryOp("post", "/api/v1/me/account/session-binding", "me/account/session-binding/route.ts", true, "excluded prefix: me/"),
   inventoryOp("post", "/api/v1/me/billing/downgrade-to-starter", "me/billing/downgrade-to-starter/route.ts", true, "excluded prefix: me/"),
   inventoryOp("post", "/api/v1/me/billing/payment-method", "me/billing/payment-method/route.ts", true, "excluded prefix: me/"),
   inventoryOp("post", "/api/v1/me/billing/resume-paid-plan", "me/billing/resume-paid-plan/route.ts", true, "excluded prefix: me/"),
@@ -165,6 +171,7 @@ export const OPENAPI_ROUTE_INVENTORY: ScannedRouteOperation[] = [
   inventoryOp("post", "/api/v1/onboarding/events", "onboarding/events/route.ts", true, "excluded prefix: onboarding/"),
   inventoryOp("post", "/api/v1/signer/control", "signer/control/route.ts", true, "excluded prefix: signer/"),
   inventoryOp("put", "/api/v1/apps/{clientId}", "apps/[id]/route.ts", true, "not in Builder/End-user/Internal contract"),
+  inventoryOp("put", "/api/v1/apps/{clientId}/billing/payment-webhook", "apps/[id]/billing/payment-webhook/route.ts"),
   inventoryOp("put", "/api/v1/apps/{clientId}/billing/subscription", "apps/[id]/billing/subscription/route.ts"),
   inventoryOp("put", "/api/v1/apps/{clientId}/discovery-profiles/{profileId}", "apps/[id]/discovery-profiles/[profileId]/route.ts", true, "not in Builder/End-user/Internal contract"),
   inventoryOp("put", "/api/v1/apps/{clientId}/manifest", "apps/[id]/manifest/route.ts", true, "not in Builder/End-user/Internal contract"),
@@ -176,6 +183,6 @@ export const OPENAPI_ROUTE_INVENTORY: ScannedRouteOperation[] = [
   inventoryOp("put", "/api/v1/oidc/{...oidc}", "oidc/[...oidc]/route.ts", true, "excluded prefix: oidc/"),
 ];
 
-export const OPENAPI_PUBLIC_ROUTE_KEYS: readonly string[] = ["DELETE /api/v1/apps/{clientId}/billing/payment-methods","DELETE /api/v1/apps/{clientId}/billing/subscription","DELETE /api/v1/apps/{clientId}/billing/subscription/pending-change","DELETE /api/v1/apps/{clientId}/users","DELETE /api/v1/apps/{clientId}/users/{externalUserId}/keys","GET /api/v1/apps/{clientId}","GET /api/v1/apps/{clientId}/billing","GET /api/v1/apps/{clientId}/billing/payment-methods","GET /api/v1/apps/{clientId}/billing/state","GET /api/v1/apps/{clientId}/billing/subscription","GET /api/v1/apps/{clientId}/billing/tiers","GET /api/v1/apps/{clientId}/billing/wallet","GET /api/v1/apps/{clientId}/billing/wallet/invoices","GET /api/v1/apps/{clientId}/billing/wallet/payment-methods","GET /api/v1/apps/{clientId}/discovery-profiles","GET /api/v1/apps/{clientId}/discovery-profiles/{profileId}","GET /api/v1/apps/{clientId}/manifest","GET /api/v1/apps/{clientId}/me/usage","GET /api/v1/apps/{clientId}/me/usage/balance","GET /api/v1/apps/{clientId}/me/usage/requests","GET /api/v1/apps/{clientId}/plans","GET /api/v1/apps/{clientId}/users","GET /api/v1/apps/{clientId}/users/{externalUserId}/allowances","GET /api/v1/apps/{clientId}/users/{externalUserId}/invoices","GET /api/v1/apps/{clientId}/users/{externalUserId}/invoices/{invoiceId}/hosted-url","GET /api/v1/apps/{clientId}/users/{externalUserId}/keys","GET /api/v1/apps/{clientId}/users/{externalUserId}/payment-methods","GET /api/v1/apps/{clientId}/users/{externalUserId}/subscription","GET /api/v1/builder/apps/{clientId}/usage","GET /api/v1/builder/apps/{clientId}/usage/balance","GET /api/v1/end-users","GET /api/v1/health","GET /api/v1/marketplace","GET /api/v1/marketplace/{id}","GET /api/v1/network/register/challenge","GET /api/v1/pipeline-catalog","GET /api/v1/prices/eth-usd","GET /api/v1/user/usage","GET /api/v1/user/usage/balance","GET /api/v1/user/usage/requests","PATCH /api/v1/apps/{clientId}/billing/payment-methods","PATCH /api/v1/apps/{clientId}/billing/wallet","POST /api/v1/apps/{clientId}/billing/checkout","POST /api/v1/apps/{clientId}/billing/collect","POST /api/v1/apps/{clientId}/billing/payment-methods","POST /api/v1/apps/{clientId}/billing/wallet/payment-methods","POST /api/v1/apps/{clientId}/billing/wallet/top-up","POST /api/v1/apps/{clientId}/oidc/token","POST /api/v1/apps/{clientId}/users","POST /api/v1/apps/{clientId}/users/{externalUserId}/allowances","POST /api/v1/apps/{clientId}/users/{externalUserId}/keys","POST /api/v1/apps/{clientId}/users/{externalUserId}/payment-methods","POST /api/v1/apps/{clientId}/users/{externalUserId}/token","POST /api/v1/auth/validate","POST /api/v1/end-users","POST /api/v1/network/register","PUT /api/v1/apps/{clientId}/billing/subscription","PUT /api/v1/apps/{clientId}/users"];
+export const OPENAPI_PUBLIC_ROUTE_KEYS: readonly string[] = ["DELETE /api/v1/apps/{clientId}/billing/payment-methods","DELETE /api/v1/apps/{clientId}/billing/payment-webhook","DELETE /api/v1/apps/{clientId}/billing/subscription","DELETE /api/v1/apps/{clientId}/billing/subscription/pending-change","DELETE /api/v1/apps/{clientId}/users","DELETE /api/v1/apps/{clientId}/users/{externalUserId}/keys","GET /api/v1/apps/{clientId}","GET /api/v1/apps/{clientId}/billing","GET /api/v1/apps/{clientId}/billing/payment-events","GET /api/v1/apps/{clientId}/billing/payment-methods","GET /api/v1/apps/{clientId}/billing/state","GET /api/v1/apps/{clientId}/billing/subscription","GET /api/v1/apps/{clientId}/billing/tiers","GET /api/v1/apps/{clientId}/billing/wallet","GET /api/v1/apps/{clientId}/billing/wallet/invoices","GET /api/v1/apps/{clientId}/billing/wallet/payment-methods","GET /api/v1/apps/{clientId}/discovery-profiles","GET /api/v1/apps/{clientId}/discovery-profiles/{profileId}","GET /api/v1/apps/{clientId}/manifest","GET /api/v1/apps/{clientId}/me/usage","GET /api/v1/apps/{clientId}/me/usage/balance","GET /api/v1/apps/{clientId}/me/usage/requests","GET /api/v1/apps/{clientId}/plans","GET /api/v1/apps/{clientId}/users","GET /api/v1/apps/{clientId}/users/{externalUserId}/allowances","GET /api/v1/apps/{clientId}/users/{externalUserId}/invoices","GET /api/v1/apps/{clientId}/users/{externalUserId}/invoices/{invoiceId}/hosted-url","GET /api/v1/apps/{clientId}/users/{externalUserId}/keys","GET /api/v1/apps/{clientId}/users/{externalUserId}/payment-methods","GET /api/v1/apps/{clientId}/users/{externalUserId}/subscription","GET /api/v1/builder/apps/{clientId}/usage","GET /api/v1/builder/apps/{clientId}/usage/balance","GET /api/v1/end-users","GET /api/v1/health","GET /api/v1/marketplace","GET /api/v1/marketplace/{id}","GET /api/v1/network/register/challenge","GET /api/v1/pipeline-catalog","GET /api/v1/prices/eth-usd","GET /api/v1/user/usage","GET /api/v1/user/usage/balance","GET /api/v1/user/usage/requests","PATCH /api/v1/apps/{clientId}/billing/payment-methods","PATCH /api/v1/apps/{clientId}/billing/wallet","POST /api/v1/apps/{clientId}/billing/checkout","POST /api/v1/apps/{clientId}/billing/collect","POST /api/v1/apps/{clientId}/billing/payment-methods","POST /api/v1/apps/{clientId}/billing/wallet/payment-methods","POST /api/v1/apps/{clientId}/billing/wallet/top-up","POST /api/v1/apps/{clientId}/oidc/token","POST /api/v1/apps/{clientId}/users","POST /api/v1/apps/{clientId}/users/{externalUserId}/allowances","POST /api/v1/apps/{clientId}/users/{externalUserId}/keys","POST /api/v1/apps/{clientId}/users/{externalUserId}/payment-methods","POST /api/v1/apps/{clientId}/users/{externalUserId}/token","POST /api/v1/auth/validate","POST /api/v1/end-users","POST /api/v1/network/register","PUT /api/v1/apps/{clientId}/billing/payment-webhook","PUT /api/v1/apps/{clientId}/billing/subscription","PUT /api/v1/apps/{clientId}/users"];
 
-export const OPENAPI_PUBLIC_ROUTE_COUNT = 58;
+export const OPENAPI_PUBLIC_ROUTE_COUNT = 61;
