@@ -191,7 +191,7 @@ Code: `src/lib/clearinghouse/`. The Stripe webhook only parses and dispatches (`
 Cutover for one app:
 
 1. Bind the app to its M4 tenant (the tenant id is its grant id): `npx tsx scripts/clearinghouse-bind-app-tenant.ts --app <app_…> --tenant <tenant> --apply`.
-2. Give every end user a pre-provisioned, zero-amount allocation in that tenant and register it per Stripe plane, from the app backend with `PUT /api/v1/apps/{clientId}/users/{externalUserId}/clearinghouse-route` (M2M Basic; body `{ "livemode", "actor_id", "allocation_id" }`) or in bulk with `npx tsx scripts/clearinghouse-backfill-routes.ts --client-id <app_…> --file routes.json --apply`. Registration asks M4 that the actor holds the allocation and that it is not revoked, then writes `m4_grant_id` onto the payer's OpenMeter customer. Re-registering replaces the route for payments created afterwards.
+2. Give every end user a pre-provisioned, zero-amount allocation in that tenant and register it per Stripe plane, from the app backend with `PUT /api/v1/apps/{clientId}/users/{externalUserId}/clearinghouse-route` (M2M Basic; body `{ "livemode", "actor_id", "allocation_id" }`) or in bulk with `npx tsx scripts/clearinghouse-backfill-routes.ts --client-id <app_…> --file routes.json --apply`. Registration asks M4 that the actor holds the allocation and that it is not revoked, then writes `m4_grant_id` onto the payer's OpenMeter customer. Re-registering replaces the route for payments created afterwards. The response reports `openmeter_grant_metadata: "skipped"` when the payer has no OpenMeter customer yet; registering again later stamps it.
 3. Switch: `npx tsx scripts/clearinghouse-bind-app-tenant.ts --app <app_…> --authority m4 --apply`. From then on checkout refuses (409 `route_missing`) an end user without a route; owner top-ups need no registration and fund the grant only.
 
 For `m4` apps the signer gate and mint never auto-top-up and never extend soft-negative/overage credit (both read OpenMeter balances M4 payments never raise); admin grant routes and on-ramp settlement answer 409 `m4_balance_authority`.
@@ -239,6 +239,8 @@ Components may not contain `:` or control characters. M4's ledger keys commands 
 ```bash
 curl -fsS -X POST -H "Authorization: Bearer $CRON_SECRET" https://<host>/api/internal/clearinghouse/reconcile
 ```
+
+Vercel Cron issues GET requests, so it cannot call this POST route directly; use an external scheduler (GitHub Actions, Railway cron, or similar).
 
 ## Troubleshooting
 

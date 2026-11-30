@@ -48,7 +48,7 @@ export async function PUT(
   }
 
   try {
-    const route = await registerEndUserRoute({
+    const { route, openMeterStamp } = await registerEndUserRoute({
       app: auth.app.id,
       publicClientId: clientId,
       externalUserId,
@@ -62,6 +62,7 @@ export async function PUT(
       tenant_id: route.tenantId,
       actor_id: route.actorId,
       allocation_id: route.allocationId,
+      openmeter_grant_metadata: openMeterStamp,
     });
   } catch (err) {
     if (err instanceof PaymentRouteError) {

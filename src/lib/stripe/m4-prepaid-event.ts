@@ -10,8 +10,11 @@
  * gross of fees, USD only. Checkout and its PaymentIntent share one receipt.
  */
 import { InvalidPayment } from "@/lib/clearinghouse/errors";
-import { OWNER_PAYER_PREFIX } from "@/lib/clearinghouse/payment-routes";
-import { CREDIT_AUTHORITY_KEY, M4_METADATA } from "@/lib/clearinghouse/prepaid-metadata";
+import {
+  CREDIT_AUTHORITY_KEY,
+  M4_METADATA,
+  OWNER_PAYER_PREFIX,
+} from "@/lib/clearinghouse/prepaid-metadata";
 import {
   PLATFORM_STRIPE_ACCOUNT,
   type PrepaidPayment,

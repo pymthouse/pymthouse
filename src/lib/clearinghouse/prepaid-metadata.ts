@@ -7,6 +7,9 @@
  */
 import type { PrepaidPurpose } from "@/lib/clearinghouse/receipts";
 
+/** Payer id prefix for an owner wallet: `owner:<users.id>`. */
+export const OWNER_PAYER_PREFIX = "owner:";
+
 export const CREDIT_AUTHORITY_KEY = "pymthouse_credit_authority";
 export const M4_METADATA = {
   purpose: "m4_purpose",

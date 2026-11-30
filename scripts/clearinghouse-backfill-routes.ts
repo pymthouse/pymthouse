@@ -65,7 +65,7 @@ async function main() {
   let failed = 0;
   for (const entry of entries) {
     try {
-      await registerEndUserRoute({
+      const { openMeterStamp } = await registerEndUserRoute({
         app: binding.appId,
         publicClientId: args.clientId,
         externalUserId: entry.externalUserId,
@@ -73,7 +73,7 @@ async function main() {
         actorId: entry.actorId,
         allocationId: entry.allocationId,
       });
-      console.log("registered", entry.externalUserId, entry.livemode ? "live" : "sbx");
+      console.log("registered", entry.externalUserId, entry.livemode ? "live" : "sbx", `openmeter:${openMeterStamp}`);
     } catch (err) {
       failed += 1;
       const detail = err instanceof PaymentRouteError ? `${err.code}: ${err.message}` : String(err);

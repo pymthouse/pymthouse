@@ -60,7 +60,8 @@ async function rejectsWith(promise: Promise<unknown>, code: string) {
 
 test("registration verifies the actor's allocation in the app's tenant, stores the route and stamps OpenMeter", async () => {
   const { d, repository, m4, stamped } = deps();
-  const route = await registerEndUserRoute(request, d);
+  const { route, openMeterStamp } = await registerEndUserRoute(request, d);
+  assert.equal(openMeterStamp, "stamped");
   assert.deepEqual(route, {
     appId: "dev_app_1",
     payerId: "user_1",

@@ -20,11 +20,12 @@ import { m4Client, type M4Port } from "@/lib/clearinghouse/m4-client";
 import {
   m4PrepaidMetadata,
   openMeterPrepaidMetadata,
+  OWNER_PAYER_PREFIX,
   type PinnedRoute,
 } from "@/lib/clearinghouse/prepaid-metadata";
 import { stampM4GrantOnPayerCustomer } from "@/lib/openmeter/m4-grant-metadata";
 
-export const OWNER_PAYER_PREFIX = "owner:";
+export { OWNER_PAYER_PREFIX };
 
 export type PaymentRoute = {
   appId: string;
@@ -154,6 +155,12 @@ function requireId(name: string, value: string): string {
   return trimmed;
 }
 
+export type RegisteredRoute = {
+  route: PaymentRoute;
+  /** Whether `m4_grant_id` reached the payer's OpenMeter customer. */
+  openMeterStamp: "stamped" | "skipped";
+};
+
 /**
  * Register (or replace) an end user's route after M4 confirms the actor
  * holds `allocationId` in the app's tenant and it is not revoked.
@@ -170,7 +177,7 @@ export async function registerEndUserRoute(
     allocationId: string;
   },
   deps: RouteRegistrationDeps = defaultRouteDeps,
-): Promise<PaymentRoute> {
+): Promise<RegisteredRoute> {
   const binding = requireTenant(await deps.loadBinding(input.app));
   const externalUserId = requireId("externalUserId", input.externalUserId);
   if (externalUserId.startsWith(OWNER_PAYER_PREFIX)) {
@@ -205,13 +212,15 @@ export async function registerEndUserRoute(
     actorId,
     allocationId,
   });
-  await deps.stampGrant({
+  // Best-effort: "skipped" when the payer has no OpenMeter customer yet (or
+  // OpenMeter is down); re-registering the same route stamps it later.
+  const openMeterStamp = await deps.stampGrant({
     publicClientId: input.publicClientId,
     externalUserId,
     livemode: input.livemode,
     grantId: binding.m4TenantId,
   });
-  return route;
+  return { route, openMeterStamp };
 }
 
 /** The grant-only route an owner wallet top-up funds. */
