@@ -6,6 +6,7 @@
  * omitted from Sonar coverage metrics via sonar.coverage.exclusions.
  */
 import { getPublicOrigin } from "@/lib/oidc/issuer-urls";
+import { prepaidMetadata } from "./m4-payment";
 import { sanitizeForLog } from "@/lib/sanitize-for-log";
 import {
   getHostedAdminClient,
@@ -121,6 +122,7 @@ export async function createMerchantEndUserTopUpCheckoutSession(input: {
       client_id: publicClientId,
       external_user_id: externalUserId,
       amount_usd_micros: input.amountUsdMicros.toString(),
+      ...await prepaidMetadata({ clientId: publicClientId, endUserId: externalUserId, livemode }),
     },
   });
 

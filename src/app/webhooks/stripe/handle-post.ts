@@ -6,6 +6,8 @@ import {
 } from "@/lib/openmeter/app-user-payment-method";
 import { grantAllowanceUsdMicros } from "@/lib/openmeter/grant-allowance";
 import { sanitizeForLog } from "@/lib/sanitize-for-log";
+import { InvalidPayment, fundVerifiedPrepaid } from "@/lib/stripe/m4-payment";
+import { parseM4Prepaid } from "@/lib/stripe/m4-prepaid-event";
 import {
   appActiveLivemodeMatchesWebhookPlane,
   appLivemodeMatchesWebhookPlane,
@@ -801,6 +803,24 @@ export async function handleStripeWebhookPost(
   const type = eventTypeFromRawBody(rawBody);
   if (type === null) {
     return NextResponse.json({ error: "invalid_json" }, { status: 400 });
+  }
+  try {
+    const prepaid = parseM4Prepaid(rawBody, livemode);
+    if (prepaid) {
+      const { payment, owner } = prepaid;
+      const account = stripeEventAccount(rawBody);
+      if (owner === Boolean(account)) throw new InvalidPayment("Payment account does not match the recipient");
+      const denied = await authorizeLegacyAutoTopUpTenancy({
+        rawBody, secretKind, clientId: payment.clientId, externalUserId: payment.endUserId, livemode,
+      });
+      if (denied) return denied;
+      await fundVerifiedPrepaid(payment);
+      return NextResponse.json({ received: true, credited: true, paymentIntentId: payment.sourcePaymentId });
+    }
+  } catch (err) {
+    if (err instanceof InvalidPayment) return NextResponse.json({ error: "invalid_prepaid_payment" }, { status: 400 });
+    logHandlerError("clearinghouse prepaid payment", err);
+    return NextResponse.json({ error: "handler_failed" }, { status: 500 });
   }
   if (type === "account.updated") {
     return handleAccountUpdated(rawBody, livemode);

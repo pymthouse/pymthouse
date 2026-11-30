@@ -8,6 +8,7 @@
  * grant idempotency key so webhook retries can never double-credit.
  */
 import { randomUUID } from "node:crypto";
+import { prepaidMetadata } from "./m4-payment";
 
 import { getPublicOrigin } from "@/lib/oidc/issuer-urls";
 import { sanitizeForLog } from "@/lib/sanitize-for-log";
@@ -196,6 +197,7 @@ export async function createOwnerTopUpCheckoutSession(input: {
   const cancel = resolveTopUpReturnUrl(input.cancelUrl, `${origin}/billing`);
 
   const amountCents = (input.amountUsdMicros / 10_000n).toString();
+  const routing = await prepaidMetadata({ clientId: publicClientId, endUserId: "owner:" + ownerUserId, livemode: true });
   const body = new URLSearchParams({
     mode: "payment",
     success_url: success,
@@ -204,11 +206,15 @@ export async function createOwnerTopUpCheckoutSession(input: {
     "line_items[0][price_data][product_data][name]": "PymtHouse prepaid credits",
     "line_items[0][price_data][unit_amount]": amountCents,
     "line_items[0][quantity]": "1",
-    [`metadata[${TOP_UP_METADATA_FLAG}]`]: "1",
-    "metadata[owner_user_id]": ownerUserId,
-    "metadata[client_id]": publicClientId,
-    "metadata[amount_usd_micros]": input.amountUsdMicros.toString(),
   });
+  const metadata = {
+    [TOP_UP_METADATA_FLAG]: "1", owner_user_id: ownerUserId, client_id: publicClientId,
+    amount_usd_micros: input.amountUsdMicros.toString(), ...routing,
+  };
+  for (const [key, value] of Object.entries(metadata)) {
+    body.set(`metadata[${key}]`, value);
+    body.set(`payment_intent_data[metadata][${key}]`, value);
+  }
   if (stripeCustomerId) {
     body.set("customer", stripeCustomerId);
   }

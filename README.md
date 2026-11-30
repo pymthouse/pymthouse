@@ -180,6 +180,16 @@ See [docs/vercel-deployment.md](docs/vercel-deployment.md) for full step-by-step
 - `railway.json` - Railway configuration
 - `render.yaml` - Render Blueprint
 
+## Prepaid credit through the M4 clearinghouse
+
+`PYMTHOUSE_PAYMENT_BRIDGE=m4` selects M4 for newly created USD top-ups. The default selects OpenMeter. Checkout and off-session auto-top-up stamp the selected authority in Stripe metadata. Delivery continues to the original authority across a flag change. While M4 is selected, a recognized paid top-up without routing metadata is rejected. Drain older unmarked checkouts through the legacy path before cutover.
+
+After applying migration 0055, provision a row in `clearinghouse_payment_routes` for each public client, end user and Stripe plane. Use `owner:<user id>` for an owner wallet. Bind the app to its existing M4 grant, actor and allocation; provision separate grants for live and sandbox. The worker retains its allocation API key. Configure `M4_PRIVATE_URL` and `M4_PUBLIC_URL` as the listener origins, `M4_ADMIN_TOKEN` for the private listener and `M4_TENANT_TOKENS` as a JSON object mapping grant IDs to tenant-admin credentials. Keep the M4 principal for each command stable on retries.
+
+A signed paid Checkout event and its successful PaymentIntent share the PaymentIntent ID. Builder checks the payment plane, app ownership and registered recipient, then credits the gross USD payment to the grant and the actor's allocation. PostgreSQL records each confirmed step in `clearinghouse_prepaid_receipts`. A lost reply can replay the same M4 operation reference. A receipt with `grant_credited_at` set and `credited_at` empty still needs its allocation funded. Inspect such receipts after Stripe exhausts retries and redeliver the original signed event. The confirmed timestamp is the publication point for payment notifications.
+
+The allocation command requires `expected_allocation_id` from the companion builder-core delivery prototype. On the M4 base commit `4b900e4`, Builder rejects funding before the private grant write because an actor's allocation can be replaced between a lookup and a top-up. The operator must resolve a replaced allocation before retrying a pending payment. For the database-backed replay test, set `M4_BRIDGE_TEST_DATABASE_URL` to a disposable, migrated PostgreSQL database and run `node --import ./src/test-env.ts --import tsx --test --test-force-exit src/lib/stripe/m4-payment.test.ts`.
+
 ## Troubleshooting
 
 - `Signer is not running` / DMZ **401** on `/api/signer/*`: Apache `iss` must match `getIssuer()` (your **`NEXTAUTH_URL`** + `/api/v1/oidc`). The compose stack passes **`NEXTAUTH_URL`** into the container so the entrypoint can set `OIDC_ISSUER` / `JWKS_URI`; keep it identical to the URL you use for the Next app (`localhost` vs `127.0.0.1` vs a LAN hostname must match). After changing `docker-compose.yml` or `entrypoint.sh`, rebuild: `docker compose up -d --build`.

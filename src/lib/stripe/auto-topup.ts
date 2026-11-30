@@ -16,6 +16,7 @@ import { listAppUserPaymentMethods } from "@/lib/openmeter/app-user-payment-meth
 import { getAppBillingConfig } from "@/lib/openmeter/billing-profiles";
 import { grantAllowanceUsdMicros } from "@/lib/openmeter/grant-allowance";
 import { getProviderApp } from "@/lib/provider-apps";
+import { m4PaymentsEnabled, prepaidMetadata } from "@/lib/stripe/m4-payment";
 import { sanitizeForLog } from "@/lib/sanitize-for-log";
 import {
   createConnectedOffSessionPaymentIntent,
@@ -292,7 +293,15 @@ async function executeEnabledAutoTopUp(input: {
   }
 
   let pi: { id: string; status: string };
+  let m4Charge = false;
   try {
+    if (m4PaymentsEnabled() && (billingConfig.defaultCurrency ?? "usd").toLowerCase() !== "usd") {
+      return { status: "skipped", reason: "unsupported_clearinghouse_currency" };
+    }
+    const routing = await prepaidMetadata({
+      clientId: input.publicClientId, endUserId: input.externalUserId, livemode,
+    });
+    m4Charge = routing.pymthouse_credit_authority === "m4";
     pi = await runtime.createConnectedOffSessionPaymentIntent({
       accountId,
       customerId: stripeCustomerId,
@@ -309,6 +318,8 @@ async function executeEnabledAutoTopUp(input: {
         [LEGACY_AUTO_TOP_UP_METADATA_FLAG]: "1",
         client_id: input.publicClientId,
         external_user_id: input.externalUserId,
+        amount_usd_micros: input.amountUsdMicros.toString(),
+        ...routing,
       },
     });
   } catch (err) {
@@ -326,7 +337,8 @@ async function executeEnabledAutoTopUp(input: {
   }
 
   try {
-    await runtime.grantAllowanceUsdMicros({
+    // The M4 path credits only from verified capture details in the Stripe webhook.
+    if (!m4Charge) await runtime.grantAllowanceUsdMicros({
       clientId: input.publicClientId,
       externalUserId: input.externalUserId,
       amountUsdMicros: input.amountUsdMicros,
@@ -349,7 +361,7 @@ async function executeEnabledAutoTopUp(input: {
   return {
     status: "charged",
     paymentIntentId: pi.id,
-    grantedUsdMicros: input.amountUsdMicros.toString(),
+    grantedUsdMicros: m4Charge ? "0" : input.amountUsdMicros.toString(),
   };
 }
 

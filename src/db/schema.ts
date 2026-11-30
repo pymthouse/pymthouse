@@ -291,6 +291,35 @@ export const developerApps = pgTable("developer_apps", {
   isPlatformDefault: integer("is_platform_default").notNull().default(0),
 });
 
+// A trusted route names an existing worker-owned M4 allocation.
+export const clearinghousePaymentRoutes = pgTable("clearinghouse_payment_routes", {
+  appId: text("app_id").notNull().references(() => developerApps.id),
+  clientId: text("client_id").notNull(),
+  endUserId: text("end_user_id").notNull(),
+  livemode: boolean("livemode").notNull(),
+  grantId: text("grant_id").notNull(),
+  actorId: text("actor_id").notNull(),
+  allocationId: text("allocation_id").notNull().unique(),
+}, (t) => [
+  primaryKey({ columns: [t.clientId, t.endUserId, t.livemode] }),
+  uniqueIndex("ch_payment_grant_actor").on(t.grantId, t.actorId),
+]);
+
+export const clearinghousePrepaidReceipts = pgTable("clearinghouse_prepaid_receipts", {
+  sourcePaymentId: text("source_payment_id").primaryKey(),
+  appId: text("app_id").notNull().references(() => developerApps.id),
+  clientId: text("client_id").notNull(),
+  endUserId: text("end_user_id").notNull(),
+  livemode: boolean("livemode").notNull(),
+  grantId: text("grant_id").notNull(),
+  actorId: text("actor_id").notNull(),
+  allocationId: text("allocation_id").notNull(),
+  amountUsdMicros: bigint("amount_usd_micros", { mode: "bigint" }).notNull(),
+  currency: text("currency").notNull(),
+  grantCreditedAt: timestamp("grant_credited_at", { withTimezone: true }),
+  creditedAt: timestamp("credited_at", { withTimezone: true }),
+});
+
 // Provider-managed application users for the MVP runtime path.
 export const appUsers = pgTable(
   "app_users",
