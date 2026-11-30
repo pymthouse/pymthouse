@@ -234,13 +234,13 @@ Components may not contain `:` or control characters. M4's ledger keys commands 
 
 ### Reconcile
 
-`POST /api/internal/clearinghouse/reconcile[?limit=25]` with `Authorization: Bearer $CRON_SECRET` leases due receipts (`received`, `grant_applied` or `retry_due` whose `next_attempt_at` has passed; fresh steps get a five-minute grace so the webhook is not raced) with `FOR UPDATE SKIP LOCKED`, replays the saga and returns counts. Schedule it every few minutes from any scheduler, for example:
+`GET` or `POST /api/internal/clearinghouse/reconcile[?limit=25]` (identical behaviour) with `Authorization: Bearer $CRON_SECRET` leases due receipts (`received`, `grant_applied` or `retry_due` whose `next_attempt_at` has passed; fresh steps get a five-minute grace so the webhook is not raced) with `FOR UPDATE SKIP LOCKED`, replays the saga and returns counts. Schedule it every few minutes from any scheduler, for example:
 
 ```bash
-curl -fsS -X POST -H "Authorization: Bearer $CRON_SECRET" https://<host>/api/internal/clearinghouse/reconcile
+curl -fsS -H "Authorization: Bearer $CRON_SECRET" https://<host>/api/internal/clearinghouse/reconcile
 ```
 
-Vercel Cron issues GET requests, so it cannot call this POST route directly; use an external scheduler (GitHub Actions, Railway cron, or similar).
+Vercel Cron works directly: it calls the path with GET and sends `Authorization: Bearer $CRON_SECRET` when `CRON_SECRET` is set on the project. This repository deliberately commits no schedule (nothing in `vercel.json`); whoever owns the deployment adds the cron entry (for example a `crons` entry for this path, every few minutes) or uses any other scheduler.
 
 ## Troubleshooting
 
