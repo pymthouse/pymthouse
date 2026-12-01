@@ -10,7 +10,7 @@ from urllib.parse import quote, urlencode
 from urllib.request import urlopen
 from uuid import uuid4
 
-from common import eventually, request
+from common import eventually, request, until_reachable
 
 OPENMETER = "http://openmeter:8888"
 STRIPEFAKE = "http://stripefake:12111/v1/"
@@ -124,7 +124,8 @@ class Counter:
 
     def __init__(self, name, **labels):
         self.name, self.labels = name, labels
-        self.before = counter(name, **labels)
+        # The worker may have just restarted; wait for its metrics listener rather than fail.
+        self.before = until_reachable(lambda: counter(name, **labels), 60, "settlement worker metrics")
 
     def wait(self, timeout=90, by=1):
         return eventually(lambda: counter(self.name, **self.labels) >= self.before + by, timeout,

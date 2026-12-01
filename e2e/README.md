@@ -40,7 +40,7 @@ The failed-execution and failed-delivery credit-back stage needs builder-core's 
 
 ## What the run proves
 
-Money is read from M4's admin API directly (never through the fault proxy) and from Batteries; receipt state is read from the Builder's PostgreSQL. Every stage after the seed asserts deltas from its own snapshot, so the stages are independent of one another's amounts.
+Money is read from M4's admin API directly (never through the fault proxy) and from Batteries; receipt state is read from the Builder's PostgreSQL. The seed, prepaid and usage stages assert absolute balances; every later stage asserts deltas from its own snapshots, so those stages do not depend on one another's amounts.
 
 | Stage | Actions and assertions in USD |
 | --- | --- |
@@ -62,14 +62,14 @@ Money is read from M4's admin API directly (never through the fault proxy) and f
 The actor is revoked and allotted again, and the route is not re-registered, so the payment still pins the first allocation. The bridge's behaviour depends on when the swap happens:
 
 - **Before the payment.** The saga reads the actor before moving any money (`verifyAllocation`) and finds another allocation. The receipt goes to `needs_operator` with no grant leg, and nothing moves. M4's `expected_allocation_id` refusal is never reached on this path.
-- **Between the legs.** The allocation leg is refused once so the grant leg checkpoints, then the actor is swapped. Reconcile sends the allocation leg with the pinned `expected_allocation_id`; M4 refuses it with 400 and the receipt goes to `needs_operator`. The gross $4 stays unallocated in the grant; the old (revoked) and new allocations are unchanged.
+- **Between the legs.** The allocation leg is refused once so the grant leg checkpoints, then the actor is swapped. Reconcile sends the allocation leg with the pinned `expected_allocation_id`; M4 refuses it with 400 and the receipt goes to `needs_operator`. The stage reads the grant before and after: the gross $4 is in it, unallocated, and the new allocation holds nothing. The old allocation is revoked; M4's actor read only shows the current one, so the proxy log is the evidence that nothing was sent to it.
 
-The operator then re-registers both users to their new allocations and runs `scripts/clearinghouse-release-receipt.ts --apply` for each receipt. Release records the operator and reason in `last_error` and makes the receipt due. Reconcile replays it with the ids its payment pinned, because re-registering a route only affects payments created afterwards. Both receipts return to `needs_operator` (the second after another 400), and nothing moves. A replaced allocation therefore needs a refund or a manual allocation top-up; release alone cannot repoint a captured payment.
+The operator then re-registers both users to their new allocations and runs `scripts/clearinghouse-release-receipt.ts --apply` for each receipt. Release records the operator and reason in `last_error` and makes the receipt due. Reconcile replays it with the ids its payment pinned, because re-registering a route only affects payments created afterwards. Both receipts return to `needs_operator` (the second after another 400), and nothing moves. A replaced allocation therefore needs a manual allocation top-up, or a refund in Stripe; release alone cannot repoint a captured payment. When the swap happened between the legs, a refund also leaves the gross in the grant, so the operator must account for it there.
 
 ### How faults are injected
 
-- `m4-proxy` (`fixtures/m4_proxy.py`) runs in M4's network namespace. The Builder and the settlement worker use it as `M4_PRIVATE_URL` (`127.0.0.1:8082`), so a stage can refuse their connections (the listener is unreachable) or let one request through and drop its answer (a lost response), matched by method and path. It logs every request with its `operation_ref` and M4's status, which the stages use to prove that a replay resent the same ref.
-- Reconcile only leases receipts whose `next_attempt_at` has passed (one minute after a first transient failure). The stages fast-forward that one column instead of sleeping. It is the only write the harness makes to bridge state.
+- M4 itself is never stopped. `m4-proxy` (`fixtures/m4_proxy.py`) runs in M4's network namespace. The Builder and the settlement worker use it as `M4_PRIVATE_URL` (`127.0.0.1:8082`), so a stage can refuse their connections (the listener is unreachable) or let one request through and drop its answer (a lost response), matched by method and path. It logs every request with its `operation_ref` and M4's status, which the stages use to prove that a replay resent the same ref.
+- Reconcile only leases receipts whose `next_attempt_at` has passed (one minute after a first transient failure). The stages fast-forward that one column instead of sleeping. Apart from the seed's app rows, which stand in for the dashboard, it is the harness's only direct write to the Builder's database.
 - The settlement sweep keeps its default ten-minute `SETTLEMENT_RECONCILE_MIN_AGE`, so it never races live events. The worker runs it every two seconds, and a stage releases one invoice to it by backdating that invoice's `updatedAt` in the OpenMeter fixture.
 
 ## Fixture boundaries

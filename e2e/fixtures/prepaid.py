@@ -12,15 +12,15 @@ from m4 import Ledger, M4Admin, balances
 from pymthouse import (Builder, end_user_metadata, new_payment_intent, operation_ref, owner_metadata,
                        payment_events, receipt_id)
 
-GRANT_TOP_UP = r"/grant/top-up$"
-ALLOCATION_TOP_UP = r"/allocation/top-up$"
+GRANT_LEG = "/grant/top-up"
+ALLOCATION_LEG = "/allocation/top-up"
 
 
 def admin(ctx):
     return M4Admin(ctx["admin"], ctx["tenant"])
 
 
-def end_user(ctx, builder, m4, name):
+def end_user(builder, m4, name):
     """A new end user holding a zero-amount allocation, registered through the app's M2M route API."""
     user, actor = f"e2e-{name}-{uuid4().hex[:8]}", f"{name}-{uuid4().hex[:8]}"
     allocation = m4.allot(actor, 0, "allot-" + actor)["allocation_id"]
@@ -86,7 +86,7 @@ def main(ctx):
 
 def m4_unreachable(ctx):
     builder, m4 = Builder(ctx), admin(ctx)
-    user, actor, _ = end_user(ctx, builder, m4, "outage")
+    user, actor, _ = end_user(builder, m4, "outage")
     ledger = Ledger(m4, actor)
     before = ledger.take()
     pi, (checkout, intent) = pay(ctx, builder, user, 500)
@@ -115,14 +115,14 @@ def m4_unreachable(ctx):
 
 def split_legs(ctx):
     builder, m4 = Builder(ctx), admin(ctx)
-    user, actor, _ = end_user(ctx, builder, m4, "legs")
+    user, actor, _ = end_user(builder, m4, "legs")
     ledger = Ledger(m4, actor)
     account = ctx["account"]
 
     # The grant leg reaches M4, which applies it, but its answer never comes back.
     before = ledger.take()
     pi, events = pay(ctx, builder, user, 600)
-    m4_proxy.inject({"method": "POST", "path": GRANT_TOP_UP, "action": "drop_response", "times": 1})
+    m4_proxy.inject({"method": "POST", "path": GRANT_LEG + "$", "action": "drop_response", "times": 1})
     try:
         expect_answer(builder, events[1], 500, "lost grant answer", error="handler_failed")
     finally:
@@ -134,7 +134,7 @@ def split_legs(ctx):
     expect_receipt(builder, pi, "lost grant answer reconciled", "completed", True)
     after = ledger.expect(before, "lost grant answer reconciled", total=6, available={actor: 6})
     grant_ref = operation_ref("prepaid-grant", pi, account)
-    sent = proxied("/grant/top-up", grant_ref)
+    sent = proxied(GRANT_LEG, grant_ref)
     if [e["status"] for e in sent] != [204, 204]:
         raise AssertionError(f"Expected the same grant ref twice, both answered by M4: {sent}")
     replays_are_noops(builder, ledger, after, events, "lost grant answer")
@@ -142,7 +142,7 @@ def split_legs(ctx):
     # The grant leg is checkpointed (grant_applied_at), then the allocation leg cannot reach M4.
     before = ledger.take()
     pi, events = pay(ctx, builder, user, 200)
-    m4_proxy.inject({"method": "POST", "path": ALLOCATION_TOP_UP, "action": "refuse", "times": 1})
+    m4_proxy.inject({"method": "POST", "path": ALLOCATION_LEG + "$", "action": "refuse", "times": 1})
     try:
         expect_answer(builder, events[1], 500, "allocation leg unreachable", error="handler_failed")
     finally:
@@ -153,8 +153,8 @@ def split_legs(ctx):
     builder.reconcile()
     expect_receipt(builder, pi, "allocation leg reconciled", "completed", True)
     after = ledger.expect(before, "allocation leg reconciled", total=2, available={actor: 2})
-    grants = proxied("/grant/top-up", operation_ref("prepaid-grant", pi, account))
-    allots = proxied("/allocation/top-up", operation_ref("prepaid-alloc", pi, account))
+    grants = proxied(GRANT_LEG, operation_ref("prepaid-grant", pi, account))
+    allots = proxied(ALLOCATION_LEG, operation_ref("prepaid-alloc", pi, account))
     if len(grants) != 1 or [e["status"] for e in allots] != [None, 200]:
         raise AssertionError(f"Expected one grant leg and a refused then applied allocation leg: {grants} {allots}")
     replays_are_noops(builder, ledger, after, events, "allocation leg")
@@ -174,7 +174,7 @@ def replaced_allocation(ctx):
     account = ctx["account"]
 
     # Replaced before the payment: the bridge's pre-check finds another allocation and moves nothing.
-    user1, actor1, first1 = end_user(ctx, builder, m4, "replaced")
+    user1, actor1, first1 = end_user(builder, m4, "replaced")
     second1 = replace_allocation(m4, actor1)
     ledger = Ledger(m4, actor1)
     before = ledger.take()
@@ -184,29 +184,34 @@ def replaced_allocation(ctx):
     expect_answer(builder, events[1], 200, "replaced before payment", credited=False, needsOperator=True)
     expect_receipt(builder, pi1, "replaced before payment", "needs_operator", False)
     ledger.expect(before, "replaced before payment")
-    if proxied("/grant/top-up", operation_ref("prepaid-grant", pi1, account)):
+    if proxied(GRANT_LEG, operation_ref("prepaid-grant", pi1, account)):
         raise AssertionError("The grant leg must not run once the pre-check fails")
 
     # Replaced between the legs: the grant is funded, then M4 refuses the allocation leg by its
     # expected_allocation_id, and the gross amount stays unallocated in the grant.
-    user2, actor2, first2 = end_user(ctx, builder, m4, "between")
+    user2, actor2, first2 = end_user(builder, m4, "between")
+    grant_only = Ledger(m4)
+    funded = grant_only.take()
     pi2, events = pay(ctx, builder, user2, 400)
-    m4_proxy.inject({"method": "POST", "path": ALLOCATION_TOP_UP, "action": "refuse", "times": 1})
+    m4_proxy.inject({"method": "POST", "path": ALLOCATION_LEG + "$", "action": "refuse", "times": 1})
     try:
         expect_answer(builder, events[1], 500, "allocation leg before the swap", error="handler_failed")
     finally:
         m4_proxy.restore()
     expect_receipt(builder, pi2, "allocation leg before the swap", "retry_due", True)
+    grant_only.expect(funded, "grant leg before the swap", total=4, unallocated=4)
     second2 = replace_allocation(m4, actor2)
     ledger = Ledger(m4, actor1, actor2)
     before = ledger.take()
     builder.make_due(pi2)
     builder.reconcile()
     expect_receipt(builder, pi2, "replaced between legs", "needs_operator", True)
-    refused = proxied("/allocation/top-up", operation_ref("prepaid-alloc", pi2, account))
+    refused = proxied(ALLOCATION_LEG, operation_ref("prepaid-alloc", pi2, account))
     if [e["status"] for e in refused] != [None, 400]:
         raise AssertionError(f"Expected M4 to refuse the allocation leg with 400: {refused}")
     ledger.expect(before, "replaced between legs")
+    # The gross $4 is in the grant, unallocated, and the new allocation received none of it.
+    grant_only.expect(funded, "replaced between legs", total=4, unallocated=4)
     for actor, first in ((actor1, first1), (actor2, first2)):
         if m4.allocation(actor).allocation_id == first:
             raise AssertionError(f"{actor} still holds {first}")
@@ -234,7 +239,7 @@ def replaced_allocation_released(ctx):
     # A receipt replays the ids its payment pinned; re-registering the route does not repoint it.
     expect_receipt(builder, pi1, "released receipt replayed", "needs_operator", False)
     expect_receipt(builder, pi2, "released receipt replayed", "needs_operator", True)
-    refused = proxied("/allocation/top-up", operation_ref("prepaid-alloc", pi2, ctx["account"]))
+    refused = proxied(ALLOCATION_LEG, operation_ref("prepaid-alloc", pi2, ctx["account"]))
     if [e["status"] for e in refused] != [None, 400, 400]:
         raise AssertionError(f"Expected a second 400 for the pinned allocation: {refused}")
     ledger.expect(before, "released receipts replayed")
@@ -262,7 +267,7 @@ def owner_top_up(ctx):
         ledger.expect(before, "owner top-up", total=3, unallocated=3)
     expect_receipt(builder, pi, "owner top-up", "completed", True, account="platform",
                    purpose="developer_grant_funding")
-    if proxied("/allocation/top-up", operation_ref("prepaid-alloc", pi, "platform")):
+    if proxied(ALLOCATION_LEG, operation_ref("prepaid-alloc", pi, "platform")):
         raise AssertionError("An owner top-up must not call the allocation leg")
     say("PASS owner top-up: $3 funded the grant only (unallocated +$3), once across Checkout, PaymentIntent "
         "and replays; no allocation changed.")
