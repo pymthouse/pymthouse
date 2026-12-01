@@ -189,3 +189,45 @@ test("advanceReceipt leaves terminal receipts alone", async () => {
   assert.equal((await advanceReceipt(done.receipt, deps)).status, "completed");
   assert.equal(m4.calls.length, 1);
 });
+
+test("a plane rebound before the grant leg holds the receipt instead of funding the pinned tenant", async () => {
+  const { m4, store, clock } = setup();
+  let hold: string | null = null;
+  const deps = creditDeps(store, m4.port, clock, async () => hold);
+  m4.next("fundGrant", { kind: "transient", detail: "HTTP 503" });
+  await assert.rejects(creditPrepaidPayment(endUserPayment(), deps), RetryableCreditError);
+
+  // An admin rebinds the plane; Stripe never redelivers. Reconcile must not fund.
+  hold = "tenant_rebound";
+  clock.now = new Date(clock.now.getTime() + 2 * 60_000);
+  const summary = await reconcilePrepaidReceipts({}, deps);
+  assert.equal(summary.leased, 1);
+  const row = await store.get(receiptKey(endUserPayment()));
+  assert.equal(row?.state, "held");
+  assert.equal(row?.lastError, "tenant_rebound");
+  assert.equal(row?.nextAttemptAt, null);
+  assert.equal(m4.applied.length, 0);
+});
+
+test("a later delivery that fails tenancy holds a receipt no money has moved for", async () => {
+  const { m4, deps, store, clock } = setup();
+  m4.next("fundGrant", { kind: "transient", detail: "HTTP 503" });
+  await assert.rejects(creditPrepaidPayment(ownerPayment(), deps), RetryableCreditError);
+
+  const outcome = await holdPrepaidPayment(ownerPayment(), "client_not_owned_by_owner", deps);
+  assert.equal(outcome.status, "held");
+  clock.now = new Date(clock.now.getTime() + 24 * 60 * 60_000);
+  assert.equal((await reconcilePrepaidReceipts({}, deps)).leased, 0);
+  assert.equal((await store.get(receiptKey(ownerPayment())))?.lastError, "client_not_owned_by_owner");
+  assert.equal(m4.applied.length, 0);
+});
+
+test("a tenancy failure after the grant leg lets the allocation leg finish", async () => {
+  const { m4, deps, store } = setup();
+  m4.next("fundAllocation", { kind: "transient", detail: "HTTP 503" });
+  await assert.rejects(creditPrepaidPayment(endUserPayment(), deps), RetryableCreditError);
+
+  const outcome = await holdPrepaidPayment(endUserPayment(), "tenant_rebound", deps);
+  assert.equal(outcome.status, "in_progress");
+  assert.equal((await store.get(receiptKey(endUserPayment())))?.state, "retry_due");
+});

@@ -12,6 +12,7 @@
  * automatically). Every transition persists attempts, last_error and
  * next_attempt_at, and every replay sends the same operation refs.
  */
+import { loadAppBalanceBinding, planeTenancyHold } from "@/lib/clearinghouse/authority";
 import { m4Client, type M4Failure, type M4Port } from "@/lib/clearinghouse/m4-client";
 import { buildOperationRef, operationRefPlane, type OperationRefKind } from "@/lib/clearinghouse/operation-refs";
 import { PaymentConflict, RetryableCreditError } from "@/lib/clearinghouse/errors";
@@ -39,12 +40,16 @@ export type CreditDeps = {
   store: ReceiptStore;
   m4: M4Port;
   now: () => Date;
+  /** Why the receipt's pinned tenant must not be funded now, or null; read uncached. */
+  tenancyHold: (receipt: PrepaidReceipt) => Promise<string | null>;
 };
 
 export const defaultCreditDeps: CreditDeps = {
   store: drizzleReceiptStore,
   m4: m4Client,
   now: () => new Date(),
+  tenancyHold: async (receipt) =>
+    planeTenancyHold(await loadAppBalanceBinding(receipt.appId), receipt.livemode, receipt.tenantId),
 };
 
 export type CreditOutcome = {
@@ -125,6 +130,11 @@ export async function creditPrepaidPayment(
 /**
  * Record a captured payment that failed tenancy checks. It is never funded
  * automatically; an operator releases or refunds it.
+ *
+ * A receipt an earlier delivery already opened is parked too, as long as no
+ * money has moved: it is claimed first, so a worker funding it right now is
+ * never raced. Once its grant leg applied, the allocation leg still runs, since
+ * it only moves that money within the same tenant.
  */
 export async function holdPrepaidPayment(
   payment: PrepaidPayment,
@@ -136,8 +146,24 @@ export async function holdPrepaidPayment(
   assertSame(receipt, payment);
   if (receipt.state === "held") {
     console.error(TAG, "payment held", sanitizeForLog(payment.paymentIntentId), sanitizeForLog(reason));
+    return outcomeOf(receipt);
   }
-  return outcomeOf(receipt);
+  if (receipt.grantAppliedAt) {
+    return outcomeOf(receipt);
+  }
+  const claimed = await deps.store.claim(receiptKey(payment), now, addMs(now, RECEIPT_LEASE_MS));
+  if (!claimed || claimed.grantAppliedAt) {
+    return outcomeOf(claimed ?? (await deps.store.get(receiptKey(payment))) ?? receipt);
+  }
+  return park(claimed, reason, deps);
+}
+
+/** Hold a receipt no money has moved for. */
+async function park(receipt: PrepaidReceipt, reason: string, deps: CreditDeps): Promise<CreditOutcome> {
+  const held = await move(receipt, { state: "held", lastError: reason, nextAttemptAt: null, leaseExpiresAt: null }, deps);
+  if (!held) return lostRace(receipt, deps);
+  console.error(TAG, "payment held", sanitizeForLog(receipt.paymentIntentId), sanitizeForLog(reason));
+  return outcomeOf(held);
 }
 
 /** Advance a receipt the caller has leased. Used by the webhook and by reconcile. */
@@ -160,11 +186,17 @@ const SETTLED_STATES: ReadonlySet<PrepaidReceipt["state"]> = new Set(["completed
 /**
  * Fund the grant. A grant-only receipt completes here; an end-user receipt
  * checkpoints `grant_applied` and goes on to its allocation leg.
+ *
+ * The app's plane binding is re-read first, on every delivery and every
+ * reconcile replay: a plane unbound or rebound since the payment was created
+ * holds the receipt instead of funding the tenant it pinned.
  */
 async function runGrantLeg(
   receipt: PrepaidReceipt,
   deps: CreditDeps,
 ): Promise<{ receipt: PrepaidReceipt } | { outcome: CreditOutcome }> {
+  const hold = await deps.tenancyHold(receipt);
+  if (hold) return { outcome: await park(receipt, hold, deps) };
   const endUser = receipt.purpose === "end_user_prepaid";
   if (endUser) {
     const refusal = await verifyAllocation(receipt, deps);

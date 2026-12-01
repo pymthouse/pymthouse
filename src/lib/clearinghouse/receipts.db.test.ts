@@ -7,12 +7,14 @@ import { db } from "@/db/index";
 import { clearinghousePaymentRoutes, clearinghousePrepaidReceipts } from "@/db/schema";
 import { loadAppBalanceBinding, setAppBalanceBinding } from "@/lib/clearinghouse/authority";
 import { drizzlePaymentRoutes, PaymentRouteError } from "@/lib/clearinghouse/payment-routes";
-import { creditPrepaidPayment } from "@/lib/clearinghouse/prepaid-credit";
+import { creditPrepaidPayment, defaultCreditDeps } from "@/lib/clearinghouse/prepaid-credit";
 import { drizzleReceiptStore, receiptKey } from "@/lib/clearinghouse/receipts";
 import { reconcilePrepaidReceipts } from "@/lib/clearinghouse/reconcile";
 import { test } from "@/test-utils/db-guard";
 import { ACTOR, endUserPayment, fakeM4 } from "@/test-utils/clearinghouse";
 import { cleanupTestApp, seedDeveloperAppWithClient } from "@/test-utils/fixtures";
+import { AppHasUnsettledPrepaidPayments } from "@/lib/clearinghouse/app-deletion";
+import { deleteDeveloperAppAndRelatedData } from "@/lib/delete-developer-app";
 
 async function seededM4App(t: { after: (fn: () => Promise<void>) => void }) {
   const app = await seedDeveloperAppWithClient({ name: `Clearinghouse ${randomUUID().slice(0, 8)}` });
@@ -57,10 +59,16 @@ test("route repository upserts per payer and plane and enforces route shapes", a
 
 test("saga on Postgres: crash after the grant leg, then reconcile completes with no second grant", async (t) => {
   const app = await seededM4App(t);
+  await setAppBalanceBinding(app.clientId, { sandbox: ACTOR.tenantId, authority: "m4" });
   const payment = endUserPayment({ appId: app.clientId, paymentIntentId: `pi_${randomUUID().replaceAll("-", "")}` });
   const m4 = fakeM4(ACTOR);
   const clock = { now: new Date() };
-  const deps = { store: drizzleReceiptStore, m4: m4.port, now: () => new Date(clock.now) };
+  const deps = {
+    store: drizzleReceiptStore,
+    m4: m4.port,
+    now: () => new Date(clock.now),
+    tenancyHold: defaultCreditDeps.tenancyHold,
+  };
   m4.next("fundAllocation", () => {
     throw new Error("process died");
   });
@@ -101,4 +109,35 @@ test("insert-on-conflict keeps the first receipt for a PaymentIntent", async (t)
     drizzleReceiptStore.claim(receiptKey(payment), now, new Date(now.getTime() + 60_000)),
   ]);
   assert.equal(claims.filter(Boolean).length, 1);
+});
+
+test("deleting an app removes its routes, and is refused while a prepaid payment is unsettled", async (t) => {
+  const app = await seededM4App(t);
+  await setAppBalanceBinding(app.clientId, { sandbox: ACTOR.tenantId, authority: "m4" });
+  await drizzlePaymentRoutes.upsert({
+    appId: app.clientId,
+    payerId: "user_1",
+    livemode: false,
+    tenantId: ACTOR.tenantId,
+    actorId: ACTOR.actorId,
+    allocationId: ACTOR.allocationId,
+  });
+  const payment = endUserPayment({ appId: app.clientId, paymentIntentId: `pi_${randomUUID().replaceAll("-", "")}` });
+  const now = new Date();
+  await drizzleReceiptStore.open(payment, { state: "held", lastError: "tenant_rebound", nextAttemptAt: null, now });
+
+  await assert.rejects(deleteDeveloperAppAndRelatedData(app.clientId, null), AppHasUnsettledPrepaidPayments);
+  assert.ok(await loadAppBalanceBinding(app.clientId), "a refused deletion changes nothing");
+
+  await db
+    .update(clearinghousePrepaidReceipts)
+    .set({ state: "completed", completedAt: now })
+    .where(eq(clearinghousePrepaidReceipts.appId, app.clientId));
+  await deleteDeveloperAppAndRelatedData(app.clientId, null);
+  assert.equal(await loadAppBalanceBinding(app.clientId), null);
+  const leftovers = await db
+    .select()
+    .from(clearinghousePaymentRoutes)
+    .where(eq(clearinghousePaymentRoutes.appId, app.clientId));
+  assert.equal(leftovers.length, 0);
 });

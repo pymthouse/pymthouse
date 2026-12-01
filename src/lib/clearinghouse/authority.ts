@@ -26,6 +26,17 @@ export type AppBalanceBinding = {
   m4Tenants: { live: string | null; sandbox: string | null };
 };
 
+/**
+ * Why a payment pinned to `pinnedTenant` must not be funded now, or null when
+ * it may: its plane has no tenant, or an admin rebound the plane since the
+ * payment was created. Either way a person decides.
+ */
+export function planeTenancyHold(binding: AppBalanceBinding | null, livemode: boolean, pinnedTenant: string): string | null {
+  const planeTenant = binding ? tenantForPlane(binding, livemode) : null;
+  if (!planeTenant) return "tenant_unbound_for_plane";
+  return planeTenant === pinnedTenant ? null : "tenant_rebound";
+}
+
 /** The tenant a payment on this plane funds, or null when the plane is unbound. */
 export function tenantForPlane(binding: AppBalanceBinding, livemode: boolean): string | null {
   return livemode ? binding.m4Tenants.live : binding.m4Tenants.sandbox;

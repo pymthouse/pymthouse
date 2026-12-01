@@ -132,8 +132,14 @@ export function fakeM4(actor: M4Allocation) {
   };
 }
 
-export function creditDeps(store: ReceiptStore, m4: M4Port, clock: { now: Date }): CreditDeps {
-  return { store, m4, now: () => new Date(clock.now) };
+/** `tenancyHold` defaults to the plane still bound to the pinned tenant. */
+export function creditDeps(
+  store: ReceiptStore,
+  m4: M4Port,
+  clock: { now: Date },
+  tenancyHold: CreditDeps["tenancyHold"] = async () => null,
+): CreditDeps {
+  return { store, m4, now: () => new Date(clock.now), tenancyHold };
 }
 
 export const ACTOR: M4Allocation = {

@@ -63,6 +63,12 @@ test("fundAllocation sends expected_allocation_id and checks the confirmed alloc
   assert.equal(wrong.kind, "permanent");
 });
 
+test("an unreadable top-up answer is transient, so the same ref is replayed", async (t) => {
+  withM4(t, () => new Response("{\"tenant_id\":", { status: 200, headers: { "content-type": "application/json" } }));
+  const lost = await fundAllocation("tenant_1", "actor_1", "alloc_1", 1n, "prepaid-alloc:v1:sbx:acct_1:pi_1");
+  assert.equal(lost.kind, "transient");
+});
+
 test("getActor reads the admin named-tenant allocation", async (t) => {
   const seen = withM4(t, () => Response.json(allocation));
   const result = await getActor("tenant_1", "actor 1");

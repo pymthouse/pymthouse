@@ -231,8 +231,12 @@ export async function fundAllocation(
   });
   if (!(result instanceof Response)) return result;
   const allocation = await allocationAnswer(result);
+  if (!allocation) {
+    // M4 may have applied the top-up; the replay with the same ref reads it back.
+    return { kind: "transient", detail: "M4 allocation top-up answer was unreadable" };
+  }
   if (
-    allocation?.tenantId !== tenantId ||
+    allocation.tenantId !== tenantId ||
     allocation.actorId !== actorId ||
     allocation.allocationId !== expectedAllocationId
   ) {
