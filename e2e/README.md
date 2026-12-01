@@ -70,6 +70,19 @@ python e2e/run.py --dev --keep \
 
 Without `--source`, the pinned commits are used for m4, builder and settlement. The livepeer app has no pin: it runs only when `--source livepeer=DIR` is given (Compose profile `livepeer`). The first start builds every image, including the livepeer app's Next.js production build, and can take more than ten minutes.
 
+#### Turnkey sign-in and OpenMeter
+
+By default PymtHouse runs without Turnkey or OpenMeter. Its `/login` page then fails (it needs Turnkey), so sign in at `/login/admin` with an admin token from `scripts/bootstrap-admin.ts`. Route registration skips stamping OpenMeter (`openmeter_grant_metadata: "skipped"`).
+
+`--pymthouse-env FILE` connects both. It takes only the Turnkey settings (`NEXT_PUBLIC_ORGANIZATION_ID`, `NEXT_PUBLIC_AUTH_PROXY_CONFIG_ID`, `TURNKEY_*`, `NEXT_PUBLIC_TURNKEY_*`) and the `OPENMETER_*` settings from that file, usually your pymthouse checkout's `.env`. Stripe keys, the database, NextAuth and every other value there are ignored, so a live Stripe key in that file never reaches the stack. The run directory keeps the file's path and reads it again on every start. A rotated key therefore needs only a `--resume`, and `--resume --pymthouse-env FILE` connects a project that was started without the option. The start summary names the connected providers.
+
+With the option, these calls reach the real services:
+
+- **Turnkey:** sign-in, which creates users in that Turnkey organization. The Turnkey auth proxy config must allow the origin `http://localhost:3001`.
+- **OpenMeter:** customer reads and metadata writes, including the `m4_grant_id` stamp on the payer's customer when a route is registered.
+
+Settlement still uses the OpenMeter fixture and stripefake, so `dev.py invoice` is unaffected.
+
 `run.py --dev` stays in the foreground until Ctrl-C. Ctrl-C stops `stripe listen` and removes the project, unless `--keep` was given, in which case the containers, volumes and run directory stay. `python e2e/run.py --dev --keep --resume [PROJECT]` restarts a kept project without seeding it again. It reads the webhook secret again and recreates PymtHouse if the secret changed. `python e2e/dev.py down` removes it.
 
 ### What the seed does
@@ -216,6 +229,7 @@ The Compose file publishes no host ports. Ports below are reachable from inside 
 | `project.py` | Source checkouts, the run directory, core bring-up, re-attaching to a kept run, teardown. Shared by both modes. |
 | `devmode.py`, `dev.py` | Dev mode's seed and foreground loop; commands against a running dev project. |
 | `stripe_plane.py` | Dev mode's real Stripe test mode: key checks, the demo connected account, `stripe listen`. |
+| `provider_env.py` | `--pymthouse-env`: the Turnkey and OpenMeter settings taken from a PymtHouse env file, and nothing else. |
 | `compose.dev.yaml`, `builder-scripts/` | Dev mode's Compose layer (ports, `edge` network, work engine, livepeer profile) and the Connect status sync script it mounts into PymtHouse. |
 | `credentials.py` | Per-run secrets and service env files, including the M2M client's PBKDF2 secret hash. |
 | `stack.py` | Host-side Compose handle: fixture actions, SQL, Builder scripts, stopping and starting services. |

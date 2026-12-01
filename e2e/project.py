@@ -80,13 +80,23 @@ def create(sources, prefix, files=("compose.yaml",), profiles=(), settings=None)
     return Stack(project, _compose_env(variables), files, profiles), ctx, directory
 
 
-def attach(directory):
-    """The stack and context of a preserved run directory."""
-    record = json.loads((directory / "stack.json").read_text())
+def _settings(directory):
     variables = {}
     for line in (directory / "compose.env").read_text().splitlines():
         key, _, value = line.partition("=")
         variables[key] = value.strip("'")
+    return variables
+
+
+def remember(directory, settings):
+    """Change settings a preserved run directory keeps, for the next `attach`."""
+    credentials.env_file(directory / "compose.env", {**_settings(directory), **settings})
+
+
+def attach(directory):
+    """The stack and context of a preserved run directory."""
+    record = json.loads((directory / "stack.json").read_text())
+    variables = _settings(directory)
     ctx = Context(directory / "context.json", json.loads((directory / "context.json").read_text()))
     return Stack(record["project"], _compose_env(variables), record["files"], record["profiles"]), ctx
 

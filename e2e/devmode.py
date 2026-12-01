@@ -14,6 +14,7 @@ from pathlib import Path
 
 import credentials
 import project
+import provider_env
 import stages
 from stripe_plane import StripeTestMode
 
@@ -65,7 +66,7 @@ def seed(stack, ctx, directory, stripe, livepeer_source):
     say(f"Stripe test platform {stripe.platform['name']} ({stripe.platform['id']}); finding or creating the "
         "demo app's TEST connected account...")
     ctx.merge({"account": stripe.demo_account(ACCOUNT_LABEL), **listener_secrets(stripe)})
-    write_service_env(ctx, directory, stripe)
+    write_service_env(stack, ctx, directory, stripe)
     stack.compose("run", "--rm", "--no-deps", "-T", "signer-wallet")
     stack.compose("up", "-d", *DEV_SERVICES)
     stack.wait_for_table("clearinghouse_prepaid_receipts")
@@ -92,8 +93,12 @@ def listener_secrets(stripe):
     return {"stripe_secret": stripe.webhook_secret(), "stripe_platform_secret": "whsec_" + credentials.fresh()}
 
 
-def write_service_env(ctx, directory, stripe):
-    credentials.service_env(directory, ctx, builder_extra={"STRIPE_SANDBOX_SECRET_KEY": stripe.secret_key})
+def write_service_env(stack, ctx, directory, stripe):
+    """PymtHouse gets the Stripe test key and, with `--pymthouse-env`, that file's Turnkey and OpenMeter
+    settings (re-read on every start, so a rotated key there is picked up by `--resume`)."""
+    providers = provider_env.provider_settings(stack.env.get("PYMTHOUSE_ENV"))
+    credentials.service_env(directory, ctx, builder_extra={"STRIPE_SANDBOX_SECRET_KEY": stripe.secret_key,
+                                                           **providers})
     credentials.engine_env(directory, ctx)
 
 
@@ -140,6 +145,9 @@ def summary(stack, ctx, directory, livepeer, keep):
     say(f"  Demo tenant            {ctx['tenant']}")
     say(f"  Demo user / actor      {DEMO_USER}")
     say(f"  Connected account      {ctx['account']} (Stripe test mode)")
+    connected = provider_env.describe(provider_env.provider_settings(stack.env.get("PYMTHOUSE_ENV")))
+    say("  PymtHouse providers    " + (", ".join(connected) if connected else
+                                     "none (sign in at /login/admin; OpenMeter calls are skipped)"))
     say(f"  Credentials            jq -r '.m2m_secret, .admin, .engine_admin, .cron_secret' {context}")
     say(f"  stripe listen log      {directory / 'stripe-listen.log'}")
     say("\n  python e2e/dev.py status | checkout --usd 20 | usage --actor usr_demo_adam --usd 2 | "
@@ -166,6 +174,14 @@ def serve(stack, ctx, directory, stripe, livepeer, keep):
         listener.stop()
 
 
+def provider_source(args):
+    """The `--pymthouse-env` setting a project keeps, checked up front (a missing file fails before building)."""
+    if not args.pymthouse_env:
+        return {}
+    provider_env.provider_settings(args.pymthouse_env)
+    return {"PYMTHOUSE_ENV": str(Path(args.pymthouse_env).expanduser().resolve())}
+
+
 def run(args):
     # Refuse before building anything unless Stripe accepts a test-mode key.
     stripe = StripeTestMode.from_environment()
@@ -173,7 +189,7 @@ def run(args):
         return resume(args, stripe)
     livepeer = any(option.split("=", 1)[0] == "livepeer" for option in args.source)
     require_free_ports(host_ports(args.livepeer_port if livepeer else None))
-    settings = {"LIVEPEER_PORT": str(args.livepeer_port)}
+    settings = {"LIVEPEER_PORT": str(args.livepeer_port), **provider_source(args)}
     stack, ctx, directory = project.create(args.source, "pmth-dev-", FILES, ("livepeer",) if livepeer else (),
                                            settings)
     CURRENT.write_text(stack.project, encoding="utf-8")
@@ -192,13 +208,15 @@ def resume(args, stripe):
     """Restart a preserved dev project: the same containers and volumes, so nothing is seeded again. The
     webhook secret is read again in case the Stripe CLI login changed."""
     directory = current_directory(args.resume)
+    if args.pymthouse_env:  # a resumed project can be linked to the providers, or pointed at another file
+        project.remember(directory, provider_source(args))
     stack, ctx = project.attach(directory)
     if not ctx.get("dev_seeded"):
         raise RuntimeError(f"{stack.project} was not fully seeded; remove it with `python e2e/dev.py down`")
     CURRENT.write_text(stack.project, encoding="utf-8")
     # Only the CLI's secret can change (a new `stripe login`); the platform secret stays the one generated.
     ctx.merge({"stripe_secret": stripe.webhook_secret()})
-    write_service_env(ctx, directory, stripe)
+    write_service_env(stack, ctx, directory, stripe)
     livepeer = "livepeer" in stack.profiles
     if not stack.running():  # a kept project still running holds its own ports
         require_free_ports(host_ports(livepeer_port(stack, livepeer)))

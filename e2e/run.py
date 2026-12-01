@@ -42,6 +42,9 @@ if __name__ == "__main__":
     parser.add_argument("--livepeer-port", type=int, default=devmode.LIVEPEER_PORT, metavar="PORT",
                         help="with --dev: the host port for the livepeer app (default %(default)s); a resumed "
                              "project keeps the port it was started with")
+    parser.add_argument("--pymthouse-env", metavar="FILE",
+                        help="with --dev: take PymtHouse's Turnkey and OpenMeter settings (only those) from this "
+                             "env file, e.g. your pymthouse checkout's .env; a resumed project re-reads it")
     parser.add_argument("--resume", nargs="?", const="", metavar="PROJECT",
                         help="with --dev: restart a dev project preserved with --keep (default: the latest)")
     parsed = parser.parse_args()
