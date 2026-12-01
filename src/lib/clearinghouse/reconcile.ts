@@ -15,7 +15,9 @@ import {
   defaultCreditDeps,
   RECEIPT_LEASE_MS,
   type CreditDeps,
+  type CreditOutcome,
 } from "@/lib/clearinghouse/prepaid-credit";
+import type { PrepaidReceipt } from "@/lib/clearinghouse/receipts";
 import { sanitizeForLog } from "@/lib/sanitize-for-log";
 
 export const DEFAULT_RECONCILE_BATCH = 25;
@@ -51,25 +53,32 @@ export async function reconcilePrepaidReceipts(
     const [receipt] = await deps.store.leaseDue(now, new Date(now.getTime() + RECEIPT_LEASE_MS), 1);
     if (!receipt) break;
     summary.leased += 1;
-    try {
-      const outcome = await advanceReceipt(receipt, deps);
-      if (outcome.status === "completed") summary.completed += 1;
-      else if (outcome.status === "needs_operator") summary.needsOperator += 1;
-      else if (outcome.status === "held") summary.held += 1;
-      else summary.inProgress += 1;
-    } catch (err) {
-      if (err instanceof RetryableCreditError) {
-        summary.retryDue += 1;
-        continue;
-      }
-      // A database error mid-step: the lease expires and a later run retries.
-      summary.failed += 1;
-      console.error(
-        "[clearinghouse-reconcile] receipt failed",
-        sanitizeForLog(receipt.paymentIntentId),
-        sanitizeForLog(err instanceof Error ? err.message : String(err)),
-      );
-    }
+    summary[await replay(receipt, deps)] += 1;
   }
   return summary;
+}
+
+type ReplayResult = Exclude<keyof ReconcileSummary, "leased">;
+
+const RESULT_OF_OUTCOME: Record<CreditOutcome["status"], ReplayResult> = {
+  completed: "completed",
+  needs_operator: "needsOperator",
+  held: "held",
+  in_progress: "inProgress",
+};
+
+/** Advance one leased receipt and name the summary counter it lands in. */
+async function replay(receipt: PrepaidReceipt, deps: CreditDeps): Promise<ReplayResult> {
+  try {
+    return RESULT_OF_OUTCOME[(await advanceReceipt(receipt, deps)).status];
+  } catch (err) {
+    if (err instanceof RetryableCreditError) return "retryDue";
+    // A database error mid-step: the lease expires and a later run retries.
+    console.error(
+      "[clearinghouse-reconcile] receipt failed",
+      sanitizeForLog(receipt.paymentIntentId),
+      sanitizeForLog(err instanceof Error ? err.message : String(err)),
+    );
+    return "failed";
+  }
 }
