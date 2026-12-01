@@ -93,6 +93,13 @@ services:
       test: [CMD, pg_isready, -U, e2e, -d, e2e]
       interval: 2s
       retries: 45
+  m4-proxy:
+    # The bridges reach M4's private listener through this proxy so a stage can cut them off from it.
+    <<: *fixture
+    network_mode: service:m4
+    command: [python, /fixture/m4_proxy.py]
+    volumes: [./fixtures:/fixture:ro]
+    depends_on: [m4]
   builder:
     image: pymthouse-e2e/builder:${BUILDER_TAG}
     build: {context: "${BUILDER_SRC}", dockerfile: "${HARNESS_DIR}/pymthouse.Dockerfile"}
@@ -100,12 +107,10 @@ services:
     environment:
       NEXT_TELEMETRY_DISABLED: "1"
       NEXTAUTH_URL: http://localhost:3001
-      PYMTHOUSE_PAYMENT_BRIDGE: m4
-      M4_PRIVATE_URL: http://127.0.0.1:8081
-      M4_PUBLIC_URL: http://m4:8080
+      M4_PRIVATE_URL: http://127.0.0.1:8082
     env_file: ${RUN_DIR}/builder.env
     command: [/bin/sh, -ec, "npm run db:migrate && exec ./node_modules/.bin/next dev -H 0.0.0.0 -p 3001 --webpack"]
-    depends_on: {postgres: {condition: service_healthy}, m4: {condition: service_started}}
+    depends_on: {postgres: {condition: service_healthy}, m4-proxy: {condition: service_started}}
   redpanda:
     image: docker.redpanda.com/redpandadata/redpanda:v24.2.4
     command: [redpanda, start, --smp=1, --overprovisioned, --node-id=0, --kafka-addr=PLAINTEXT://0.0.0.0:9092, --advertise-kafka-addr=PLAINTEXT://redpanda:9092, --check=false]
@@ -154,10 +159,17 @@ services:
       SETTLEMENT_STRIPE_API_BASE: http://stripefake:12111
       SETTLEMENT_STRIPE_CHARGE_MODEL: platform
       SETTLEMENT_START_OFFSET: first
+      # A short retry budget parks an unreachable-M4 refill on the DLQ in seconds. The sweep runs every
+      # two seconds but keeps its default ten-minute minimum age, so it only replays invoices a stage
+      # deliberately backdates and never races the live events.
+      SETTLEMENT_MAX_ATTEMPTS: "3"
+      SETTLEMENT_RETRY_BASE_DELAY: 200ms
+      SETTLEMENT_RETRY_MAX_DELAY: 1s
+      SETTLEMENT_RECONCILE_INTERVAL: 2s
       SETTLEMENT_PAYMENT_BRIDGE: m4
-      M4_PRIVATE_URL: http://127.0.0.1:8081
+      M4_PRIVATE_URL: http://127.0.0.1:8082
     env_file: ${RUN_DIR}/worker.env
-    depends_on: [m4, stripefake, redis, openmeter]
+    depends_on: [m4-proxy, stripefake, redis, openmeter]
   fixture:
     <<: *fixture
     profiles: [tools]
