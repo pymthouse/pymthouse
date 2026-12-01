@@ -1,0 +1,96 @@
+# Dev mode only (`python e2e/run.py --dev`), layered over compose.yaml, which stays the test stack.
+#
+# The test stack's network is internal. Dev mode adds an `edge` network for the services a human reaches
+# from the host (ports published on 127.0.0.1 only) and for PymtHouse's calls to api.stripe.com. Builder,
+# worker and the M4 proxy share M4's network namespace, so PymtHouse's port is published on `m4`.
+x-engine-image: &engine-image pymthouse-e2e/m4:${M4_TAG}
+
+services:
+  m4:
+    environment:
+      # The private admin listener binds every interface so it can be published to the host. Inside the
+      # project it is then reachable by any service, not only those in M4's namespace.
+      LPB_HTTP_PRIVATE_HOST: 0.0.0.0
+    networks: [default, edge]
+    ports:
+      - "127.0.0.1:3001:3001"     # PymtHouse (UI, API, /webhooks/stripe/sandbox)
+      - "127.0.0.1:18080:8080"    # M4 public tenant listener
+      - "127.0.0.1:18081:8081"    # M4 private admin listener
+  builder:
+    volumes:
+      - ./builder-scripts/connect-sync.ts:/app/scripts/e2e-dev-connect-sync.ts:ro
+  batteries:
+    networks: [default, edge]
+    ports: ["127.0.0.1:18181:8081"]   # Batteries management API
+  producer:
+    networks: [default, edge]
+    ports: ["127.0.0.1:18090:8080"]   # settlement producer (webhook ingress)
+  openmeter:
+    networks: [default, edge]
+    ports: ["127.0.0.1:18888:8888"]   # OpenMeter Custom Invoicing fixture
+
+  # The demo tenant's own engine, in its work role: it allots its users at the M4 clearinghouse with the
+  # tenant admin key and keeps each allocation's key in its own SecretStore (deploy/enterprise in M4).
+  engine:
+    image: *engine-image
+    environment:
+      LPB_ROLE: work
+      LPB_ENGINE_ID: e2e-tenant-work
+      LPB_CLEARINGHOUSE_URL: http://m4:8080
+      LPB_SIGNER_URL: http://batteries:8937
+      LPB_DEFAULT_CURRENCY: USD
+    # LPB_CLEARINGHOUSE_TOKEN, LPB_CLEARINGHOUSE_TENANT_ID and LPB_SECRET_KEY, written after onboarding.
+    env_file: ${RUN_DIR}/engine.env
+    volumes:
+      - engine-data:/data
+      - ${M4_SRC}/deploy/enterprise/allot.py:/opt/enterprise/allot.py:ro
+    networks: [default, edge]
+    ports: ["127.0.0.1:18280:8080"]
+    depends_on: [m4]
+
+  # The tenant's app (the livepeer enterprise app), enabled by `--source livepeer=DIR`, with its own Postgres.
+  # It runs as its local-stack doc says (`pnpm dev`): the production image refuses the mock sign-in that the
+  # click-through uses. The image is the app Dockerfile's `build` stage (Node 22, pnpm, source, dependencies),
+  # and the migration is the one its deploy/compose.yaml runs.
+  livepeer-db:
+    profiles: [livepeer]
+    image: postgres:17-alpine
+    env_file: ${RUN_DIR}/livepeer-db.env
+    volumes: [livepeer-db:/var/lib/postgresql/data]
+    healthcheck:
+      test: [CMD-SHELL, "pg_isready -U livepeer -d livepeer"]
+      interval: 2s
+      retries: 45
+  livepeer-migrate:
+    profiles: [livepeer]
+    image: &livepeer-image pymthouse-e2e/livepeer-dev:${LIVEPEER_TAG:-unset}
+    build: &livepeer-build {context: "${LIVEPEER_SRC:-./livepeer-source-unset}", dockerfile: Dockerfile, target: build}
+    command: [node, packages/db/dist/migrate.cjs, packages/db/migrations]
+    env_file: ${RUN_DIR}/livepeer.env
+    depends_on: {livepeer-db: {condition: service_healthy}}
+    restart: "no"
+  livepeer:
+    profiles: [livepeer]
+    image: *livepeer-image
+    build: *livepeer-build
+    command: [pnpm, --filter, "@livepeer/web", exec, next, dev, --hostname, 0.0.0.0, --port, "3000"]
+    environment:
+      INSTANCE_CONFIG: /config/instance.config.json
+      DATA_DIR: /data
+      NEXT_TELEMETRY_DISABLED: "1"
+    env_file: ${RUN_DIR}/livepeer.env
+    volumes:
+      - ${RUN_DIR}/livepeer-instance.json:/config/instance.config.json:ro
+      - livepeer-data:/data
+    networks: [default, edge]
+    ports: ["127.0.0.1:3000:3000"]
+    depends_on:
+      livepeer-migrate: {condition: service_completed_successfully}
+      engine: {condition: service_started}
+
+networks:
+  edge: {}
+volumes:
+  engine-data:
+  livepeer-db:
+  livepeer-data:

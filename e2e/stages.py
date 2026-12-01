@@ -13,13 +13,23 @@ def seed(stack, ctx):
     stack.compose("run", "--rm", "--no-deps", "-T", "signer-wallet")
     stack.compose("up", "-d", "signer", "builder", "worker")
     stack.wait_for_table("clearinghouse_prepaid_receipts")
+    insert_app(stack, ctx)
+    cut_over(stack, ctx, lambda: ctx.merge(stack.fixture("register-route")))
+
+
+def insert_app(stack, ctx):
+    """The Builder rows an app owner would have created in the dashboard (seed.sql)."""
     stack.sql(script=(HERE / "seed.sql").read_text(), owner=ctx["owner"], client=ctx["client"],
               m2m_client=ctx["m2m_client"], m2m_hash=ctx["m2m_hash"], app=ctx["app"],
               account=ctx["account"], end_user=ctx["end_user"])
-    # Cutover in the documented order: bind the sandbox plane, register routes, then switch authority.
+
+
+def cut_over(stack, ctx, register_routes):
+    """Cut the app over in the documented order: bind the sandbox plane, register routes, then switch
+    authority."""
     stack.builder_script("clearinghouse-bind-app-tenant.ts", "--app", ctx["app"],
                          "--sandbox-tenant", ctx["tenant"], "--apply")
-    ctx.merge(stack.fixture("register-route"))
+    register_routes()
     stack.builder_script("clearinghouse-bind-app-tenant.ts", "--app", ctx["app"], "--authority", "m4", "--apply")
     binding = stack.sql("SELECT balance_authority, m4_tenant_id_sandbox, m4_tenant_id_live IS NULL "
                         f"FROM developer_apps WHERE id = '{ctx['app']}'")

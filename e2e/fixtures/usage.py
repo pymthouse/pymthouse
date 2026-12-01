@@ -86,17 +86,23 @@ def wait_for_checkpoint(metadata):
     raise RuntimeError(f"Batteries did not commit partition {metadata.partition} offset {metadata.offset}")
 
 
-def exercise_usage(ctx):
-    payer = verify_signer()
-    before = balances(ctx)
-    if before[2] < CHARGE:
-        raise AssertionError("Fixture needs at least $2 of prepaid allocation credit")
+def kafka_producer(ctx, client_id):
+    return KafkaProducer(bootstrap_servers=["batteries:9093"], security_protocol="SASL_SSL",
+                         sasl_mechanism="PLAIN", sasl_plain_username="producer",
+                         sasl_plain_password=ctx["kafka_password"], ssl_cafile="/run/e2e/ca.crt",
+                         client_id=client_id, acks=1, retries=0, max_block_ms=20_000)
+
+
+def publish_ticket(ctx, actor, allocation_key, fee_usd, payer, replays=0, authorized=None):
+    """Authorize `actor` at Batteries with its allocation key, then publish one simulated fee-bearing
+    signed-ticket event (and `replays` byte-identical copies) and wait until accounting consumed the last.
+    `authorized()` runs between the two. Answers (event id, auth id)."""
     state = {"StateID": str(uuid4()), "PMSessionID": "0x" + secrets.token_hex(32),
-             "OrchestratorAddress": "0x" + secrets.token_hex(20), "App": ctx["actor"],
-             "Type": "fixed", "FeeUSD": str(CHARGE), "FeeWei": "1"}
-    auth_id = authorize(ctx, state)
-    if balances(ctx) != before:
-        raise AssertionError("Authorization unexpectedly reserved or spent allocation funds")
+             "OrchestratorAddress": "0x" + secrets.token_hex(20), "App": actor,
+             "Type": "fixed", "FeeUSD": str(fee_usd), "FeeWei": "1"}
+    auth_id = authorize({**ctx, "actor_key": allocation_key}, state)
+    if authorized:
+        authorized()
     event_id = str(uuid4())
     now = time.time_ns() // 1_000_000
     data = {"session_id": state["StateID"], "session_status": "new", "app": state["App"],
@@ -111,18 +117,28 @@ def exercise_usage(ctx):
     payload = json.dumps({"id": event_id, "type": "create_signed_ticket", "timestamp": str(now),
                           "gateway": "simulated-go-livepeer-fixture", "data": data},
                          separators=(",", ":")).encode()
-    producer = KafkaProducer(bootstrap_servers=["batteries:9093"], security_protocol="SASL_SSL",
-                             sasl_mechanism="PLAIN", sasl_plain_username="producer",
-                             sasl_plain_password=ctx["kafka_password"], ssl_cafile="/run/e2e/ca.crt",
-                             client_id="e2e-simulated-ticket", acks=1, retries=0, max_block_ms=20_000)
+    producer = kafka_producer(ctx, "e2e-simulated-ticket")
     try:
-        first = producer.send(TOPIC, partition=0, value=payload).get(timeout=20)
-        replay = producer.send(TOPIC, partition=0, value=payload).get(timeout=20)
+        sent = [producer.send(TOPIC, partition=0, value=payload).get(timeout=20) for _ in range(1 + replays)]
     finally:
         producer.close(timeout=10)
-    if replay.partition != first.partition or replay.offset <= first.offset:
+    if any(later.partition != sent[0].partition or later.offset <= earlier.offset
+           for earlier, later in zip(sent, sent[1:])):
         raise AssertionError("Kafka did not append the event and its byte-identical replay")
-    wait_for_checkpoint(replay)
+    wait_for_checkpoint(sent[-1])
+    return event_id, auth_id
+
+
+def exercise_usage(ctx):
+    payer = verify_signer()
+    before = balances(ctx)
+    if before[2] < CHARGE:
+        raise AssertionError("Fixture needs at least $2 of prepaid allocation credit")
+    def unchanged():
+        if balances(ctx) != before:
+            raise AssertionError("Authorization unexpectedly reserved or spent allocation funds")
+    event_id, auth_id = publish_ticket(ctx, ctx["actor"], ctx["actor_key"], CHARGE, payer, replays=1,
+                                       authorized=unchanged)
     after = balances(ctx)
     expected = (before[0], before[1], before[2] - CHARGE, before[3] + CHARGE)
     if after != expected:

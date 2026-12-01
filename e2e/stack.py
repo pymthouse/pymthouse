@@ -29,19 +29,30 @@ class Context(dict):
 
 
 class Stack:
-    def __init__(self, project, env):
+    def __init__(self, project, env, files=("compose.yaml",), profiles=()):
+        """`files` are Compose files in the harness directory, layered in order; `profiles` are enabled on
+        every command, so the services they hold behave like the others."""
         self.project = project
         self.env = env
-        self.command = ["docker", "compose", "-f", str(HERE / "compose.yaml"), "-p", project]
+        self.files = tuple(files)
+        self.profiles = tuple(profiles)
+        self.command = ["docker", "compose"]
+        for name in self.files:
+            self.command += ["-f", str(HERE / name)]
+        for profile in self.profiles:
+            self.command += ["--profile", profile]
+        self.command += ["-p", project]
 
     def compose(self, *parts, capture=False, stdin=None):
         return run_process([*self.command, *parts], cwd=HERE, env=self.env, input=stdin,
                            stdout=subprocess.PIPE if capture else None).stdout
 
-    def fixture(self, action):
-        """Run one in-network fixture action; answers its JSON result."""
+    def fixture(self, action, **params):
+        """Run one in-network fixture action; answers its JSON result. Keyword parameters reach the action
+        as its keyword arguments."""
+        extra = [json.dumps(params)] if params else []
         out = self.compose("run", "--rm", "--no-deps", "-T", "fixture", "python", "/fixture/flow.py", action,
-                           capture=True)
+                           *extra, capture=True)
         return json.loads(out.strip().splitlines()[-1]) if out.strip() else {}
 
     def sql(self, statement=None, script=None, **variables):
@@ -53,9 +64,9 @@ class Stack:
             args += ["-c", statement]
         return self.compose(*args, capture=True, stdin=script).strip()
 
-    def builder_script(self, script, *args):
+    def builder_script(self, script, *args, capture=False):
         """Run one of the Builder's operator scripts inside its container, as an operator would."""
-        self.compose("exec", "-T", "builder", "npx", "tsx", "scripts/" + script, *args)
+        return self.compose("exec", "-T", "builder", "npx", "tsx", "scripts/" + script, *args, capture=capture)
 
     def running(self):
         return set(self.compose("ps", "--services", "--status", "running", capture=True).split())

@@ -72,15 +72,52 @@ allow = ["write"]
     return c
 
 
-def service_env(directory, c):
-    """Env files for the services that start after M4 issued its admin token and the chain is known."""
+def service_env(directory, c, builder_extra=None):
+    """Env files for the services that start after M4 issued its admin token and the chain is known.
+    `builder_extra` adds settings only dev mode gives the Builder (its Stripe test key)."""
     env_file(directory / "signer.env", dict(LOCAL_CONTROLLER=c["controller"], WEBHOOK_TOKEN=c["webhook_token"],
                                            LP_KAFKAUSER="producer", LP_KAFKAPASSWORD=c["kafka_password"]))
     env_file(directory / "builder.env", dict(
         DATABASE_URL=f"postgresql://e2e:{c['db_password']}@postgres:5432/e2e",
         NEXTAUTH_SECRET=c["nextauth"], AUTH_TOKEN_PEPPER=c["pepper"], CRON_SECRET=c["cron_secret"],
         STRIPE_SANDBOX_CONNECT_WEBHOOK_SECRET=c["stripe_secret"],
-        STRIPE_SANDBOX_WEBHOOK_SECRET=c["stripe_platform_secret"], M4_ADMIN_TOKEN=c["admin"]))
+        STRIPE_SANDBOX_WEBHOOK_SECRET=c["stripe_platform_secret"], M4_ADMIN_TOKEN=c["admin"],
+        **(builder_extra or {})))
     env_file(directory / "worker.env", dict(SETTLEMENT_STRIPE_SECRET_KEY=c["stripe_key"],
                                            SETTLEMENT_STRIPE_SANDBOX_SECRET_KEY=c["stripe_key"],
                                            M4_ADMIN_TOKEN=c["admin"]))
+
+
+# --- dev mode ----------------------------------------------------------------------------------------------
+
+def dev_generate(directory):
+    """Secrets only the dev services use, generated once per dev project, and their env files, empty until
+    onboarding and the seed fill them."""
+    for name in ("engine", "livepeer", "livepeer-db"):
+        env_file(directory / (name + ".env"), {})
+    return {"engine_secret_key": base64.urlsafe_b64encode(secrets.token_bytes(32)).decode(),
+            "livepeer_db_password": fresh(), "livepeer_session": fresh()}
+
+
+def engine_env(directory, c):
+    """The tenant work engine: the tenant admin key M4 issued at onboarding and its own SecretStore key."""
+    env_file(directory / "engine.env", dict(LPB_CLEARINGHOUSE_TOKEN=c["tenant_token"],
+                                           LPB_CLEARINGHOUSE_TENANT_ID=c["tenant"],
+                                           LPB_SECRET_KEY=c["engine_secret_key"]))
+
+
+def livepeer_env(directory, c, instance_config):
+    """The tenant app's settings (names from its .env.example) and its instance config."""
+    env_file(directory / "livepeer-db.env", dict(POSTGRES_USER="livepeer", POSTGRES_DB="livepeer",
+                                                POSTGRES_PASSWORD=c["livepeer_db_password"]))
+    env_file(directory / "livepeer.env", dict(
+        DATABASE_URL=f"postgres://livepeer:{c['livepeer_db_password']}@livepeer-db:5432/livepeer",
+        ENGINE_URL="http://engine:8080", CLEARINGHOUSE_URL="", ENGINE_ADMIN_TOKEN=c["engine_admin"],
+        ENGINE_READER_TOKEN=c["engine_reader"], BUILDER_API_KEY=c["engine_actor_key"],
+        SESSION_SECRET=c["livepeer_session"], MOCK_ONLY="",
+        PYMTHOUSE_URL="http://m4:3001", PYMTHOUSE_CLIENT_ID=c["client"],
+        PYMTHOUSE_M2M_CLIENT_ID=c["m2m_client"], PYMTHOUSE_CLIENT_SECRET=c["m2m_secret"],
+        PYMTHOUSE_LIVEMODE="false"))
+    (directory / "livepeer-instance.json").write_text(instance_config, encoding="utf-8")
+    # The app runs as an unprivileged user; it reads its config through a read-only bind mount.
+    (directory / "livepeer-instance.json").chmod(0o644)
