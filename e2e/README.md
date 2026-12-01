@@ -15,28 +15,21 @@ docker compose --env-file .local/PROJECT/compose.env -p PROJECT down --volumes -
 
 After taking down a preserved project, remove its printed run directory to discard the generated credentials. The pinned Git checkouts remain in `.local/sources/` for the next run. To test a local change, use `--source builder=/path/to/checkout` (also accepts `settlement`, `m4`, and `batteries`). Each source checkout should contain only test or repository files.
 
-### Running against the unpushed bridge worktrees
+### The pinned bridge branches
 
-The M4 payment bridge currently spans three local worktrees. Build them in place of the pins:
+`sources.json` pins the three bridge components to their pushed branches. `--source COMPONENT=DIR` builds a local checkout in place of any of them.
 
-```sh
-python e2e/run.py \
-  --source m4=/home/elite/repos/wt/builder-core-m4-integration \
-  --source builder=/home/elite/repos/wt/pymthouse-bridge \
-  --source settlement=/home/elite/repos/wt/settlement-bridge
-```
-
-| Component | Local worktree | What it adds |
+| Component | Pinned branch | What it adds |
 | --- | --- | --- |
-| `m4` | `wt/builder-core-m4-integration` (detached, uncommitted) | builder-core with the conditional allocation top-up (`expected_allocation_id` on `POST /v1/clearinghouse/tenants/{t}/actors/{a}/allocation/top-up`) and the work role's own allot route (`POST`/`GET /v1/actors/{actor_id}/allocation`, T41), on top of upstream #204. No delivery credit-back. |
-| `builder` | `wt/pymthouse-bridge` (`bridge/prepaid-hardening`) | Admin-only M4 calls, namespaced operation refs, per-plane tenant binding, M2M route registration, durable receipts, reconcile and the operator release script. |
-| `settlement` | `wt/settlement-bridge` (`bridge/invoice-refill-hardening`) | Customer-metadata grant binding frozen on the Stripe draft, namespaced `invoice-grant` refs, the paid-invoice sweep and the prepaid crossover refusal. |
+| `m4` | `eliteprox/livepeer-builder-core` `bridge/m4-integration` | builder-core on top of upstream #204, with two changes merged in. `bridge/conditional-top-up` adds the conditional allocation top-up (`expected_allocation_id` on `POST /v1/clearinghouse/tenants/{t}/actors/{a}/allocation/top-up`). `bridge/work-role-allot` adds the work role's own allot route (`POST`/`GET /v1/actors/{actor_id}/allocation`, T41). No delivery credit-back. |
+| `builder` | `eliteprox/pymthouse` `codex/payment-bridge` (#621) | Admin-only M4 calls, namespaced operation refs, per-plane tenant binding, M2M route registration, durable receipts, reconcile and the operator release script. |
+| `settlement` | `eliteprox/settlement` `codex/payment-bridge` (settlement #10) | Customer-metadata grant binding frozen on the Stripe draft, namespaced `invoice-grant` refs, the paid-invoice sweep and the prepaid crossover refusal. |
 
-Batteries stays at its pin. `sources.json` pins `builder` and `settlement` to these branches as pushed to #621 and settlement #10. **`m4` still pins the earlier #207 draft**, which has the conditional top-up but not the work role's allot route. Test mode does not need that route, but dev mode does, so start dev mode with `--source m4=…` until the builder-core changes are committed and `m4` is repinned to them.
+Batteries stays at its pin.
 
 ### Delivery credit-back (follow-on, ELI-311)
 
-The failed-execution and failed-delivery credit-back stage needs builder-core's delivery credit code (#207). The `m4` worktree above carries no delivery credit, so that stage is off by default. Pass `--with-delivery-credit` with an M4 source that has delivery credit to build the `delivery-worker` image and run it last. Credit-back is tracked as follow-on ELI-311; the stage is kept, not deleted.
+The failed-execution and failed-delivery credit-back stage needs builder-core's delivery credit code (#207). The pinned `m4` carries no delivery credit, so that stage is off by default. Pass `--with-delivery-credit` with an M4 source that has delivery credit to build the `delivery-worker` image and run it last. Credit-back is tracked as follow-on ELI-311; the stage is kept, not deleted.
 
 ## Dev mode
 
@@ -58,17 +51,13 @@ There are no orchestrators and no paid jobs.
 
 ### Start
 
-From the pymthouse checkout, with the four local worktrees:
+From the pymthouse checkout, with a checkout of the livepeer app:
 
 ```sh
-python e2e/run.py --dev --keep \
-  --source m4=/home/elite/repos/wt/builder-core-m4-integration \
-  --source builder=/home/elite/repos/wt/pymthouse-bridge \
-  --source settlement=/home/elite/repos/wt/settlement-bridge \
-  --source livepeer=/home/elite/repos/wt/livepeer-pymthouse
+python e2e/run.py --dev --keep --source livepeer=/path/to/livepeer
 ```
 
-Without `--source`, the pinned commits are used for m4, builder and settlement. The livepeer app has no pin: it runs only when `--source livepeer=DIR` is given (Compose profile `livepeer`). The first start builds every image, including the livepeer app's Next.js production build, and can take more than ten minutes.
+The pinned commits are used for m4, builder and settlement unless `--source` names a local checkout for one of them. The livepeer app has no pin: it runs only when `--source livepeer=DIR` is given (Compose profile `livepeer`). The first start builds every image, including the livepeer app's Next.js production build, and can take more than ten minutes.
 
 #### Turnkey sign-in and OpenMeter
 
