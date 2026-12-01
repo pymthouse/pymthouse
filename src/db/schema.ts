@@ -289,7 +289,66 @@ export const developerApps = pgTable("developer_apps", {
    * Config is platform-admin only; at most one row may be 1.
    */
   isPlatformDefault: integer("is_platform_default").notNull().default(0),
+  /** M4 tenant (= grant id) live-plane prepaid payments fund. Admin-set. */
+  m4TenantIdLive: text("m4_tenant_id_live"),
+  /** M4 tenant (= grant id) sandbox-plane prepaid payments fund. Admin-set. */
+  m4TenantIdSandbox: text("m4_tenant_id_sandbox"),
+  /** `openmeter` (default) or `m4`; read through getAppBalanceAuthority. */
+  balanceAuthority: text("balance_authority").$type<BalanceAuthority>().notNull().default("openmeter"),
 });
+
+/** Which ledger holds an app's prepaid balance (`developer_apps.balance_authority`). */
+export type BalanceAuthority = "openmeter" | "m4";
+
+/**
+ * Where a payer's prepaid USD lands in the M4 clearinghouse, per Stripe plane.
+ * End users name a pre-provisioned allocation; owner wallets (`owner:<users.id>`)
+ * fund the app's tenant grant only. Migration 0055 enforces both shapes.
+ */
+export const clearinghousePaymentRoutes = pgTable("clearinghouse_payment_routes", {
+  appId: text("app_id").notNull().references(() => developerApps.id),
+  payerId: text("payer_id").notNull(),
+  livemode: boolean("livemode").notNull(),
+  tenantId: text("tenant_id").notNull(),
+  actorId: text("actor_id"),
+  allocationId: text("allocation_id"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  primaryKey({ columns: [t.appId, t.payerId, t.livemode] }),
+  uniqueIndex("ch_route_plane_allocation")
+    .on(t.livemode, t.allocationId)
+    .where(sql`${t.allocationId} IS NOT NULL`),
+]);
+
+/** One durable receipt per captured PaymentIntent; see src/lib/clearinghouse/prepaid-credit.ts. */
+export const clearinghousePrepaidReceipts = pgTable("clearinghouse_prepaid_receipts", {
+  livemode: boolean("livemode").notNull(),
+  /** Connected account (`acct_…`) that took the payment, or `platform`. */
+  stripeAccountId: text("stripe_account_id").notNull(),
+  paymentIntentId: text("payment_intent_id").notNull(),
+  appId: text("app_id").notNull().references(() => developerApps.id),
+  clientId: text("client_id").notNull(),
+  payerId: text("payer_id").notNull(),
+  purpose: text("purpose").notNull(),
+  tenantId: text("tenant_id").notNull(),
+  actorId: text("actor_id"),
+  allocationId: text("allocation_id"),
+  amountUsdMicros: bigint("amount_usd_micros", { mode: "bigint" }).notNull(),
+  currency: text("currency").notNull().default("USD"),
+  state: text("state").notNull().default("received"),
+  attempts: integer("attempts").notNull().default(0),
+  lastError: text("last_error"),
+  nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }),
+  leaseExpiresAt: timestamp("lease_expires_at", { withTimezone: true }),
+  grantAppliedAt: timestamp("grant_applied_at", { withTimezone: true }),
+  completedAt: timestamp("completed_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  primaryKey({ columns: [t.livemode, t.stripeAccountId, t.paymentIntentId] }),
+  index("ch_receipts_due").on(t.state, t.nextAttemptAt),
+]);
 
 // Provider-managed application users for the MVP runtime path.
 export const appUsers = pgTable(

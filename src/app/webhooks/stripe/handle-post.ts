@@ -7,6 +7,7 @@ import {
 import { UnboundOwnerWireSubjectError } from "@/lib/openmeter/billing-identity";
 import { grantAllowanceUsdMicros } from "@/lib/openmeter/grant-allowance";
 import { sanitizeForLog } from "@/lib/sanitize-for-log";
+import { handleClearinghousePrepaidEvent } from "@/lib/stripe/clearinghouse-prepaid-webhook";
 import {
   appActiveLivemodeMatchesWebhookPlane,
   appLivemodeMatchesWebhookPlane,
@@ -17,6 +18,7 @@ import {
   merchantActiveConnectedAccountMatches,
   merchantTopUpAccountMatches,
   normalizeStripeCurrency,
+  ownerTopUpTenancyDenial,
   resolveAppBillingCurrency,
   topUpClientOwnedByOwner,
 } from "@/lib/stripe/topup-ownership";
@@ -545,31 +547,32 @@ async function authorizeLegacyAutoTopUpTenancy(input: {
       ignored: "auto_topup_platform_requires_owner_subject",
     });
   }
-  const ownerUserId = input.externalUserId.slice(ownerPrefix.length).trim();
-  if (!ownerUserId) {
+  let denial: Awaited<ReturnType<typeof ownerTopUpTenancyDenial>>;
+  try {
+    denial = await ownerTopUpTenancyDenial({
+      secretKind: input.secretKind,
+      account: null,
+      clientId: input.clientId,
+      ownerUserId: input.externalUserId.slice(ownerPrefix.length),
+    });
+  } catch (err) {
+    logHandlerError("auto-topup ownership", err);
+    return NextResponse.json({ error: "handler_failed" }, { status: 500 });
+  }
+  if (denial === "owner_incomplete_metadata") {
     return NextResponse.json({
       received: true,
       ignored: "auto_topup_incomplete_metadata",
     });
   }
-  let owned: boolean;
-  try {
-    owned = await topUpClientOwnedByOwner(input.clientId, ownerUserId);
-  } catch (err) {
-    logHandlerError("auto-topup ownership", err);
-    return NextResponse.json({ error: "handler_failed" }, { status: 500 });
-  }
-  if (!owned) {
+  if (denial) {
     console.warn(
       TAG,
       "auto-topup ignored: clientId not owned by ownerUserId",
       sanitizeForLog(input.clientId),
-      sanitizeForLog(ownerUserId),
+      sanitizeForLog(input.externalUserId),
     );
-    return NextResponse.json({
-      received: true,
-      ignored: "client_not_owned_by_owner",
-    });
+    return NextResponse.json({ received: true, ignored: denial });
   }
   return null;
 }
@@ -826,6 +829,11 @@ export async function handleStripeWebhookPost(
   const type = eventTypeFromRawBody(rawBody);
   if (type === null) {
     return NextResponse.json({ error: "invalid_json" }, { status: 400 });
+  }
+  // M4-pinned prepaid payments; anything else falls through to legacy handlers.
+  const prepaid = await handleClearinghousePrepaidEvent({ rawBody, secretKind, livemode });
+  if (prepaid) {
+    return NextResponse.json(prepaid.body, { status: prepaid.status });
   }
   if (type === "account.updated") {
     return handleAccountUpdated(rawBody, livemode);

@@ -1,0 +1,269 @@
+/**
+ * The only HTTP port to the M4 clearinghouse.
+ *
+ * Every call runs as the clearinghouse admin (`M4_ADMIN_TOKEN`) against the
+ * private listener (`M4_PRIVATE_URL`), through the named-tenant routes under
+ * `/v1/clearinghouse/tenants/{tenant_id}` (livepeer_builder/http/clearinghouse.py).
+ *
+ * Results are classified, never thrown, so the saga decides what to persist:
+ * - applied:   2xx with the expected answer
+ * - conflict:  409 other than "still running" (the ref holds a different command)
+ * - permanent: other 4xx, or a 2xx naming a different allocation
+ * - transient: 5xx, 408, 429, a 409 that asks to come back, network, timeout,
+ *              or missing local configuration (an operator fixes it, the
+ *              receipt replays)
+ */
+
+export type M4Failure =
+  | { kind: "conflict"; detail: string }
+  | { kind: "permanent"; status: number; detail: string }
+  | { kind: "transient"; detail: string };
+export type M4Result<T = undefined> = { kind: "applied"; value: T } | M4Failure;
+
+export type M4Allocation = {
+  tenantId: string;
+  actorId: string;
+  allocationId: string;
+  status: string;
+  currency: string;
+};
+
+export type M4Port = {
+  fundGrant(tenantId: string, amountUsdMicros: bigint, ref: string): Promise<M4Result>;
+  fundAllocation(
+    tenantId: string,
+    actorId: string,
+    expectedAllocationId: string,
+    amountUsdMicros: bigint,
+    ref: string,
+  ): Promise<M4Result<M4Allocation>>;
+  getActor(tenantId: string, actorId: string): Promise<M4Result<M4Allocation>>;
+};
+
+const REQUEST_TIMEOUT_MS = 10_000;
+const DETAIL_MAX = 300;
+const TENANTS = "/v1/clearinghouse/tenants/";
+/** M4 409 codes that mean "the command holding this ref is still running". */
+const RETRYABLE_CONFLICT_CODES = new Set(["operation_in_progress", "job_not_finished"]);
+
+class ConfigError extends Error {}
+
+function privateOrigin(): string {
+  let url: URL;
+  try {
+    url = new URL(process.env.M4_PRIVATE_URL?.trim() || "");
+  } catch {
+    throw new ConfigError("M4_PRIVATE_URL is not configured");
+  }
+  if (
+    !["http:", "https:"].includes(url.protocol) ||
+    url.username ||
+    url.password ||
+    url.pathname !== "/" ||
+    url.search ||
+    url.hash
+  ) {
+    throw new ConfigError("M4_PRIVATE_URL must be a bare http(s) origin");
+  }
+  return url.origin;
+}
+
+function adminToken(): string {
+  const token = process.env.M4_ADMIN_TOKEN?.trim();
+  if (!token) {
+    throw new ConfigError("M4_ADMIN_TOKEN is not configured");
+  }
+  return token;
+}
+
+/** One path segment, as M4's PathId/GrantTenantId accept it. */
+function segment(id: string): string | null {
+  if (
+    !id ||
+    id.length > 200 ||
+    id.trim() !== id ||
+    id === "." ||
+    id === ".." ||
+    /[/\\?#%\p{Cc}]/u.test(id)
+  ) {
+    return null;
+  }
+  return encodeURIComponent(id);
+}
+
+export function formatUsdMicros(micros: bigint): string {
+  if (micros < 0n) {
+    throw new RangeError("amount must not be negative");
+  }
+  return `${micros / 1_000_000n}.${(micros % 1_000_000n).toString().padStart(6, "0")}`;
+}
+
+async function readDetail(response: Response): Promise<{ detail: string; code?: string }> {
+  const text = (await response.text().catch(() => "")).slice(0, 2_000);
+  try {
+    const body = JSON.parse(text) as { error?: unknown; code?: unknown };
+    return {
+      detail: `HTTP ${response.status}: ${typeof body.error === "string" ? body.error : text}`.slice(0, DETAIL_MAX),
+      code: typeof body.code === "string" ? body.code : undefined,
+    };
+  } catch {
+    return { detail: `HTTP ${response.status}: ${text}`.slice(0, DETAIL_MAX) };
+  }
+}
+
+async function classifyFailure(response: Response): Promise<M4Failure> {
+  const { detail, code } = await readDetail(response);
+  const status = response.status;
+  if (status === 409) {
+    if ((code && RETRYABLE_CONFLICT_CODES.has(code)) || response.headers.has("retry-after")) {
+      return { kind: "transient", detail };
+    }
+    return { kind: "conflict", detail };
+  }
+  if (status === 408 || status === 429 || status >= 500) {
+    return { kind: "transient", detail };
+  }
+  return { kind: "permanent", status, detail };
+}
+
+async function send(
+  method: "GET" | "POST",
+  path: string,
+  body?: object,
+): Promise<Response | M4Failure> {
+  let url: string;
+  let token: string;
+  try {
+    url = privateOrigin() + path;
+    token = adminToken();
+  } catch (err) {
+    return { kind: "transient", detail: err instanceof Error ? err.message : String(err) };
+  }
+  try {
+    const response = await fetch(url, {
+      method,
+      headers: {
+        authorization: `Bearer ${token}`,
+        ...(body ? { "content-type": "application/json" } : {}),
+      },
+      body: body ? JSON.stringify(body) : undefined,
+      redirect: "error",
+      cache: "no-store",
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
+    if (!response.ok) {
+      return classifyFailure(response);
+    }
+    return response;
+  } catch (err) {
+    return {
+      kind: "transient",
+      detail: `M4 request failed: ${err instanceof Error ? err.message : String(err)}`.slice(0, DETAIL_MAX),
+    };
+  }
+}
+
+function parseAllocation(value: unknown): M4Allocation | null {
+  if (!value || typeof value !== "object") {
+    return null;
+  }
+  const v = value as Record<string, unknown>;
+  const fields = ["tenant_id", "actor_id", "allocation_id", "status", "currency"] as const;
+  if (!fields.every((f) => typeof v[f] === "string")) {
+    return null;
+  }
+  return {
+    tenantId: v.tenant_id as string,
+    actorId: v.actor_id as string,
+    allocationId: v.allocation_id as string,
+    status: v.status as string,
+    currency: v.currency as string,
+  };
+}
+
+async function allocationAnswer(response: Response): Promise<M4Allocation | null> {
+  try {
+    return parseAllocation(await response.json());
+  } catch {
+    return null;
+  }
+}
+
+function invalidId(): M4Failure {
+  return { kind: "permanent", status: 400, detail: "identifier is not one M4 path segment" };
+}
+
+function topUpBody(amountUsdMicros: bigint, ref: string) {
+  return { amount: { amount: formatUsdMicros(amountUsdMicros), currency: "USD" }, operation_ref: ref };
+}
+
+/** POST /v1/clearinghouse/tenants/{t}/grant/top-up (204). */
+export async function fundGrant(
+  tenantId: string,
+  amountUsdMicros: bigint,
+  ref: string,
+): Promise<M4Result> {
+  const t = segment(tenantId);
+  if (!t) return invalidId();
+  const result = await send("POST", `${TENANTS}${t}/grant/top-up`, topUpBody(amountUsdMicros, ref));
+  if (!(result instanceof Response)) return result;
+  return { kind: "applied", value: undefined };
+}
+
+/**
+ * POST /v1/clearinghouse/tenants/{t}/actors/{a}/allocation/top-up with
+ * `expected_allocation_id` (requires an M4 that accepts it; a base M4 answers
+ * 422, which lands the receipt in needs_operator after the grant leg).
+ */
+export async function fundAllocation(
+  tenantId: string,
+  actorId: string,
+  expectedAllocationId: string,
+  amountUsdMicros: bigint,
+  ref: string,
+): Promise<M4Result<M4Allocation>> {
+  const t = segment(tenantId);
+  const a = segment(actorId);
+  if (!t || !a) return invalidId();
+  const result = await send("POST", `${TENANTS}${t}/actors/${a}/allocation/top-up`, {
+    ...topUpBody(amountUsdMicros, ref),
+    expected_allocation_id: expectedAllocationId,
+  });
+  if (!(result instanceof Response)) return result;
+  const allocation = await allocationAnswer(result);
+  if (!allocation) {
+    // M4 may have applied the top-up; the replay with the same ref reads it back.
+    return { kind: "transient", detail: "M4 allocation top-up answer was unreadable" };
+  }
+  if (
+    allocation.tenantId !== tenantId ||
+    allocation.actorId !== actorId ||
+    allocation.allocationId !== expectedAllocationId
+  ) {
+    return {
+      kind: "permanent",
+      status: result.status,
+      detail: "M4 confirmed a top-up of a different allocation",
+    };
+  }
+  return { kind: "applied", value: allocation };
+}
+
+/** GET /v1/clearinghouse/tenants/{t}/actors/{a}/allocation. */
+export async function getActor(
+  tenantId: string,
+  actorId: string,
+): Promise<M4Result<M4Allocation>> {
+  const t = segment(tenantId);
+  const a = segment(actorId);
+  if (!t || !a) return invalidId();
+  const result = await send("GET", `${TENANTS}${t}/actors/${a}/allocation`);
+  if (!(result instanceof Response)) return result;
+  const allocation = await allocationAnswer(result);
+  if (!allocation) {
+    return { kind: "transient", detail: "M4 allocation answer was unreadable" };
+  }
+  return { kind: "applied", value: allocation };
+}
+
+export const m4Client: M4Port = { fundGrant, fundAllocation, getActor };

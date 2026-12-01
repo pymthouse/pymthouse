@@ -180,6 +180,68 @@ See [docs/vercel-deployment.md](docs/vercel-deployment.md) for full step-by-step
 - `railway.json` - Railway configuration
 - `render.yaml` - Render Blueprint
 
+## Prepaid credit through the M4 clearinghouse
+
+Code: `src/lib/clearinghouse/`. The Stripe webhook only parses and dispatches (`src/lib/stripe/clearinghouse-prepaid-webhook.ts`); pymthouse coordinates, M4 holds the money.
+
+### Authority and cutover
+
+`developer_apps.balance_authority` (`openmeter` default, or `m4`) decides where an app's prepaid balance lives; `getAppBalanceAuthority` is the only accessor. Checkout and off-session auto-top-up pin the answer per payment in Stripe metadata (`pymthouse_credit_authority`, plus `m4_purpose`, `m4_payer_id`, `m4_tenant_id`, `m4_actor_id`, `m4_allocation_id`). The webhook follows the pin: `m4` goes to the saga; absent or `openmeter` goes to the legacy OpenMeter handlers, so payments created before a cutover still settle where they started.
+
+Cutover for one app:
+
+1. Bind each Stripe plane the app takes payments on to its own M4 tenant (a tenant id is its grant id): `npx tsx scripts/clearinghouse-bind-app-tenant.ts --app <app_…> --live-tenant <tenant> --sandbox-tenant <tenant> --apply` (`developer_apps.m4_tenant_id_live` / `m4_tenant_id_sandbox`). A payment only ever funds its own plane's tenant: on a plane with no tenant, checkout and route registration answer 409 `tenant_unbound`, and a webhook delivery is recorded `held`. The `m4` authority needs at least one plane bound.
+2. Give every end user a pre-provisioned, zero-amount allocation in that plane's tenant and register it per Stripe plane, from the app backend with `PUT /api/v1/apps/{clientId}/users/{externalUserId}/clearinghouse-route` (M2M Basic; body `{ "livemode", "actor_id", "allocation_id" }`) or in bulk with `npx tsx scripts/clearinghouse-backfill-routes.ts --client-id <app_…> --file routes.json --apply`. Registration asks M4 that the actor holds the allocation and that it is not revoked, then writes `m4_grant_id` onto the payer's OpenMeter customer. Re-registering replaces the route for payments created afterwards. The response reports `openmeter_grant_metadata: "skipped"` when the payer has no OpenMeter customer yet; registering again later stamps it.
+3. Switch: `npx tsx scripts/clearinghouse-bind-app-tenant.ts --app <app_…> --authority m4 --apply`. From then on checkout refuses (409 `route_missing`) an end user without a route; owner top-ups need no registration and fund the grant only.
+
+End users of `m4` apps sign with their M4 allocation keys, not through the pymthouse OpenMeter signer gate; that gate and the mint still apply the plain OpenMeter balance check to them, so they are refused there once that balance is zero. For `m4` apps the signer gate and mint never auto-top-up and never extend soft-negative/overage credit (both read OpenMeter balances M4 payments never raise); admin grant routes and on-ramp settlement answer 409 `m4_balance_authority`.
+
+### What a payment funds
+
+A verified, captured USD payment (amount from Stripe `amount_received` / `amount_total`, gross of fees) is recorded in `clearinghouse_prepaid_receipts`, keyed by `(livemode, stripe_account_id, payment_intent_id)` so Checkout and its PaymentIntent share one receipt.
+
+- `end_user_prepaid` (merchant end user): `GET` the actor's allocation, then `POST …/tenants/{t}/grant/top-up` (+$X grant), then `POST …/tenants/{t}/actors/{a}/allocation/top-up` with `expected_allocation_id` (+$X allocation).
+- `developer_grant_funding` (owner wallet top-up): grant leg only.
+
+States: `received → grant_applied → completed` (grant-only goes straight to `completed`), plus `retry_due`, `needs_operator` and `held`. Every transition persists `attempts`, `last_error` and `next_attempt_at`.
+
+| Outcome | Receipt | Webhook |
+| --- | --- | --- |
+| M4 applied | `completed` | 200 |
+| M4 5xx / 408 / 429 / 409 in progress / network / missing config | `retry_due` (backoff 1m doubling to 6h) | 500, Stripe redelivers |
+| M4 other 4xx, 409 conflict, or a different allocation confirmed | `needs_operator` (logged at error) | 200 |
+| Owner tenancy denied, the payment's plane has no tenant, or it is pinned to a tenant the plane is no longer bound to | `held` | 200 `held: true` |
+| Object that can never fund M4 (wrong plane/account, amount mismatch, carries `openmeter_invoice_id`, changed replay) | none | 400 |
+
+`needs_operator` and `held` receipts are never retried automatically. Once the cause is fixed, release one back to `retry_due` (due immediately; the next reconcile run replays it with the same refs): `npx tsx scripts/clearinghouse-release-receipt.ts --receipt <live|sbx>:<acct_…|platform>:<pi_…> --operator <who> --reason "<why>" --apply` (or `--pi/--plane/--account`). The operator and reason are prepended to `last_error`, which keeps the earlier error, and logged. Completed and in-flight receipts are refused, and so is a receipt pinned to a tenant its Stripe plane is no longer bound to. Otherwise refund the payment in Stripe.
+
+### M4 connection
+
+All calls use the clearinghouse-admin named-tenant routes on the private listener: `M4_PRIVATE_URL` (bare http(s) origin) and `M4_ADMIN_TOKEN`. The allocation leg needs an M4 build whose allocation top-up accepts `expected_allocation_id` (builder-core `pr-207` or later); an older M4 answers 422 and the receipt lands in `needs_operator` after its grant leg.
+
+### Operation refs (shared contract with settlement)
+
+```
+<kind>:v1:<plane>:<scope>:<id>
+kind  ∈ prepaid-grant | prepaid-alloc | owner-grant | invoice-grant
+plane ∈ live | sbx
+prepaid-*/owner-grant: scope = Stripe connected account id (acct_…) or "platform"; id = PaymentIntent id (pi_…)
+invoice-grant: scope = "om"; id = OpenMeter invoice id
+If the ref exceeds 200 UTF-8 bytes: <kind>:v1:h:<base64url-no-padding(sha256(utf8(full unhashed ref)))>
+```
+
+Components may not contain `:` or control characters. M4's ledger keys commands by (caller tenant, caller actor, operation_ref), and every leg runs as the one admin caller, so each leg has its own kind. Refs come only from the receipt key, so every replay sends the same ref.
+
+### Reconcile
+
+`GET` or `POST /api/internal/clearinghouse/reconcile[?limit=25]` (identical behaviour) with `Authorization: Bearer $CRON_SECRET` leases due receipts (`received`, `grant_applied` or `retry_due` whose `next_attempt_at` has passed; fresh steps get a five-minute grace so the webhook is not raced) with `FOR UPDATE SKIP LOCKED`, replays the saga and returns counts. Schedule it every few minutes from any scheduler, for example:
+
+```bash
+curl -fsS -H "Authorization: Bearer $CRON_SECRET" https://<host>/api/internal/clearinghouse/reconcile
+```
+
+Vercel Cron works directly: it calls the path with GET and sends `Authorization: Bearer $CRON_SECRET` when `CRON_SECRET` is set on the project. This repository deliberately commits no schedule (nothing in `vercel.json`); whoever owns the deployment adds the cron entry (for example a `crons` entry for this path, every few minutes) or uses any other scheduler.
+
 ## Troubleshooting
 
 - `Signer is not running` / DMZ **401** on `/api/signer/*`: Apache `iss` must match `getIssuer()` (your **`NEXTAUTH_URL`** + `/api/v1/oidc`). The compose stack passes **`NEXTAUTH_URL`** into the container so the entrypoint can set `OIDC_ISSUER` / `JWKS_URI`; keep it identical to the URL you use for the Next app (`localhost` vs `127.0.0.1` vs a LAN hostname must match). After changing `docker-compose.yml` or `entrypoint.sh`, rebuild: `docker compose up -d --build`.

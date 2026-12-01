@@ -16,6 +16,11 @@ import { listAppUserPaymentMethods } from "@/lib/openmeter/app-user-payment-meth
 import { getAppBillingConfig } from "@/lib/openmeter/billing-profiles";
 import { grantAllowanceUsdMicros } from "@/lib/openmeter/grant-allowance";
 import { getProviderApp } from "@/lib/provider-apps";
+import {
+  PaymentRouteError,
+  prepaidPaymentMetadata,
+} from "@/lib/clearinghouse/payment-routes";
+import { CREDIT_AUTHORITY_FIELD } from "@/lib/clearinghouse/prepaid-metadata";
 import { sanitizeForLog } from "@/lib/sanitize-for-log";
 import {
   createConnectedOffSessionPaymentIntent,
@@ -47,6 +52,12 @@ export type AutoTopUpPrefs = {
 export type AutoTopUpResult =
   | { status: "skipped"; reason: string }
   | { status: "charged"; paymentIntentId: string; grantedUsdMicros: string }
+  /**
+   * M4 apps: the card was charged, and the clearinghouse credits the
+   * allocation only once the Stripe webhook confirms the capture. Nothing is
+   * spendable yet, so callers must not authorize on this result.
+   */
+  | { status: "funding_pending"; paymentIntentId: string }
   | { status: "failed"; reason: string };
 
 type TryAutoTopUpFn = (input: {
@@ -90,6 +101,8 @@ export type AutoTopUpRuntime = {
     developerAppId: string;
     externalUserId: string;
   }) => Promise<string>;
+  /** Stripe metadata pinning the credit authority (and M4 route) for the charge. */
+  prepaidPaymentMetadata: typeof prepaidPaymentMetadata;
 };
 
 let tryAutoTopUpForTests: TryAutoTopUpFn | null = null;
@@ -132,6 +145,7 @@ function autoTopUpRuntime(): AutoTopUpRuntime {
     grantAllowanceUsdMicros,
     resolveAppUserExternalId: ({ externalUserId }) =>
       resolveAppUserExternalIdFromCustomerKey(externalUserId),
+    prepaidPaymentMetadata,
   };
   if (!autoTopUpRuntimeForTests) {
     return defaults;
@@ -291,6 +305,26 @@ async function executeEnabledAutoTopUp(input: {
     return { status: "skipped", reason: "invalid_amount" };
   }
 
+  let routing: Record<string, string>;
+  try {
+    routing = await runtime.prepaidPaymentMetadata({
+      app: input.developerAppId,
+      payer: { externalUserId: input.externalUserId },
+      livemode,
+    });
+  } catch (err) {
+    if (err instanceof PaymentRouteError) {
+      return { status: "skipped", reason: `clearinghouse_${err.code}` };
+    }
+    console.warn("[auto-topup] credit routing failed", sanitizeForLog(err));
+    return { status: "failed", reason: "credit_routing_failed" };
+  }
+  const currency = (billingConfig.defaultCurrency ?? "usd").toLowerCase();
+  const m4Charge = routing[CREDIT_AUTHORITY_FIELD] === "m4";
+  if (m4Charge && currency !== "usd") {
+    return { status: "skipped", reason: "unsupported_clearinghouse_currency" };
+  }
+
   let pi: { id: string; status: string };
   try {
     pi = await runtime.createConnectedOffSessionPaymentIntent({
@@ -298,7 +332,7 @@ async function executeEnabledAutoTopUp(input: {
       customerId: stripeCustomerId,
       paymentMethodId: defaultPm.id,
       amountCents,
-      currency: (billingConfig.defaultCurrency ?? "usd").toLowerCase(),
+      currency,
       applicationFeeBps: billingConfig.applicationFeeBps ?? 0,
       livemode,
       idempotencyKey: stripeIdempotencyKey(
@@ -309,6 +343,8 @@ async function executeEnabledAutoTopUp(input: {
         [LEGACY_AUTO_TOP_UP_METADATA_FLAG]: "1",
         client_id: input.publicClientId,
         external_user_id: input.externalUserId,
+        amount_usd_micros: input.amountUsdMicros.toString(),
+        ...routing,
       },
     });
   } catch (err) {
@@ -323,6 +359,11 @@ async function executeEnabledAutoTopUp(input: {
 
   if (pi.status !== "succeeded") {
     return { status: "failed", reason: `stripe_status_${pi.status}` };
+  }
+
+  if (m4Charge) {
+    // M4 credits only from the verified capture in the Stripe webhook.
+    return { status: "funding_pending", paymentIntentId: pi.id };
   }
 
   try {
@@ -431,7 +472,7 @@ function logAutoTopUpOutcome(
   console.info(
     "[auto-topup]",
     result.status,
-    result.reason,
+    "reason" in result ? result.reason : result.paymentIntentId,
     sanitizeForLog(publicClientId),
     sanitizeForLog(externalUserId),
   );

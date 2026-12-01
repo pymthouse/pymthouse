@@ -3,6 +3,7 @@ import { v4 as uuidv4 } from "uuid";
 import { db } from "@/db/index";
 import { appUsers, onrampSessions } from "@/db/schema";
 import { provisionAppUserBilling } from "@/lib/billing/provision-app-user";
+import { assertOpenMeterBalanceApp } from "@/lib/clearinghouse/authority";
 import { grantAllowanceUsdMicros } from "@/lib/openmeter/grant-allowance";
 import { fiatAmountToUsdMicros } from "./amount";
 import { verifyOnRampTransactionStatus } from "./turnkey-client";
@@ -175,6 +176,8 @@ export async function settleOnRampSession(input: {
       externalUserId: session.externalUserId,
     };
   }
+  // The on-ramp credits OpenMeter; an M4 app could never spend that grant.
+  await assertOpenMeterBalanceApp(clientId);
 
   const turnkeyStatus = await verifyOnRampTransactionStatus({
     transactionId: session.onrampTransactionId,

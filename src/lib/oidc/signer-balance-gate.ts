@@ -19,6 +19,7 @@ import {
   resolveSoftNegativeGate,
   softNegativeDenyReason,
 } from "@/lib/billing/soft-negative-gate";
+import { isM4BalanceApp } from "@/lib/clearinghouse/authority";
 import { isHostedAdminClientAvailable } from "@/lib/openmeter/admin-client";
 import {
   signerSpendableCacheSubject,
@@ -26,7 +27,10 @@ import {
 } from "@/lib/openmeter/billing-identity";
 import { getSpendableUsdMicros } from "@/lib/openmeter/spendable-allowance";
 import { sanitizeForLog } from "@/lib/sanitize-for-log";
-import { tryAutoTopUpIfEnabled } from "@/lib/stripe/auto-topup";
+import {
+  tryAutoTopUpIfEnabled,
+  type AutoTopUpResult,
+} from "@/lib/stripe/auto-topup";
 
 const DEFAULT_EXPIRY_TTL_SECONDS = 60;
 const DEFAULT_BALANCE_CACHE_TTL_SECONDS = 20;
@@ -177,6 +181,15 @@ export function __resetSignerBalanceCachesForTests(): void {
   sharedOverageCache = null;
 }
 
+function insufficientBalance(reason: BillingReason): WebhookError {
+  // The webhook wire has no separate machine field beyond `code`, which
+  // go-livepeer matches on, so the reason has to ride in the message.
+  return new WebhookError(BILLING_REASON_MESSAGE[reason], {
+    status: REMOTE_SIGNER_HTTP_STATUS.INSUFFICIENT_BALANCE,
+    code: REMOTE_SIGNER_ERROR_CODE.INSUFFICIENT_BALANCE,
+  });
+}
+
 async function identityAllowsOverage(identity: UsageIdentity): Promise<boolean> {
   const cacheSubject = signerSpendableCacheSubject(identity.usage_subject);
   const lookupSubject = signerSpendableLookupSubject(identity.usage_subject);
@@ -205,144 +218,197 @@ export function buildSignerBalanceCheck(): BalanceCheck | undefined {
   }
   const cache = getSharedSpendableCache();
   const expiryTtlSeconds = resolveExpiryTtlSeconds();
+  const authorize = () => ({ expiry: Math.floor(Date.now() / 1000) + expiryTtlSeconds });
 
-  // Custom gate (not createBalanceGate): zero spendable may still authorize
+  // Custom gate (not createBalanceGate): zero spendable may still authorize.
   // Soft-negative may still allow past prepaid $0 when overage-eligible;
   // scheduleInvoiceTrigger raises OM gathering mid-cycle asynchronously.
   return async function checkBalance(ctx) {
-    let rawBalance: string | null;
-    try {
-      rawBalance = await cache.get(ctx.identity);
-    } catch (err) {
-      // Name the identity: the client only ever sees a bare 503, so this line
-      // is the sole record of which customer's lookup failed. Sanitize so
-      // token/user identity material cannot forge log lines (CWE-117).
+    const balance = await readSpendableBalance(cache, ctx.identity);
+    if (balance >= MIN_BALANCE_USD_MICROS) {
+      return authorize();
+    }
+
+    await refuseM4BalanceApp(ctx.identity);
+
+    const lookupSubject = signerSpendableLookupSubject(ctx.identity.usage_subject);
+    const topUp = await autoTopUpBeforeOverage(ctx.identity, lookupSubject);
+    if (topUp === "charged") {
+      return authorize();
+    }
+    if (topUp === "funding_pending") {
+      // Charged, but nothing is spendable until the webhook credits it.
+      throw insufficientBalance("overage_not_available");
+    }
+
+    const decision = await softNegativeDecision(ctx.identity, lookupSubject, balance);
+    if (!decision.allow) {
       console.warn(
-        `[remote-signer] live balance check failed client_id=${sanitizeForLog(ctx.identity.client_id)} subject=${sanitizeForLog(ctx.identity.usage_subject)}:`,
-        sanitizeForLog(err),
+        `[remote-signer] soft-negative deny client_id=${sanitizeForLog(ctx.identity.client_id)} subject=${sanitizeForLog(ctx.identity.usage_subject)} reason=${decision.denyReason} overageEligible=${decision.allowsOverage}`,
       );
-      throw new WebhookError("billing balance lookup failed", {
-        status: REMOTE_SIGNER_HTTP_STATUS.BILLING_UNAVAILABLE,
-        code: REMOTE_SIGNER_ERROR_CODE.BILLING_UNAVAILABLE,
-      });
+      throw insufficientBalance(decision.denyReason);
     }
 
-    const balance = parseUsdMicros(rawBalance);
-    if (balance === null) {
-      console.warn(
-        `[remote-signer] live balance check failed client_id=${sanitizeForLog(ctx.identity.client_id)} subject=${sanitizeForLog(ctx.identity.usage_subject)}:`,
-        sanitizeForLog(`balance is not an integer micros value: ${String(rawBalance)}`),
-      );
-      throw new WebhookError("billing balance unavailable", {
-        status: REMOTE_SIGNER_HTTP_STATUS.BILLING_UNAVAILABLE,
-        code: REMOTE_SIGNER_ERROR_CODE.BILLING_UNAVAILABLE,
-      });
-    }
-
-    if (balance < MIN_BALANCE_USD_MICROS) {
-      const lookupSubject = signerSpendableLookupSubject(
-        ctx.identity.usage_subject,
-      );
-
-      // Match mint: try auto-top-up before soft-negative overage. Users with a
-      // saved card are overage-eligible, which would otherwise skip reload and
-      // only raise pending_usage / mid-cycle invoices.
-      try {
-        const topped = await tryAutoTopUpIfEnabled({
-          publicClientId: ctx.identity.client_id,
-          externalUserId: lookupSubject,
-        });
-        if (topped.status === "charged") {
-          seedSignerSpendableBalance(
-            ctx.identity.client_id,
-            ctx.identity.usage_subject,
-            topped.grantedUsdMicros,
-          );
-          return {
-            expiry: Math.floor(Date.now() / 1000) + expiryTtlSeconds,
-          };
-        }
-        console.info(
-          `[remote-signer] auto-top-up ${topped.status} client_id=${sanitizeForLog(ctx.identity.client_id)} subject=${sanitizeForLog(ctx.identity.usage_subject)} reason=${topped.reason}`,
-        );
-      } catch (err) {
-        console.warn(
-          `[remote-signer] auto-top-up failed client_id=${sanitizeForLog(ctx.identity.client_id)} subject=${sanitizeForLog(ctx.identity.usage_subject)}:`,
-          sanitizeForLog(err),
-        );
-      }
-
-      let allowsOverage = false;
-      try {
-        allowsOverage = await identityAllowsOverage(ctx.identity);
-      } catch (err) {
-        console.warn(
-          `[remote-signer] overage check failed client_id=${sanitizeForLog(ctx.identity.client_id)} subject=${sanitizeForLog(ctx.identity.usage_subject)}:`,
-          sanitizeForLog(err),
-        );
-        allowsOverage = false;
-      }
-
-      let softAllow = false;
-      let denyReason: BillingReason = "overage_not_available";
-      try {
-        const softGate = await resolveSoftNegativeGate({
-          clientId: ctx.identity.client_id,
-          externalUserId: lookupSubject,
-          spendableUsdMicros: balance,
-          allowsOverageInvoicing: allowsOverage,
-        });
-        softAllow = softGate.allow;
-        let hasDefaultPaymentMethod: boolean | null = null;
-        if (!softAllow && !allowsOverage) {
-          try {
-            const { appUserHasChargeablePaymentMethod } = await import(
-              "@/lib/openmeter/app-user-payment-method"
-            );
-            hasDefaultPaymentMethod = await appUserHasChargeablePaymentMethod({
-              clientId: ctx.identity.client_id,
-              externalUserId: lookupSubject,
-            });
-          } catch {
-            hasDefaultPaymentMethod = null;
-          }
-        }
-        denyReason = softNegativeDenyReason({
-          allowsOverageInvoicing: allowsOverage,
-          hasDefaultPaymentMethod,
-          unbilledDebtUsdMicros: softGate.unbilledDebtUsdMicros,
-          softNegativeUsdMicros: softGate.softNegativeUsdMicros,
-        });
-      } catch (err) {
-        console.warn(
-          `[remote-signer] soft-negative check failed client_id=${sanitizeForLog(ctx.identity.client_id)} subject=${sanitizeForLog(ctx.identity.usage_subject)}:`,
-          sanitizeForLog(err),
-        );
-        // Overage-eligible subjects stay authorized when the ceiling lookup
-        // throws — same fail-open as resolveSoftNegativeGate's debt path.
-        softAllow = allowsOverage;
-      }
-
-      if (!softAllow) {
-        console.warn(
-          `[remote-signer] soft-negative deny client_id=${sanitizeForLog(ctx.identity.client_id)} subject=${sanitizeForLog(ctx.identity.usage_subject)} reason=${denyReason} overageEligible=${allowsOverage}`,
-        );
-        // The webhook wire has no separate machine field beyond `code`, which
-        // go-livepeer matches on, so the reason has to ride in the message.
-        throw new WebhookError(BILLING_REASON_MESSAGE[denyReason], {
-          status: REMOTE_SIGNER_HTTP_STATUS.INSUFFICIENT_BALANCE,
-          code: REMOTE_SIGNER_ERROR_CODE.INSUFFICIENT_BALANCE,
-        });
-      }
-
-      // Soft-negative still allows: raise OM invoice asynchronously so
-      // settlement / Stripe app can collect before the debt ceiling.
-      scheduleInvoiceTrigger({
-        clientId: ctx.identity.client_id,
-        externalUserId: lookupSubject,
-      });
-    }
-
-    return { expiry: Math.floor(Date.now() / 1000) + expiryTtlSeconds };
+    // Soft-negative still allows: raise OM invoice asynchronously so
+    // settlement / Stripe app can collect before the debt ceiling.
+    scheduleInvoiceTrigger({
+      clientId: ctx.identity.client_id,
+      externalUserId: lookupSubject,
+    });
+    return authorize();
   };
+}
+
+function billingUnavailable(message: string): WebhookError {
+  return new WebhookError(message, {
+    status: REMOTE_SIGNER_HTTP_STATUS.BILLING_UNAVAILABLE,
+    code: REMOTE_SIGNER_ERROR_CODE.BILLING_UNAVAILABLE,
+  });
+}
+
+/** The identity's spendable balance in USD micros; a lookup failure is a 503. */
+async function readSpendableBalance(
+  cache: SpendableBalanceCache,
+  identity: UsageIdentity,
+): Promise<bigint> {
+  let rawBalance: string | null;
+  try {
+    rawBalance = await cache.get(identity);
+  } catch (err) {
+    // Name the identity: the client only ever sees a bare 503, so this line
+    // is the sole record of which customer's lookup failed. Sanitize so
+    // token/user identity material cannot forge log lines (CWE-117).
+    console.warn(
+      `[remote-signer] live balance check failed client_id=${sanitizeForLog(identity.client_id)} subject=${sanitizeForLog(identity.usage_subject)}:`,
+      sanitizeForLog(err),
+    );
+    throw billingUnavailable("billing balance lookup failed");
+  }
+
+  const balance = parseUsdMicros(rawBalance);
+  if (balance === null) {
+    console.warn(
+      `[remote-signer] live balance check failed client_id=${sanitizeForLog(identity.client_id)} subject=${sanitizeForLog(identity.usage_subject)}:`,
+      sanitizeForLog(`balance is not an integer micros value: ${String(rawBalance)}`),
+    );
+    throw billingUnavailable("billing balance unavailable");
+  }
+  return balance;
+}
+
+/**
+ * M4 apps: prepaid payments fund the clearinghouse, never this OpenMeter
+ * balance, so auto-top-up would recharge the card on every request and
+ * overage would extend credit M4 never sees. Deny instead.
+ */
+async function refuseM4BalanceApp(identity: UsageIdentity): Promise<void> {
+  let m4App: boolean;
+  try {
+    m4App = await isM4BalanceApp(identity.client_id);
+  } catch (err) {
+    console.warn(
+      `[remote-signer] balance authority lookup failed client_id=${sanitizeForLog(identity.client_id)}:`,
+      sanitizeForLog(err),
+    );
+    throw billingUnavailable("billing balance lookup failed");
+  }
+  if (m4App) {
+    throw insufficientBalance("overage_not_available");
+  }
+}
+
+/**
+ * Match mint: try auto-top-up before soft-negative overage. Users with a
+ * saved card are overage-eligible, which would otherwise skip reload and only
+ * raise pending_usage / mid-cycle invoices. A failure falls through to the
+ * overage decision.
+ */
+async function autoTopUpBeforeOverage(
+  identity: UsageIdentity,
+  lookupSubject: string,
+): Promise<AutoTopUpResult["status"] | "failed"> {
+  try {
+    const topped = await tryAutoTopUpIfEnabled({
+      publicClientId: identity.client_id,
+      externalUserId: lookupSubject,
+    });
+    if (topped.status === "charged") {
+      seedSignerSpendableBalance(identity.client_id, identity.usage_subject, topped.grantedUsdMicros);
+      return topped.status;
+    }
+    console.info(
+      `[remote-signer] auto-top-up ${topped.status} client_id=${sanitizeForLog(identity.client_id)} subject=${sanitizeForLog(identity.usage_subject)} reason=${"reason" in topped ? topped.reason : "funding_pending"}`,
+    );
+    return topped.status;
+  } catch (err) {
+    console.warn(
+      `[remote-signer] auto-top-up failed client_id=${sanitizeForLog(identity.client_id)} subject=${sanitizeForLog(identity.usage_subject)}:`,
+      sanitizeForLog(err),
+    );
+    return "failed";
+  }
+}
+
+type SoftNegativeDecision = {
+  allow: boolean;
+  allowsOverage: boolean;
+  denyReason: BillingReason;
+};
+
+/** Whether a subject past prepaid $0 may keep signing on soft-negative overage. */
+async function softNegativeDecision(
+  identity: UsageIdentity,
+  lookupSubject: string,
+  balance: bigint,
+): Promise<SoftNegativeDecision> {
+  let allowsOverage = false;
+  try {
+    allowsOverage = await identityAllowsOverage(identity);
+  } catch (err) {
+    console.warn(
+      `[remote-signer] overage check failed client_id=${sanitizeForLog(identity.client_id)} subject=${sanitizeForLog(identity.usage_subject)}:`,
+      sanitizeForLog(err),
+    );
+  }
+
+  try {
+    const softGate = await resolveSoftNegativeGate({
+      clientId: identity.client_id,
+      externalUserId: lookupSubject,
+      spendableUsdMicros: balance,
+      allowsOverageInvoicing: allowsOverage,
+    });
+    const hasDefaultPaymentMethod =
+      softGate.allow || allowsOverage
+        ? null
+        : await chargeablePaymentMethod(identity.client_id, lookupSubject);
+    return {
+      allow: softGate.allow,
+      allowsOverage,
+      denyReason: softNegativeDenyReason({
+        allowsOverageInvoicing: allowsOverage,
+        hasDefaultPaymentMethod,
+        unbilledDebtUsdMicros: softGate.unbilledDebtUsdMicros,
+        softNegativeUsdMicros: softGate.softNegativeUsdMicros,
+      }),
+    };
+  } catch (err) {
+    console.warn(
+      `[remote-signer] soft-negative check failed client_id=${sanitizeForLog(identity.client_id)} subject=${sanitizeForLog(identity.usage_subject)}:`,
+      sanitizeForLog(err),
+    );
+    // Overage-eligible subjects stay authorized when the ceiling lookup
+    // throws — same fail-open as resolveSoftNegativeGate's debt path.
+    return { allow: allowsOverage, allowsOverage, denyReason: "overage_not_available" };
+  }
+}
+
+/** Whether the end user has a chargeable card; null when it cannot be read. */
+async function chargeablePaymentMethod(clientId: string, externalUserId: string): Promise<boolean | null> {
+  try {
+    const { appUserHasChargeablePaymentMethod } = await import("@/lib/openmeter/app-user-payment-method");
+    return await appUserHasChargeablePaymentMethod({ clientId, externalUserId });
+  } catch {
+    return null;
+  }
 }

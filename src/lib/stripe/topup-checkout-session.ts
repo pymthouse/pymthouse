@@ -6,6 +6,7 @@
  * omitted from Sonar coverage metrics via sonar.coverage.exclusions.
  */
 import { getPublicOrigin } from "@/lib/oidc/issuer-urls";
+import { prepaidPaymentMetadata } from "@/lib/clearinghouse/payment-routes";
 import { sanitizeForLog } from "@/lib/sanitize-for-log";
 import {
   getHostedAdminClient,
@@ -65,6 +66,13 @@ export async function createMerchantEndUserTopUpCheckoutSession(input: {
   }
   const accountId = config.stripeConnectedAccountId.trim();
   const livemode = appStripeLivemode(config);
+  // Pin the credit authority (and, for M4 apps, the registered allocation)
+  // before touching Stripe; an unrouted M4 end user is refused here.
+  const creditRouting = await prepaidPaymentMetadata({
+    app: publicClientId,
+    payer: { externalUserId },
+    livemode,
+  });
 
   let openmeterCustomerId: string | undefined;
   let openmeterCustomerKey: string | undefined;
@@ -121,6 +129,7 @@ export async function createMerchantEndUserTopUpCheckoutSession(input: {
       client_id: publicClientId,
       external_user_id: externalUserId,
       amount_usd_micros: input.amountUsdMicros.toString(),
+      ...creditRouting,
     },
   });
 
