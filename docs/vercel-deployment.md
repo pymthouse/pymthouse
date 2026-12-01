@@ -223,6 +223,15 @@ Optionally create a GitHub Release for the tag: `gh release create v0.3.0 --gene
 bash scripts/deploy-staging-vercel.sh
 ```
 
+**Staging database migrations.** Staging reads the Neon `pymthouse` project's `preview-refresh` branch. Deploy staging never migrates it, unlike the production deploy, which runs `db:prepare` before building. When a branch you are about to stage adds a migration, migrate first, then deploy:
+
+1. GitHub Actions → **Migrate staging database** ([migrate-staging-db.yml](../.github/workflows/migrate-staging-db.yml)) → Run workflow with that branch as `ref`. Turn `apply` off to see what it would do.
+2. Deploy staging for the same branch.
+
+The workflow reads `DATABASE_URL` (the direct, non-pooler URL of `preview-refresh`) from the `neon / staging` GitHub environment. Locally, `npm run db:status` reports the same thing against any `DATABASE_URL` and changes nothing.
+
+The staging database is shared, and Drizzle applies only migrations newer than the newest one it already has; it skips older ones without an error. So migrate only branches whose migrations are meant to reach `main`, in the order they will merge. `db:status` fails, before anything is applied, when the checkout has a migration that would be skipped: renumber it with a journal `when` newer than the newest applied one. Never edit a migration that staging already has; add a new one.
+
 ### Via Vercel CLI (production project)
 
 1. Install Vercel CLI:

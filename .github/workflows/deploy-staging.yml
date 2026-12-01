@@ -14,6 +14,9 @@ name: Deploy staging
 # verification, no nameserver migration) — otherwise `vercel alias set` returns
 # "no access".
 #
+# Deploying never migrates the staging database. Run "Migrate staging database"
+# (migrate-staging-db.yml) for a branch that adds a migration before deploying it.
+#
 # Enable with repository variables:
 #   RAILWAY_PREVIEW_AUTO_DEPLOY=true   (Railway half, staging branch only)
 #   VERCEL_PREVIEW_AUTO_DEPLOY=true    (Vercel half, all non-main branches)
