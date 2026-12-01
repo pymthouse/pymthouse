@@ -32,7 +32,7 @@ python e2e/run.py \
 | `builder` | `wt/pymthouse-bridge` (`bridge/prepaid-hardening`) | Admin-only M4 calls, namespaced operation refs, per-plane tenant binding, M2M route registration, durable receipts, reconcile and the operator release script. |
 | `settlement` | `wt/settlement-bridge` (`bridge/invoice-refill-hardening`) | Customer-metadata grant binding frozen on the Stripe draft, namespaced `invoice-grant` refs, the paid-invoice sweep and the prepaid crossover refusal. |
 
-Batteries stays at its pin. **`sources.json` still pins the earlier drafts.** Bump its `m4`, `builder` and `settlement` entries to the pushed commits of these branches before this harness runs in CI; `--source` only works on a machine with the worktrees.
+Batteries stays at its pin. `sources.json` pins `builder` and `settlement` to these branches as pushed to #621 and settlement #10. **`m4` still pins the earlier #207 draft**, which has the conditional top-up but not the work role's allot route. Test mode does not need that route, but dev mode does, so start dev mode with `--source m4=…` until the builder-core changes are committed and `m4` is repinned to them.
 
 ### Delivery credit-back (follow-on, ELI-311)
 
