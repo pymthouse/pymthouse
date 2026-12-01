@@ -39,6 +39,9 @@ if __name__ == "__main__":
                              "M4 build with delivery credit (follow-on ELI-311); off by default")
     parser.add_argument("--dev", action="store_true",
                         help="start the stack for a human with real Stripe test mode and stay up until Ctrl-C")
+    parser.add_argument("--livepeer-port", type=int, default=devmode.LIVEPEER_PORT, metavar="PORT",
+                        help="with --dev: the host port for the livepeer app (default %(default)s); a resumed "
+                             "project keeps the port it was started with")
     parser.add_argument("--resume", nargs="?", const="", metavar="PROJECT",
                         help="with --dev: restart a dev project preserved with --keep (default: the latest)")
     parsed = parser.parse_args()

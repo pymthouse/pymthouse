@@ -25,14 +25,15 @@ WEBHOOK = "http://localhost:3001/webhooks/stripe/sandbox"
 DEV_SERVICES = ("signer", "builder", "worker", "engine")
 # The host ports compose.dev.yaml publishes on 127.0.0.1, with what answers there. Keep the two in step.
 PORTS = {3001: ("PymtHouse (UI, API)", "http://localhost:3001"),
-         3000: ("livepeer app", "http://localhost:3000"),
          18280: ("Tenant work engine", "http://127.0.0.1:18280"),
          18080: ("M4 public tenant API", "http://127.0.0.1:18080"),
          18081: ("M4 private admin API", "http://127.0.0.1:18081"),
          18181: ("Batteries management", "http://127.0.0.1:18181"),
          18090: ("Settlement producer", "http://127.0.0.1:18090"),
          18888: ("OpenMeter fixture", "http://127.0.0.1:18888")}
-LIVEPEER_PORT = 3000
+# The livepeer app's host port is a setting (`--livepeer-port`), since 3000 is often another local app's.
+# It is kept in the run directory as the Compose variable LIVEPEER_PORT; the app itself listens on 3000.
+LIVEPEER_PORT = 3010
 
 
 def current_directory(name=None):
@@ -102,26 +103,37 @@ def say(message):
     print(message, flush=True)
 
 
-def host_ports(livepeer):
-    return [port for port in PORTS if livepeer or port != LIVEPEER_PORT]
+def livepeer_port(stack, livepeer):
+    """The livepeer app's host port in a project, or None when the project runs without the app."""
+    return int(stack.env.get("LIVEPEER_PORT") or LIVEPEER_PORT) if livepeer else None
 
 
-def require_free_ports(livepeer):
+def host_ports(app_port):
+    """Dev mode's host ports on 127.0.0.1 with what answers there, with the livepeer app's when it runs."""
+    if app_port in PORTS:
+        raise ValueError(f"--livepeer-port {app_port} is already {PORTS[app_port][0]}'s port")
+    ports = dict(PORTS)
+    if app_port:
+        ports[app_port] = ("livepeer app", f"http://localhost:{app_port}")
+    return ports
+
+
+def require_free_ports(ports):
     """Fail before building anything when another process holds one of dev mode's host ports."""
     taken = []
-    for port in host_ports(livepeer):
+    for port in ports:
         with socket.socket() as probe:
             if probe.connect_ex(("127.0.0.1", port)) == 0:
                 taken.append(port)
     if taken:
         raise RuntimeError(f"Host ports in use on 127.0.0.1: {taken}. Stop what holds them (another dev "
-                           "project: `python e2e/dev.py down`) and start again")
+                           "project: `python e2e/dev.py down`), or move the livepeer app with "
+                           "`--livepeer-port`, and start again")
 
 
 def summary(stack, ctx, directory, livepeer, keep):
-    rows = [PORTS[port] for port in host_ports(livepeer)]
     say(f"\nDev stack {stack.project} is up.")
-    for name, url in rows:
+    for name, url in host_ports(livepeer_port(stack, livepeer)).values():
         say(f"  {name:<22} {url}")
     context = directory / "context.json"
     say(f"\n  Demo app client id     {ctx['client']} (M2M {ctx['m2m_client']}, app {ctx['app']})")
@@ -160,8 +172,10 @@ def run(args):
     if args.resume is not None:
         return resume(args, stripe)
     livepeer = any(option.split("=", 1)[0] == "livepeer" for option in args.source)
-    require_free_ports(livepeer)
-    stack, ctx, directory = project.create(args.source, "pmth-dev-", FILES, ("livepeer",) if livepeer else ())
+    require_free_ports(host_ports(args.livepeer_port if livepeer else None))
+    settings = {"LIVEPEER_PORT": str(args.livepeer_port)}
+    stack, ctx, directory = project.create(args.source, "pmth-dev-", FILES, ("livepeer",) if livepeer else (),
+                                           settings)
     CURRENT.write_text(stack.project, encoding="utf-8")
     ctx.merge({**credentials.dev_generate(directory), "end_user": DEMO_USER, "actor": DEMO_USER})
     say("Dev project " + stack.project)
@@ -187,7 +201,7 @@ def resume(args, stripe):
     write_service_env(ctx, directory, stripe)
     livepeer = "livepeer" in stack.profiles
     if not stack.running():  # a kept project still running holds its own ports
-        require_free_ports(livepeer)
+        require_free_ports(host_ports(livepeer_port(stack, livepeer)))
     say("Resuming dev project " + stack.project)
     try:
         # Compose recreates a service whose env file changed (a new webhook secret) and starts the rest.

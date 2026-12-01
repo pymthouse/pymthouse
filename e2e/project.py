@@ -64,10 +64,11 @@ def _compose_env(variables):
     return env
 
 
-def create(sources, prefix, files=("compose.yaml",), profiles=()):
-    """A new project with a fresh random name and run directory. Answers (stack, context, directory)."""
+def create(sources, prefix, files=("compose.yaml",), profiles=(), settings=None):
+    """A new project with a fresh random name and run directory. `settings` are extra Compose variables,
+    kept in the run directory so a resumed project reads the same ones. Answers (stack, context, directory)."""
     overrides = dict(option.split("=", 1) for option in sources)
-    variables = source_paths(overrides)
+    variables = {**source_paths(overrides), **(settings or {})}
     project = prefix + secrets.token_hex(5)
     directory = LOCAL / project
     directory.mkdir(mode=0o700, parents=True)

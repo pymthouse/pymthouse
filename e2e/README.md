@@ -54,7 +54,7 @@ There are no orchestrators and no paid jobs.
 
 - Docker Compose 2.17+, Python 3.10+, Git (as for test mode).
 - The Stripe CLI, logged in to the test-mode sandbox platform (`stripe login`; `stripe config --list` shows its `test_mode_api_key`). Its key expires; when it has, Stripe answers 401 and dev mode stops before building anything with "Stripe refused the test key ... Run `stripe login`". `STRIPE_TEST_SECRET_KEY` overrides the CLI's key. Only `sk_test_` and `rk_test_` keys are accepted. The key is passed to the CLI through its environment and to PymtHouse through the run directory's `builder.env`, and is never printed. `stripe listen` itself always uses the CLI.
-- Free host ports 3000, 3001, 18080, 18081, 18090, 18181, 18280 and 18888 on 127.0.0.1. Dev mode checks them before building anything.
+- Free host ports 3001, 18080, 18081, 18090, 18181, 18280 and 18888 on 127.0.0.1, plus 3010 for the livepeer app (`--livepeer-port PORT` moves it; a resumed project keeps its port). Dev mode checks them before building anything.
 
 ### Start
 
@@ -87,7 +87,7 @@ Without `--source`, the pinned commits are used for m4, builder and settlement. 
 | Service | Host address (127.0.0.1 only) | Notes |
 | --- | --- | --- |
 | PymtHouse | http://localhost:3001 | `next dev`; the first request to each route compiles it |
-| livepeer app | http://localhost:3000 | Must be reached as `localhost`: PymtHouse replaces other plain-http return URLs |
+| livepeer app | http://localhost:3010 (`--livepeer-port`) | Must be reached as `localhost`: PymtHouse replaces other plain-http return URLs |
 | Tenant work engine | http://127.0.0.1:18280 | `LPB_ROLE=work`, its own SQLite and SecretStore in volume `engine-data` |
 | M4 public tenant API | http://127.0.0.1:18080 | |
 | M4 private admin API | http://127.0.0.1:18081 | Bound to all interfaces in dev mode (`LPB_HTTP_PRIVATE_HOST=0.0.0.0`), so any service in the project can reach it |
@@ -118,7 +118,7 @@ The run directory is `e2e/.local/<project>/`, and `e2e/.local/dev-current` names
 
 ### Click-through
 
-1. Open http://localhost:3000 and sign in (mock sign-in is `usr_demo_adam`). On sign-in, the app allots the user $0 on the work engine and registers its route at PymtHouse.
+1. Open http://localhost:3010 and sign in (mock sign-in is `usr_demo_adam`). On sign-in, the app allots the user $0 on the work engine and registers its route at PymtHouse.
 2. Run `python e2e/dev.py status`. The grant is $0 and `usr_demo_adam` has $0 available.
 3. In the app, go to Settings, then Plan, and buy the $20 pack. On Stripe's Checkout page, pay with `4242 4242 4242 4242`, any future expiry, any CVC and any ZIP.
 4. `stripe-listen.log` shows `checkout.session.completed` and `payment_intent.succeeded` answered 200 by `/webhooks/stripe/sandbox`. `status` then shows the grant total +$20, the actor's allocation +$20, and the receipt `completed`. The plan page shows the new balance.
@@ -130,7 +130,7 @@ Without the livepeer app, run `python e2e/dev.py allot --actor usr_demo_adam`, t
 ### Troubleshooting
 
 - **"Stripe refused the test key"**: the CLI's key expired. Run `stripe login`, or export `STRIPE_TEST_SECRET_KEY`.
-- **A port is in use**: another dev project, or a local PymtHouse or livepeer, is running. `docker ps --filter publish=3001` shows which.
+- **A port is in use**: another dev project, or a local PymtHouse or livepeer, is running. `docker ps --filter publish=3001` shows which. For the livepeer app's port, start with `--livepeer-port` set to a free one.
 - **The payment succeeded but nothing moved**: check `stripe-listen.log` for the events and their HTTP status, and PymtHouse's log (`[stripe-webhook]` lines) for the reason. A 401 `invalid_signature` means PymtHouse has another secret than the CLI. Restart with `--resume` so PymtHouse gets the CLI's current secret. A 400 `invalid_prepaid_payment` means PymtHouse refused the payment itself, for example a platform-signed end-user payment or a payer with no registered route. Then run `dev.py status`. A receipt in `retry_due` is completed by `dev.py reconcile` once it is due. A receipt in `needs_operator` needs `release` (see "Allocation replaced after route registration").
 - **The shared sandbox platform**: staging uses the same test-mode platform. Staging's endpoint also receives dev-mode events, and `stripe listen` forwards staging's events here. Expect unrelated deliveries in `stripe-listen.log`. A Checkout for another app has no route here and is refused.
 - **The connected account is not charges-enabled**: the seed prints `requirements.currently_due`. Delete the account in the Stripe test Dashboard (Connect, then Accounts) and start again to create a fresh one.

@@ -81,7 +81,7 @@ services:
       - ${RUN_DIR}/livepeer-instance.json:/config/instance.config.json:ro
       - livepeer-data:/data
     networks: [default, edge]
-    ports: ["127.0.0.1:3000:3000"]
+    ports: ["127.0.0.1:${LIVEPEER_PORT:-3010}:3000"]   # host port: run.py --livepeer-port
     depends_on:
       livepeer-migrate: {condition: service_completed_successfully}
       engine: {condition: service_started}
