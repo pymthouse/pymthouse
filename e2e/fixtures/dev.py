@@ -1,7 +1,7 @@
 """In-network actions behind dev mode (`python e2e/run.py --dev` and `python e2e/dev.py`).
 
-Dev mode keeps one demo tenant whose actors are allotted through the tenant's work engine, so the
-engine, not this fixture, keeps their allocation keys. Each action reads balances the way the test
+Dev mode keeps one demo tenant whose actors are allotted through the tenant's work engine (by the tenant
+app at sign-in, or `dev.py allot`), so the engine, not this fixture, keeps their allocation keys. Each action reads balances the way the test
 stages do: M4's private admin API directly, and receipts from the Builder's PostgreSQL.
 """
 import base64
@@ -49,7 +49,20 @@ def engine_keys(ctx, actor):
             raise RuntimeError(f"The work engine replayed {ref} without its token; start a new dev project")
         return answer["token"]
     return {"engine_reader": issue("auditor", "dev-auditor", "dev-auditor-key"),
+            "engine_tenant_admin": issue("tenant_admin", "dev-tenant-backend", "dev-tenant-admin-key"),
             "engine_actor_key": issue("actor", actor, "dev-actor-key-" + actor)}
+
+
+def allot(ctx, actor):
+    """Allot `actor` $0 through the work engine's own allocation route (the key M4 hands over stays in the
+    engine's SecretStore), then register its PymtHouse route, as the tenant app does at sign-in."""
+    record = request(f"{ENGINE}/v1/actors/{quote(actor, safe='')}/allocation",
+                     {"amount": {"amount": "0", "currency": "USD"}, "label": actor,
+                      "operation_ref": "dev-allot-" + actor}, bearer(ctx["engine_tenant_admin"]))
+    if record.get("credential_custody") != "secret_store":
+        raise AssertionError(f"The work engine did not keep {actor}'s key: {record}")
+    register_route(ctx, actor, record["allocation_id"])
+    return {}
 
 
 def register_route(ctx, user, allocation):
@@ -153,6 +166,7 @@ ACTIONS = {
     "dev-seed": seed,
     "dev-engine-keys": engine_keys,
     "dev-register-route": register_route,
+    "dev-allot": allot,
     "dev-status": status,
     "dev-usage": usage,
     "dev-invoice": invoice,

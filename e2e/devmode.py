@@ -49,18 +49,6 @@ def current_directory(name=None):
 
 # --- seeding -------------------------------------------------------------------------------------------
 
-def allot(stack, ctx, actor):
-    """Allot `actor` $0 on the tenant's work engine (which keeps the key M4 hands over), then register
-    its PymtHouse route. The work engine serves no REST allot route (builder-core T41), so this runs the
-    engine's own allot script in its container."""
-    answer = json.loads(stack.compose("exec", "-T", "engine", "python", "/opt/enterprise/allot.py", actor, "0",
-                                      "dev-allot-" + actor, capture=True))
-    if answer["key_kept_by"] != "secret_store":
-        raise AssertionError(f"The work engine did not keep {actor}'s key: {answer}")
-    stack.fixture("dev-register-route", user=actor, allocation=answer["allocation_id"])
-    return answer["allocation_id"]
-
-
 def livepeer_instance_config(source):
     """The app's `full` preset with PymtHouse as its payment provider, selling a $20 pack (the click-through's
     purchase) beside $10 and $50 ones."""
@@ -83,7 +71,9 @@ def seed(stack, ctx, directory, stripe, livepeer_source):
     stages.insert_app(stack, ctx)
     # Readiness flags come from Stripe's own read of the account, through PymtHouse's sync.
     say("Connect status: " + stack.builder_script("e2e-dev-connect-sync.ts", ctx["app"], capture=True).strip())
-    stages.cut_over(stack, ctx, lambda: allot(stack, ctx, DEMO_USER))
+    # No user is allotted here: the tenant app allots each user through the work engine at sign-in and
+    # registers its route, which is what the click-through exercises (`dev.py allot` without the app).
+    stages.cut_over(stack, ctx, lambda: None)
     ctx.merge({"engine_admin": json.loads(stack.compose("exec", "-T", "engine", "lpb", "bootstrap-admin",
                                                     capture=True))["token"]})
     ctx.merge(stack.fixture("dev-engine-keys", actor=DEMO_USER))

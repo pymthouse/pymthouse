@@ -21,14 +21,14 @@ The M4 payment bridge currently spans three local worktrees. Build them in place
 
 ```sh
 python e2e/run.py \
-  --source m4=/home/elite/repos/wt/builder-core-conditional-top-up \
+  --source m4=/home/elite/repos/wt/builder-core-m4-integration \
   --source builder=/home/elite/repos/wt/pymthouse-bridge \
   --source settlement=/home/elite/repos/wt/settlement-bridge
 ```
 
 | Component | Local worktree | What it adds |
 | --- | --- | --- |
-| `m4` | `wt/builder-core-conditional-top-up` | builder-core with only the conditional allocation top-up (`expected_allocation_id` on `POST /v1/clearinghouse/tenants/{t}/actors/{a}/allocation/top-up`), on top of upstream #204. No delivery credit-back. |
+| `m4` | `wt/builder-core-m4-integration` (detached, uncommitted) | builder-core with the conditional allocation top-up (`expected_allocation_id` on `POST /v1/clearinghouse/tenants/{t}/actors/{a}/allocation/top-up`) and the work role's own allot route (`POST`/`GET /v1/actors/{actor_id}/allocation`, T41), on top of upstream #204. No delivery credit-back. |
 | `builder` | `wt/pymthouse-bridge` (`bridge/prepaid-hardening`) | Admin-only M4 calls, namespaced operation refs, per-plane tenant binding, M2M route registration, durable receipts, reconcile and the operator release script. |
 | `settlement` | `wt/settlement-bridge` (`bridge/invoice-refill-hardening`) | Customer-metadata grant binding frozen on the Stripe draft, namespaced `invoice-grant` refs, the paid-invoice sweep and the prepaid crossover refusal. |
 
@@ -36,7 +36,7 @@ Batteries stays at its pin. **`sources.json` still pins the earlier drafts.** Bu
 
 ### Delivery credit-back (follow-on, ELI-311)
 
-The failed-execution and failed-delivery credit-back stage needs builder-core's delivery credit code (#207). The `m4` worktree above deliberately carries only the conditional top-up, so that stage is off by default. Pass `--with-delivery-credit` with an M4 source that has delivery credit to build the `delivery-worker` image and run it last. Credit-back is tracked as follow-on ELI-311; the stage is kept, not deleted.
+The failed-execution and failed-delivery credit-back stage needs builder-core's delivery credit code (#207). The `m4` worktree above carries no delivery credit, so that stage is off by default. Pass `--with-delivery-credit` with an M4 source that has delivery credit to build the `delivery-worker` image and run it last. Credit-back is tracked as follow-on ELI-311; the stage is kept, not deleted.
 
 ## Dev mode
 
@@ -62,7 +62,7 @@ From the pymthouse checkout, with the four local worktrees:
 
 ```sh
 python e2e/run.py --dev --keep \
-  --source m4=/home/elite/repos/wt/builder-core-conditional-top-up \
+  --source m4=/home/elite/repos/wt/builder-core-m4-integration \
   --source builder=/home/elite/repos/wt/pymthouse-bridge \
   --source settlement=/home/elite/repos/wt/settlement-bridge \
   --source livepeer=/home/elite/repos/wt/livepeer-pymthouse
@@ -78,8 +78,8 @@ Without `--source`, the pinned commits are used for m4, builder and settlement. 
 2. Finds the demo app's TEST connected account by its metadata tag `pymthouse_e2e_dev=demo-app`, or creates one. The account is reused across runs. It is a platform-controlled (Custom) account, the only kind whose onboarding the API can complete. The account is created with Stripe's test-mode verification values: individual with DOB 1901-01-01, ID `000000000`, address `address_full_match`, URL `https://accessible.stripe.com`, bank token `btok_us_verified`, and ToS accepted. The seed then waits until `charges_enabled` and `details_submitted`.
 3. Reads the CLI's webhook signing secret (`stripe listen --print-secret`) before PymtHouse starts. It sets that secret as `STRIPE_SANDBOX_CONNECT_WEBHOOK_SECRET` and the key as `STRIPE_SANDBOX_SECRET_KEY`. PymtHouse tells a Connect delivery from a platform delivery by which endpoint secret verifies it, and it refuses an end-user prepaid payment unless that payment is Connect-signed. `stripe listen` signs both of its forwards with one secret. If that secret were also the platform secret, every delivery would verify as platform and every end-user purchase would be refused (`invalid_prepaid_payment`). So `STRIPE_SANDBOX_WEBHOOK_SECRET` is a generated secret that nothing signs with. As a result, platform-only flows, such as owner top-ups, are refused in dev mode.
 4. Inserts the app rows (`seed.sql`, with the real `acct_` and `stripe_livemode=false`). It then runs `builder-scripts/connect-sync.ts`, which is mounted into PymtHouse and calls PymtHouse's own `syncMerchantConnectStatus`. That records the account's readiness flags from Stripe's read of the account.
-5. Starts the tenant work engine and cuts the app over as the test seed does. It binds the sandbox tenant, allots the livepeer mock user `usr_demo_adam` $0 on the work engine (`deploy/enterprise/allot.py` in the M4 source, mounted into the engine), registers that user's route with the app's M2M credential, and switches the authority to `m4`.
-6. Bootstraps the work engine's admin key and issues an auditor key and `usr_demo_adam`'s actor key for the livepeer app. With `--source livepeer=…`, it writes the app's env and instance config and starts the app, its Postgres and its migration.
+5. Starts the tenant work engine and cuts the app over: it binds the sandbox tenant and switches the authority to `m4`. No user is allotted here. The livepeer app allots each user at sign-in through the work engine's `POST /v1/actors/{id}/allocation`, which keeps the key M4 hands over in the engine's SecretStore, and then registers the user's PymtHouse route. Without the app, `dev.py allot --actor ID` does the same.
+6. Bootstraps the work engine's admin key, then issues the livepeer app's keys on the work engine: a `tenant_admin` key for the engine's tenant (`ENGINE_ADMIN_TOKEN`, which allots), an auditor key (`ENGINE_READER_TOKEN`) and `usr_demo_adam`'s actor key (`BUILDER_API_KEY`). With `--source livepeer=…`, it writes the app's env and instance config and starts the app, its Postgres and its migration.
 7. Starts `stripe listen --forward-to http://localhost:3001/webhooks/stripe/sandbox --forward-connect-to` (same URL) and prints the summary.
 
 ### Services, ports and credentials
@@ -97,7 +97,7 @@ Without `--source`, the pinned commits are used for m4, builder and settlement. 
 
 The services above, and M4's namespace (where PymtHouse runs, so it can call api.stripe.com), also join an `edge` network that is not internal. Test mode keeps its internal-only network; `compose.dev.yaml` is layered only in dev mode.
 
-The run directory is `e2e/.local/<project>/`, and `e2e/.local/dev-current` names the latest dev project. Its `context.json` holds the generated credentials: `m2m_secret` (the app's M2M secret for `m2m_e2e`), `admin` (M4 private admin), `tenant_token` (tenant admin key), `engine_admin`, `engine_reader` and `engine_actor_key` (work engine), and `cron_secret`. `stripe-listen.log` is the forwarder's output. For example: `jq -r .m2m_secret e2e/.local/$(cat e2e/.local/dev-current)/context.json`.
+The run directory is `e2e/.local/<project>/`, and `e2e/.local/dev-current` names the latest dev project. Its `context.json` holds the generated credentials: `m2m_secret` (the app's M2M secret for `m2m_e2e`), `admin` (M4 private admin), `tenant_token` (tenant admin key), `engine_admin`, `engine_tenant_admin`, `engine_reader` and `engine_actor_key` (work engine), and `cron_secret`. `stripe-listen.log` is the forwarder's output. For example: `jq -r .m2m_secret e2e/.local/$(cat e2e/.local/dev-current)/context.json`.
 
 ### Commands against the running stack
 
@@ -111,21 +111,21 @@ The run directory is `e2e/.local/<project>/`, and `e2e/.local/dev-current` names
 | `invoice --usd 7` | Creates and pays one sandbox usage invoice through settlement. The grant grows by the amount, all of it unallocated |
 | `reconcile` | `POST /api/internal/clearinghouse/reconcile` with `CRON_SECRET` |
 | `release RECEIPT [--reason …]` | `scripts/clearinghouse-release-receipt.ts --apply` for a receipt `status` lists |
-| `allot --actor ID` | Allots another user $0 on the work engine and registers its route. The work engine has no REST allot route (builder-core T41) |
+| `allot --actor ID` | Allots a user $0 through the work engine's `POST /v1/actors/{id}/allocation` (with the tenant admin key) and registers its PymtHouse route, as the app does at sign-in |
 | `down` | Removes the project, its volumes and its run directory |
 
 `usage` authorizes at Batteries with a second API key that Batteries issues for the actor's allocation (`POST /v1/api-keys` with the harness's management credential). The work engine keeps the key that M4 handed over and never reveals it. M4's allocation id is Batteries' allocation id, so the debit lands on the same allocation.
 
 ### Click-through
 
-1. Open http://localhost:3000 and sign in (mock sign-in is `usr_demo_adam`). On sign-in, the app finds the pre-allotted allocation and registers its route at PymtHouse again.
+1. Open http://localhost:3000 and sign in (mock sign-in is `usr_demo_adam`). On sign-in, the app allots the user $0 on the work engine and registers its route at PymtHouse.
 2. Run `python e2e/dev.py status`. The grant is $0 and `usr_demo_adam` has $0 available.
 3. In the app, go to Settings, then Plan, and buy the $20 pack. On Stripe's Checkout page, pay with `4242 4242 4242 4242`, any future expiry, any CVC and any ZIP.
 4. `stripe-listen.log` shows `checkout.session.completed` and `payment_intent.succeeded` answered 200 by `/webhooks/stripe/sandbox`. `status` then shows the grant total +$20, the actor's allocation +$20, and the receipt `completed`. The plan page shows the new balance.
 5. Run `python e2e/dev.py usage --actor usr_demo_adam --usd 2`. The actor's available balance drops by $2 and its spend rises by $2.
 6. Run `python e2e/dev.py invoice --usd 7`. The grant total grows by $7, all of it unallocated, and the actor is unchanged.
 
-Without the livepeer app, `python e2e/dev.py checkout --usd 20` prints a Checkout URL for `usr_demo_adam` to open in a browser.
+Without the livepeer app, run `python e2e/dev.py allot --actor usr_demo_adam`, then `python e2e/dev.py checkout --usd 20` prints a Checkout URL for `usr_demo_adam` to open in a browser.
 
 ### Troubleshooting
 
@@ -138,11 +138,10 @@ Without the livepeer app, `python e2e/dev.py checkout --usd 20` prints a Checkou
 
 ### livepeer wiring: open items
 
-The `livepeer` profile follows the app's `docs/pymthouse-local-stack.md` and `.env.example` at commit `2a8b6ad`. The app runs as that doc says, with `next dev`, in the image built from its Dockerfile's `build` stage (Node 22, pnpm). The production image refuses mock sign-in ("only available in development or with MOCK_ONLY=1"). Its migration is the same `migrate.cjs` that its `deploy/compose.yaml` runs. Its env (`livepeer.env`) uses the names in its `.env.example`: `ENGINE_URL=http://engine:8080`, `ENGINE_ADMIN_TOKEN`, `ENGINE_READER_TOKEN`, `BUILDER_API_KEY` (the work engine's key for `usr_demo_adam`), `PYMTHOUSE_URL=http://m4:3001`, `PYMTHOUSE_CLIENT_ID=app_e2e`, `PYMTHOUSE_M2M_CLIENT_ID=m2m_e2e`, `PYMTHOUSE_CLIENT_SECRET`, `PYMTHOUSE_LIVEMODE=false`, and an empty `CLEARINGHOUSE_URL` and `MOCK_ONLY`. Still open:
+The `livepeer` profile follows the app's `docs/pymthouse-local-stack.md` and `.env.example` at commit `2a8b6ad`. The app runs as that doc says, with `next dev`, in the image built from its Dockerfile's `build` stage (Node 22, pnpm). The production image refuses mock sign-in ("only available in development or with MOCK_ONLY=1"). Its migration is the same `migrate.cjs` that its `deploy/compose.yaml` runs. Its env (`livepeer.env`) uses the names in its `.env.example`: `ENGINE_URL=http://engine:8080`, `ENGINE_ADMIN_TOKEN` (a tenant admin key on the work engine), `ENGINE_READER_TOKEN`, `BUILDER_API_KEY` (the work engine's key for `usr_demo_adam`), `PYMTHOUSE_URL=http://m4:3001`, `PYMTHOUSE_CLIENT_ID=app_e2e`, `PYMTHOUSE_M2M_CLIENT_ID=m2m_e2e`, `PYMTHOUSE_CLIENT_SECRET`, `PYMTHOUSE_LIVEMODE=false`, and an empty `CLEARINGHOUSE_URL` and `MOCK_ONLY`. Still open:
 
 - That doc's "Checkout in the local stack is the Stripe fake's" and `PYMTHOUSE_LIVEMODE` ("the Stripe fake is the sandbox plane") predate real test-mode Checkout here. The doc should say that dev mode uses Stripe test mode.
 - `CLEARINGHOUSE_URL` is empty, as the doc asks. The console's grant views report the provider as not verified.
-- The app allots through `ENGINE_ADMIN_TOKEN`, but the work engine has no REST allot route (T41), so every new user needs `dev.py allot --actor <user id>` before signing in.
 - The instance config is the app's `full` preset with `payments.provider = "pymthouse"` and packs of $10, $20 and $50 (`payments.pymthouse.packs`). The provider's defaults have no $20 pack, and it sells no custom amounts unless `payments.pymthouse.topUp` is set.
 
 ## What the run proves

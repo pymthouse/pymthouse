@@ -30,7 +30,7 @@ services:
     ports: ["127.0.0.1:18888:8888"]   # OpenMeter Custom Invoicing fixture
 
   # The demo tenant's own engine, in its work role: it allots its users at the M4 clearinghouse with the
-  # tenant admin key and keeps each allocation's key in its own SecretStore (deploy/enterprise in M4).
+  # tenant admin key (POST /v1/actors/{id}/allocation) and keeps each allocation's key in its own SecretStore.
   engine:
     image: *engine-image
     environment:
@@ -41,9 +41,7 @@ services:
       LPB_DEFAULT_CURRENCY: USD
     # LPB_CLEARINGHOUSE_TOKEN, LPB_CLEARINGHOUSE_TENANT_ID and LPB_SECRET_KEY, written after onboarding.
     env_file: ${RUN_DIR}/engine.env
-    volumes:
-      - engine-data:/data
-      - ${M4_SRC}/deploy/enterprise/allot.py:/opt/enterprise/allot.py:ro
+    volumes: [engine-data:/data]
     networks: [default, edge]
     ports: ["127.0.0.1:18280:8080"]
     depends_on: [m4]

@@ -7,7 +7,7 @@ unless `--project` names another.
   invoice --usd N                create and pay one sandbox usage invoice through settlement (stripefake)
   reconcile                      PymtHouse's prepaid reconcile, as its cron calls it
   release RECEIPT                release a parked prepaid receipt (the operator script, applied)
-  allot --actor ID               allot a new user on the tenant work engine and register its route
+  allot --actor ID               allot a user $0 through the work engine's REST route and register its route
   down                           remove the dev project, its volumes and its run directory
 """
 import argparse
@@ -63,7 +63,7 @@ def release(stack, ctx, args):
 
 
 def allot(stack, ctx, args):
-    print(f"{args.actor}: allocation {devmode.allot(stack, ctx, args.actor)}")
+    stack.fixture("dev-allot", actor=args.actor)
 
 
 def down(stack, ctx, args):

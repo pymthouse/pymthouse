@@ -112,7 +112,7 @@ def livepeer_env(directory, c, instance_config):
                                                 POSTGRES_PASSWORD=c["livepeer_db_password"]))
     env_file(directory / "livepeer.env", dict(
         DATABASE_URL=f"postgres://livepeer:{c['livepeer_db_password']}@livepeer-db:5432/livepeer",
-        ENGINE_URL="http://engine:8080", CLEARINGHOUSE_URL="", ENGINE_ADMIN_TOKEN=c["engine_admin"],
+        ENGINE_URL="http://engine:8080", CLEARINGHOUSE_URL="", ENGINE_ADMIN_TOKEN=c["engine_tenant_admin"],
         ENGINE_READER_TOKEN=c["engine_reader"], BUILDER_API_KEY=c["engine_actor_key"],
         SESSION_SECRET=c["livepeer_session"], MOCK_ONLY="",
         PYMTHOUSE_URL="http://m4:3001", PYMTHOUSE_CLIENT_ID=c["client"],
