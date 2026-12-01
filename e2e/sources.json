@@ -8,11 +8,11 @@
     "ad8fa3771fa0f2c3ebcc6c0a303d5f2168768f87"
   ],
   "builder": [
-    "eliteprox/pymthouse",
-    "cb4c66daf2ab9dcc97036ccd4c1ad0513dbcccab"
+    "pymthouse/pymthouse",
+    "1aa62a732a8e8a5a0b9daabbf8f9f371b0612783"
   ],
   "settlement": [
-    "eliteprox/settlement",
+    "pymthouse/settlement",
     "df99ed35371e7240c26d3f4cf595d5bdee3226a4"
   ]
 }
