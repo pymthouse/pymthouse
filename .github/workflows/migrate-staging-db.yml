@@ -1,0 +1,81 @@
+name: Migrate staging database
+
+# Applies the Drizzle migrations from a chosen ref to the staging database: the
+# Neon `pymthouse` project's `preview-refresh` branch, which staging.pymthouse.com
+# reads.
+#
+# Deploy staging never migrates. When a branch you are about to stage adds a
+# migration, run this for that branch first, then deploy it. The staging database
+# is shared and migrations are forward-only, so migrate only branches whose
+# migrations are meant to reach main, in the order they will merge.
+#
+# Drizzle applies only migrations newer than the newest one the database has, and
+# skips older ones without an error. The status step fails before migrating if
+# this ref has such a stranded migration.
+#
+# Required secret on the `neon / staging` environment:
+#   DATABASE_URL — direct (non-pooler) URL of the preview-refresh branch
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch, tag or commit whose migrations to apply
+        required: true
+        default: main
+        type: string
+      apply:
+        description: Apply the pending migrations (off reports them only)
+        required: true
+        default: true
+        type: boolean
+
+concurrency:
+  group: migrate-staging-db
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  migrate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: neon / staging
+    env:
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+
+    steps:
+      - name: Checkout requested ref
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Require the staging database URL
+        run: |
+          if [ -z "${DATABASE_URL:-}" ]; then
+            echo "::error::Set the DATABASE_URL secret on the neon / staging environment."
+            exit 1
+          fi
+
+      - name: Report pending migrations
+        run: npm run db:status
+
+      - name: Apply migrations
+        if: inputs.apply
+        run: npm run db:migrate
+
+      - name: Confirm the database is current
+        if: inputs.apply
+        run: npm run db:status
