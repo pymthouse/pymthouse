@@ -44,8 +44,9 @@ function component(name: string, value: string): string {
   return value;
 }
 
+/** Node's `base64url` encoding is RFC 4648 §5 without padding. */
 function base64UrlNoPadding(bytes: Buffer): string {
-  return bytes.toString("base64").replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+  return bytes.toString("base64url");
 }
 
 export function buildOperationRef(input: {
