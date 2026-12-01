@@ -15,6 +15,7 @@ import {
 } from "@/lib/clearinghouse/authority";
 import {
   drizzleReceiptStore,
+  fenceOf,
   PLATFORM_STRIPE_ACCOUNT,
   receiptKey,
   type PrepaidReceipt,
@@ -105,7 +106,7 @@ export async function releaseReceipt(
   const history = receipt.lastError ? `${note} | previous: ${receipt.lastError}` : note;
   const released = await deps.store.transition(
     receiptKey(key),
-    receipt.state,
+    fenceOf(receipt),
     {
       state: "retry_due",
       nextAttemptAt: now,

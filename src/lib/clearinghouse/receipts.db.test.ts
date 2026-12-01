@@ -8,7 +8,7 @@ import { clearinghousePaymentRoutes, clearinghousePrepaidReceipts } from "@/db/s
 import { loadAppBalanceBinding, setAppBalanceBinding } from "@/lib/clearinghouse/authority";
 import { drizzlePaymentRoutes, PaymentRouteError } from "@/lib/clearinghouse/payment-routes";
 import { creditPrepaidPayment, defaultCreditDeps } from "@/lib/clearinghouse/prepaid-credit";
-import { drizzleReceiptStore, receiptKey } from "@/lib/clearinghouse/receipts";
+import { drizzleReceiptStore, fenceOf, receiptKey } from "@/lib/clearinghouse/receipts";
 import { reconcilePrepaidReceipts } from "@/lib/clearinghouse/reconcile";
 import { test } from "@/test-utils/db-guard";
 import { ACTOR, endUserPayment, fakeM4 } from "@/test-utils/clearinghouse";
@@ -141,3 +141,21 @@ test("deleting an app removes its routes, and is refused while a prepaid payment
     .where(eq(clearinghousePaymentRoutes.appId, app.clientId));
   assert.equal(leftovers.length, 0);
 });
+
+test("a transition on Postgres is fenced by the lease it was made under", async (t) => {
+  const app = await seededM4App(t);
+  const payment = endUserPayment({ appId: app.clientId, paymentIntentId: `pi_${randomUUID().replaceAll("-", "")}` });
+  const now = new Date();
+  await drizzleReceiptStore.open(payment, { state: "received", lastError: null, nextAttemptAt: now, now });
+  const first = await drizzleReceiptStore.claim(receiptKey(payment), now, new Date(now.getTime() + 1_000));
+  assert.ok(first);
+  const later = new Date(now.getTime() + 5_000);
+  const second = await drizzleReceiptStore.claim(receiptKey(payment), later, new Date(later.getTime() + 120_000));
+  assert.ok(second, "an expired lease can be taken over");
+
+  const patch = { state: "retry_due" as const, attempts: 1, leaseExpiresAt: null };
+  assert.equal(await drizzleReceiptStore.transition(receiptKey(payment), fenceOf(first), patch, later), null);
+  const moved = await drizzleReceiptStore.transition(receiptKey(payment), fenceOf(second), patch, later);
+  assert.equal(moved?.state, "retry_due");
+});
+

@@ -67,6 +67,18 @@ export type ReceiptPatch = Partial<
   >
 >;
 
+/**
+ * What a transition expects the row to still be: in this state under this
+ * lease. The lease is the fencing token, so a worker whose lease expired and
+ * was taken by another cannot overwrite that worker's progress or clear its
+ * lease. A parked receipt (no lease) expects `leaseExpiresAt: null`.
+ */
+export type ReceiptFence = { state: ReceiptState; leaseExpiresAt: Date | null };
+
+export function fenceOf(receipt: PrepaidReceipt): ReceiptFence {
+  return { state: receipt.state, leaseExpiresAt: receipt.leaseExpiresAt };
+}
+
 export type ReceiptStore = {
   get(key: ReceiptKey): Promise<PrepaidReceipt | null>;
   /** Insert unless the key exists; always returns the stored row. */
@@ -76,8 +88,8 @@ export type ReceiptStore = {
   ): Promise<PrepaidReceipt>;
   /** Lease an active receipt whose lease is free. Null when terminal or leased. */
   claim(key: ReceiptKey, now: Date, leaseUntil: Date): Promise<PrepaidReceipt | null>;
-  /** Apply `patch` only while the row is still in `from`. Null when it moved. */
-  transition(key: ReceiptKey, from: ReceiptState, patch: ReceiptPatch, now: Date): Promise<PrepaidReceipt | null>;
+  /** Apply `patch` only while the row still matches `expected`. Null when it moved or changed hands. */
+  transition(key: ReceiptKey, expected: ReceiptFence, patch: ReceiptPatch, now: Date): Promise<PrepaidReceipt | null>;
   /** Lease up to `limit` due receipts (FOR UPDATE SKIP LOCKED). */
   leaseDue(now: Date, leaseUntil: Date, limit: number): Promise<PrepaidReceipt[]>;
 };
@@ -164,11 +176,14 @@ export const drizzleReceiptStore: ReceiptStore = {
     return row ? fromRow(row) : null;
   },
 
-  async transition(key, from, patch, now) {
+  async transition(key, expected, patch, now) {
+    const lease = expected.leaseExpiresAt
+      ? eq(receipts.leaseExpiresAt, expected.leaseExpiresAt)
+      : isNull(receipts.leaseExpiresAt);
     const [row] = await db
       .update(receipts)
       .set({ ...patch, updatedAt: now })
-      .where(and(byKey(key), eq(receipts.state, from)))
+      .where(and(byKey(key), eq(receipts.state, expected.state), lease))
       .returning();
     return row ? fromRow(row) : null;
   },

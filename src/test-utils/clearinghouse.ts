@@ -51,9 +51,10 @@ export function memoryReceiptStore(): ReceiptStore & { rows: Map<string, Prepaid
       Object.assign(row, { leaseExpiresAt: leaseUntil, updatedAt: now });
       return copy(row);
     },
-    async transition(key, from, patch, now) {
+    async transition(key, expected, patch, now) {
       const row = rows.get(keyOf(key));
-      if (row?.state !== from) return null;
+      if (row?.state !== expected.state) return null;
+      if ((row.leaseExpiresAt?.getTime() ?? null) !== (expected.leaseExpiresAt?.getTime() ?? null)) return null;
       Object.assign(row, patch, { updatedAt: now });
       return copy(row);
     },
@@ -87,13 +88,17 @@ export function fakeM4(actor: M4Allocation) {
     return fallback();
   }
 
+  /**
+   * M4 scopes an operation ref to the admin caller, not to the command: the
+   * same ref sent as a different command or body conflicts.
+   */
   function ledgerWrite(op: string, ref: string, body: string): M4Failure | null {
-    const key = `${op}|${ref}`;
-    const held = ledger.get(key);
-    if (held !== undefined && held !== body) return { kind: "conflict", detail: "operation_conflict" };
+    const command = `${op}|${body}`;
+    const held = ledger.get(ref);
+    if (held !== undefined && held !== command) return { kind: "conflict", detail: "operation_conflict" };
     if (held === undefined) {
-      ledger.set(key, body);
-      applied.push(key);
+      ledger.set(ref, command);
+      applied.push(`${op}|${ref}`);
     }
     return null;
   }

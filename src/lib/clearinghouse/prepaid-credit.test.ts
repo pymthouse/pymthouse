@@ -231,3 +231,51 @@ test("a tenancy failure after the grant leg lets the allocation leg finish", asy
   assert.equal(outcome.status, "in_progress");
   assert.equal((await store.get(receiptKey(endUserPayment())))?.state, "retry_due");
 });
+
+test("a worker whose lease was taken over cannot overwrite the new holder's progress", async () => {
+  const { m4, deps, store, clock } = setup();
+  const key = receiptKey(ownerPayment());
+  // While the first worker waits on M4, its lease runs out and another worker
+  // takes the receipt over.
+  m4.next("fundGrant", async () => {
+    clock.now = new Date(clock.now.getTime() + 3 * 60_000);
+    const taken = await store.claim(key, clock.now, new Date(clock.now.getTime() + 2 * 60_000));
+    assert.ok(taken, "the expired lease can be claimed");
+    return { kind: "applied", value: undefined };
+  });
+  const stale = await creditPrepaidPayment(ownerPayment(), deps);
+  assert.equal(stale.status, "in_progress", "the stale worker's transition is refused");
+  const row = await store.get(key);
+  assert.equal(row?.state, "received");
+  assert.equal(row?.leaseExpiresAt?.getTime(), clock.now.getTime() + 2 * 60_000, "the new lease is intact");
+});
+
+test("reconcile leases each receipt just before processing it", async () => {
+  const { m4, deps, store, clock } = setup();
+  const payments = ["pi_a", "pi_b", "pi_c"].map((id) => ownerPayment({ paymentIntentId: id }));
+  for (const payment of payments) {
+    m4.next("fundGrant", { kind: "transient", detail: "HTTP 503" });
+    await assert.rejects(creditPrepaidPayment(payment, deps), RetryableCreditError);
+  }
+  clock.now = new Date(clock.now.getTime() + 60 * 60_000);
+  for (const payment of payments) {
+    // Each M4 call takes 90s, longer than half a lease.
+    m4.next("fundGrant", async () => {
+      const row = await store.get(receiptKey(payment));
+      assert.ok(row?.leaseExpiresAt && row.leaseExpiresAt > clock.now, `${payment.paymentIntentId} is processed under a live lease`);
+      clock.now = new Date(clock.now.getTime() + 90_000);
+      return { kind: "applied", value: undefined };
+    });
+  }
+  const summary = await reconcilePrepaidReceipts({ limit: 3 }, deps);
+  assert.equal(summary.leased, 3);
+  assert.equal(summary.completed, 3);
+});
+
+test("the fake M4 ledger conflicts when one ref is reused for a different command", async () => {
+  const m4 = fakeM4(ACTOR);
+  assert.equal((await m4.port.fundGrant("tenant_1", 1n, "ref_shared")).kind, "applied");
+  const reused = await m4.port.fundAllocation("tenant_1", "actor_1", "alloc_1", 1n, "ref_shared");
+  assert.equal(reused.kind, "conflict");
+});
+

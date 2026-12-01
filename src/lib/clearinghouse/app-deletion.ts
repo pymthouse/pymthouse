@@ -7,6 +7,11 @@
  * completes or an operator settles it. Completed receipts are deleted with the
  * app, like its transactions. Stripe keeps the payment and M4's ledger keeps
  * the operation refs.
+ *
+ * The app row is locked first. A webhook inserting a receipt holds a key-share
+ * lock on that row for its foreign key, so the check below waits for any
+ * insert in flight and sees it, and later inserts wait for the deletion.
+ * Only completed receipts are deleted, so nothing unsettled is ever removed.
  */
 import { and, eq, ne } from "drizzle-orm";
 
@@ -14,6 +19,7 @@ import type { db } from "@/db/index";
 import {
   clearinghousePaymentRoutes as routes,
   clearinghousePrepaidReceipts as receipts,
+  developerApps,
 } from "@/db/schema";
 
 type DeletionTx = Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -24,6 +30,7 @@ export class AppHasUnsettledPrepaidPayments extends Error {
 
 /** Run inside the app deletion transaction, before the app row is deleted. */
 export async function deleteAppClearinghouseRecords(tx: DeletionTx, appId: string): Promise<void> {
+  await tx.select({ id: developerApps.id }).from(developerApps).where(eq(developerApps.id, appId)).for("update");
   const [unsettled] = await tx
     .select({ paymentIntentId: receipts.paymentIntentId, state: receipts.state })
     .from(receipts)
@@ -35,6 +42,6 @@ export async function deleteAppClearinghouseRecords(tx: DeletionTx, appId: strin
         "It can be deleted once every prepaid payment has completed or an operator has settled it.",
     );
   }
-  await tx.delete(receipts).where(eq(receipts.appId, appId));
+  await tx.delete(receipts).where(and(eq(receipts.appId, appId), eq(receipts.state, "completed")));
   await tx.delete(routes).where(eq(routes.appId, appId));
 }

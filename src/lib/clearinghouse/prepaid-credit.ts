@@ -18,6 +18,7 @@ import { buildOperationRef, operationRefPlane, type OperationRefKind } from "@/l
 import { PaymentConflict, RetryableCreditError } from "@/lib/clearinghouse/errors";
 import {
   drizzleReceiptStore,
+  fenceOf,
   receiptKey,
   samePayment,
   type PrepaidPayment,
@@ -257,7 +258,7 @@ async function verifyAllocation(receipt: PrepaidReceipt, deps: CreditDeps): Prom
 }
 
 async function move(receipt: PrepaidReceipt, patch: ReceiptPatch, deps: CreditDeps): Promise<PrepaidReceipt | null> {
-  return deps.store.transition(receiptKey(receipt), receipt.state, patch, deps.now());
+  return deps.store.transition(receiptKey(receipt), fenceOf(receipt), patch, deps.now());
 }
 
 async function lostRace(receipt: PrepaidReceipt, deps: CreditDeps): Promise<CreditOutcome> {

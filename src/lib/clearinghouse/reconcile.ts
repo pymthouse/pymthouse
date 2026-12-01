@@ -5,6 +5,9 @@
  * `next_attempt_at` has passed; fresh steps carry a grace period so the
  * webhook that wrote them is not raced) and replays the saga with the same
  * operation refs. Bounded per call; schedule it (README) rather than loop.
+ *
+ * Receipts are leased one at a time, just before each is processed, so a
+ * lease never runs out while it waits behind earlier receipts in the batch.
  */
 import { RetryableCreditError } from "@/lib/clearinghouse/errors";
 import {
@@ -32,17 +35,19 @@ export async function reconcilePrepaidReceipts(
   deps: CreditDeps = defaultCreditDeps,
 ): Promise<ReconcileSummary> {
   const limit = Math.max(1, Math.min(options.limit ?? DEFAULT_RECONCILE_BATCH, MAX_RECONCILE_BATCH));
-  const now = deps.now();
-  const leased = await deps.store.leaseDue(now, new Date(now.getTime() + RECEIPT_LEASE_MS), limit);
   const summary: ReconcileSummary = {
-    leased: leased.length,
+    leased: 0,
     completed: 0,
     needsOperator: 0,
     retryDue: 0,
     inProgress: 0,
     failed: 0,
   };
-  for (const receipt of leased) {
+  while (summary.leased < limit) {
+    const now = deps.now();
+    const [receipt] = await deps.store.leaseDue(now, new Date(now.getTime() + RECEIPT_LEASE_MS), 1);
+    if (!receipt) break;
+    summary.leased += 1;
     try {
       const outcome = await advanceReceipt(receipt, deps);
       if (outcome.status === "completed") summary.completed += 1;
