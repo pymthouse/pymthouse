@@ -1,7 +1,9 @@
 # builder-core stack on Railway
 
-PymtHouse hosts its own Livepeer payment clearinghouse and job router in the **PymtHouse** Railway
-project, next to the existing services. This directory holds their images. The files started as
+PymtHouse hosts its own Livepeer payment clearinghouse in the **PymtHouse** Railway project, next
+to the existing services and settlement. The enterprise job router (the work engine) runs in its
+own project, **pymthouse-gateway**, so it scales apart from the clearinghouse and reaches it only at
+its public addresses, exactly as a builder's own worker does. This directory holds their images. The files started as
 copies of the `deploy/railway` stack in the builder-core deployments repository.
 
 | Railway service | Built from | Role | Public address (production; preview uses the `-test` names) |
@@ -10,8 +12,8 @@ copies of the `deploy/railway` stack in the builder-core deployments repository.
 | `signer` | `signer/` (livepeer/node v1.0.7) | Remote signer. Its key comes from the Turnkey wallet. | `signer.pymthouse.com` (port 8937) |
 | `discovery` | `discovery/` | On-chain orchestrator discovery for the clearinghouse | none |
 | `clearinghouse` | builder-core, `LPB_ROLE=clearinghouse` | M4 clearinghouse: tenants, grants, allocations. Public listener on 8080, private admin listener on 8081. | `clearing.pymthouse.com` (8080), `clearing-admin.pymthouse.com` (8081, admin key required) |
-| `engine` | builder-core, `LPB_ROLE=work` | Enterprise job execution API, and the default PymtHouse app for builders | `router.pymthouse.com` (8080) |
-| `clearinghouse-postgres`, `engine-postgres` | Railway Postgres | One database per engine | none |
+| `engine` (project pymthouse-gateway) | builder-core, `LPB_ROLE=work` | Enterprise job execution API, and the default PymtHouse app for builders | `router.pymthouse.com` (8080) |
+| `clearinghouse-postgres`, `engine-postgres` | Railway Postgres | One database per engine, in its engine's project | none |
 
 Builders can also run their own work engine against the hosted clearinghouse.
 
@@ -35,10 +37,10 @@ Services refer to each other's variables, so each token is set once on `batterie
 | Service | Variables |
 |---|---|
 | `batteries` | `OPERATOR_TOKEN`, `ENGINE_TOKEN`, `WEBHOOK_TOKEN`, `KAFKA_READER_TOKEN`, `KAFKA_PRODUCER_TOKEN` (64 lowercase hex each), `PORT=8081` |
-| `signer` | `BATTERIES_PRIVATE_HOST=batteries.railway.internal`, `WEBHOOK_TOKEN` and `KAFKA_PRODUCER_TOKEN` (references to `batteries`), `SIGNER_RPC_URL`, `TURNKEY_ORG_ID`, `TURNKEY_API_PUBLIC_KEY`, `TURNKEY_API_PRIVATE_KEY`, `TURNKEY_WALLET_NAME`, optional `TURNKEY_API_HOST` and `SIGNER_ETH_ADDR`, `PORT=8937` |
+| `signer` | `SIGNER_DISCOVERY_URL=http://discovery.railway.internal:8939` and `SIGNER_DISCOVERY_GRANTS=fc00::/7,10.0.0.0/8` (serves `GET /discover-orchestrators` for SDK clients), `BATTERIES_PRIVATE_HOST=batteries.railway.internal`, `WEBHOOK_TOKEN` and `KAFKA_PRODUCER_TOKEN` (references to `batteries`), `SIGNER_RPC_URL`, `TURNKEY_ORG_ID`, `TURNKEY_API_PUBLIC_KEY`, `TURNKEY_API_PRIVATE_KEY`, `TURNKEY_WALLET_NAME`, optional `TURNKEY_API_HOST` and `SIGNER_ETH_ADDR`, `PORT=8937` |
 | `discovery` | `LIVEPEER_ONCHAIN_DISCOVERY_RPC_URL`, `PORT=8939` |
 | `clearinghouse` | `LPB_ROLE=clearinghouse`, `LPB_HTTP_PORT=8080`, `LPB_HTTP_PRIVATE_PORT=8081`, `LPB_HTTP_PRIVATE_HOST=::` (the default is loopback, which the admin domain and settlement cannot reach), `LPB_BATTERIES_URL`, `LPB_BATTERIES_TOKEN` (references `ENGINE_TOKEN`), `LPB_BATTERIES_GRANTS_TOKEN` (references `OPERATOR_TOKEN`), `LPB_DATABASE_URL` (references `clearinghouse-postgres`), `LPB_DISCOVERY_URL`, `LPB_SIGNER_URL` |
-| `engine` | `LPB_ROLE=work`, `LPB_AUTH`, `LPB_CLEARINGHOUSE_URL=http://clearinghouse.railway.internal:8080`, `LPB_CLEARINGHOUSE_TOKEN` and `LPB_CLEARINGHOUSE_TENANT_ID` (from onboarding), `LPB_SECRET_KEY`, `LPB_SIGNER_URL`, `LPB_DATABASE_URL` (references `engine-postgres`) |
+| `engine` | `LPB_ROLE=work`, `LPB_AUTH`, `LPB_CLEARINGHOUSE_URL` (the clearinghouse's public address, e.g. `https://clearing.pymthouse.com`), `LPB_SIGNER_URL` (the signer's public address), no `LPB_DISCOVERY_URL` (it reads the clearinghouse's runner list), `LPB_CLEARINGHOUSE_TOKEN` and `LPB_CLEARINGHOUSE_TENANT_ID` (from onboarding), `LPB_SECRET_KEY`, `LPB_SIGNER_URL`, `LPB_DATABASE_URL` (references `engine-postgres`) |
 
 **Signer key.** The signer keeps PymtHouse's Turnkey automation.
 - At each start, `signer-turnkey-bootstrap` exports the wallet account into a keystore under
@@ -54,3 +56,20 @@ Services refer to each other's variables, so each token is set once on `batterie
 3. Set the returned tenant id and `admin_key.token` on `engine` as `LPB_CLEARINGHOUSE_TENANT_ID` and
    `LPB_CLEARINGHOUSE_TOKEN`, then deploy the engine.
 4. The admin key is pymthouse's and settlement's `M4_ADMIN_TOKEN`.
+
+## Discovery
+
+One discovery service, on the clearinghouse side.
+
+- **builder-core** reads runners from one address, `LPB_DISCOVERY_URL`, in livepeer/node's
+  `/discovery` format.
+  - The clearinghouse points it at the private `discovery` service.
+  - A work engine leaves it unset. It then defaults to the clearinghouse's runner list,
+    `{LPB_CLEARINGHOUSE_URL}/v1/clearinghouse/discovery`, read with its tenant key.
+  - builder-core never calls the signer's `/discover-orchestrators`.
+- **The signer** answers `GET /discover-orchestrators` only when it is configured with sources.
+  - PymtHouse SDK clients (`livepeer_gateway.discover_orchestrators` with a signer URL) use that
+    route, so the signer polls the same discovery service.
+- **Workers**, ours in pymthouse-gateway and builders' own, need no discovery service. Every runner
+  list comes from one place, and a worker sees the runners the clearinghouse will pay for.
+

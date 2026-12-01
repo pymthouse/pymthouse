@@ -7,8 +7,8 @@ keystore under /run (never the volume), encrypted with a password made for
 this start. Without Turnkey, SIGNER_KEYSTORE_JSON and SIGNER_KEYSTORE_PASSWORD
 supply it. The account and RPC URL have no defaults.
 
-The signer only signs payments: discovery is the discovery service (D43), so
-the config has no Orchestrators list.
+With SIGNER_DISCOVERY_URL set, the signer also answers GET /discover-orchestrators
+from that discovery service, for SDK clients that find runners through it.
 """
 
 import json
@@ -152,6 +152,20 @@ def main() -> None:
     write_secret(secrets / "kafka-username", "producer")
     write_secret(secrets / "kafka-password", producer)
 
+    # SDK clients find runners through the signer (GET /discover-orchestrators), so the
+    # signer polls the same discovery service the clearinghouse reads. On Railway that is
+    # a private address, which needs a destination grant (fc00::/7 covers its ULAs).
+    discovery_url = os.environ.get("SIGNER_DISCOVERY_URL", "").strip()
+    discovery_lines: list[str] = []
+    if discovery_url:
+        http_url("SIGNER_DISCOVERY_URL", discovery_url)
+        grants = [g.strip() for g in os.environ.get("SIGNER_DISCOVERY_GRANTS", "").split(",") if g.strip()]
+        if any('"' in g or "\n" in g for g in grants):
+            sys.exit("SIGNER_DISCOVERY_GRANTS cannot contain quotes or newlines")
+        discovery_lines = [
+            f'Orchestrators = ["{discovery_url}"]',
+            "DiscoveryGrants = [" + ", ".join(f'"{g}"' for g in grants) + "]",
+        ]
     config_path = Path("/etc/signer.toml")
     config_path.write_text(
         "\n".join(
@@ -170,6 +184,7 @@ def main() -> None:
                 f'MaxBatchEV = "{batch_ev}"',
                 'AuthWebhookFile = "/run/secrets/webhook-url"',
                 'AuthWebhookHeadersFile = "/run/secrets/webhook-headers"',
+                *discovery_lines,
                 "",
                 "[Kafka]",
                 f'Broker = "kafka://{batteries_host}:9092"',
@@ -185,6 +200,8 @@ def main() -> None:
     )
     os.chmod(config_path, 0o600)
     print(f"signer account {account}", flush=True)  # noqa: T201
+    if discovery_lines:
+        print(f"signer discovery {discovery_url}", flush=True)  # noqa: T201
     # The outbox path is absolute. Migrate that file, not the default
     # events.sqlite under the data dir. Pre-deploy has no volume, so this runs
     # in the start container before livepeer-signer opens the outbox.

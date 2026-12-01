@@ -27,6 +27,12 @@ case "$SERVICE" in
   *) echo "unknown builder service: $SERVICE" >&2; exit 1 ;;
 esac
 
+# A service may live in another Railway project (the work engine runs in pymthouse-gateway).
+SERVICE_PROJECT="$(jq -r --arg s "$SERVICE" '.services[$s].projectId // empty' "$STACK")"
+if [[ -n "$SERVICE_PROJECT" ]]; then
+  PE_FLAGS="-p $SERVICE_PROJECT -e $ENV"
+fi
+
 REPO="$(jq -r '.builderCore.repo' "$STACK")"
 REF="${BUILDER_CORE_REF:-$(jq -r '.builderCore.ref' "$STACK")}"
 case "$REF" in
