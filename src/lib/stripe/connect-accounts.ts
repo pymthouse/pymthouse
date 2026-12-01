@@ -120,7 +120,8 @@ function isStripeSecretOrRestrictedKey(key: string): boolean {
   return key.startsWith("sk_") || key.startsWith("rk_");
 }
 
-function isStripeTestModeKey(key: string): boolean {
+/** Test-mode (sandbox) Stripe secret or restricted key. */
+export function isStripeTestModeKey(key: string): boolean {
   return key.startsWith("sk_test_") || key.startsWith("rk_test_");
 }
 
@@ -557,6 +558,11 @@ export async function createConnectedCheckoutSession(input: {
     addPaymentCheckoutFields(body, input);
   }
   addCheckoutMetadata(body, input.metadata);
+  if (mode === "payment" && input.metadata?.pymthouse_topup === "1") {
+    for (const [key, value] of Object.entries(input.metadata)) {
+      body.set(`payment_intent_data[metadata][${key}]`, value);
+    }
+  }
   const session = await stripeFormRequest<{ id?: string; url?: string }>({
     method: "POST",
     path: "/v1/checkout/sessions",

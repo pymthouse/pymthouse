@@ -7,6 +7,8 @@ import { withAdminGuardParams } from "@/lib/api-guards";
 import { createCorrelationId, writeAuditLog } from "@/lib/audit";
 import { parseAdminGrantBody } from "@/lib/billing/admin-grant-body";
 import { buildGrantIdempotencyKey } from "@/lib/billing/admin-grant-idempotency";
+import { m4BalanceAppProblem } from "@/lib/billing/m4-balance-problem";
+import { isM4BalanceApp } from "@/lib/clearinghouse/authority";
 import { grantAllowanceUsdMicros } from "@/lib/openmeter/grant-allowance";
 import { getPlatformDefaultApp } from "@/lib/platform-default-app";
 
@@ -76,6 +78,9 @@ export const POST = withAdminGuardParams<{ userId: string }>(
         },
         { status: 503 },
       );
+    }
+    if (await isM4BalanceApp(clientId)) {
+      return m4BalanceAppProblem(clientId);
     }
 
     const correlationId = createCorrelationId();

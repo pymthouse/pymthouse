@@ -11,6 +11,7 @@ import {
   type AutoTopUpRuntime,
 } from "@/lib/stripe/auto-topup";
 import { LEGACY_AUTO_TOP_UP_METADATA_FLAG } from "@/lib/stripe/legacy-auto-topup";
+import { PaymentRouteError } from "@/lib/clearinghouse/payment-routes";
 
 const GRANT_RESULT = {
   externalUserId: "eu_y",
@@ -56,6 +57,7 @@ function merchantRuntime(
     }),
     grantAllowanceUsdMicros: async () => GRANT_RESULT,
     resolveAppUserExternalId: async ({ externalUserId }) => externalUserId,
+    prepaidPaymentMetadata: async () => ({ pymthouse_credit_authority: "openmeter" }),
     ...overrides,
   };
 }
@@ -473,3 +475,90 @@ test("test-only auto-top-up hooks reject outside NODE_ENV=test", () => {
     }
   }
 });
+
+const M4_ROUTING = {
+  pymthouse_credit_authority: "m4",
+  m4_purpose: "end_user_prepaid",
+  m4_payer_id: "eu_payer",
+  m4_tenant_id: "tenant_1",
+  m4_actor_id: "actor_1",
+  m4_allocation_id: "alloc_1",
+};
+
+test("an M4 auto-top-up charges with the pinned route and leaves crediting to the webhook", async (t) => {
+  let charged: { metadata: Record<string, string> } | undefined;
+  let granted = false;
+  withRuntime(t, {
+    prepaidPaymentMetadata: async () => M4_ROUTING,
+    createConnectedOffSessionPaymentIntent: async (input) => {
+      charged = input as { metadata: Record<string, string> };
+      return { id: "pi_m4", status: "succeeded" };
+    },
+    grantAllowanceUsdMicros: async () => {
+      granted = true;
+      return GRANT_RESULT;
+    },
+  });
+
+  assert.deepEqual(await tryAutoTopUpIfEnabled(uniqueIds("m4")), {
+    status: "funding_pending",
+    paymentIntentId: "pi_m4",
+  });
+  for (const [key, value] of Object.entries(M4_ROUTING)) {
+    assert.equal(charged?.metadata[key], value, `metadata ${key}`);
+  }
+  assert.equal(granted, false, "an M4 charge never credits the OpenMeter balance");
+});
+
+test("an M4 auto-top-up that cannot be routed or priced never charges the card", async (t) => {
+  const cases: Array<[string, Partial<AutoTopUpRuntime>, { status: string; reason: string }]> = [
+    [
+      "unrouted user",
+      {
+        prepaidPaymentMetadata: async () => {
+          throw new PaymentRouteError("route_missing", "no route");
+        },
+      },
+      { status: "skipped", reason: "clearinghouse_route_missing" },
+    ],
+    [
+      "routing lookup failure",
+      {
+        prepaidPaymentMetadata: async () => {
+          throw new Error("database unavailable");
+        },
+      },
+      { status: "failed", reason: "credit_routing_failed" },
+    ],
+    [
+      "non-USD app",
+      {
+        prepaidPaymentMetadata: async () => M4_ROUTING,
+        getAppBillingConfig: async () => ({
+          billingMode: "merchant",
+          stripeConnectedAccountId: "acct_1",
+          defaultCurrency: "EUR",
+          applicationFeeBps: 0,
+        }),
+      },
+      { status: "skipped", reason: "unsupported_clearinghouse_currency" },
+    ],
+  ];
+  for (const [label, overrides, expected] of cases) {
+    let charges = 0;
+    __setAutoTopUpRuntimeForTests(
+      merchantRuntime({
+        ...overrides,
+        createConnectedOffSessionPaymentIntent: async () => {
+          charges += 1;
+          return { id: "pi_never", status: "succeeded" };
+        },
+      }),
+    );
+    __setTryAutoTopUpIfEnabledForTests(null);
+    assert.deepEqual(await tryAutoTopUpIfEnabled(uniqueIds(label.replaceAll(" ", "_"))), expected, label);
+    assert.equal(charges, 0, `${label} charged the card`);
+  }
+  t.after(() => __setAutoTopUpRuntimeForTests(null));
+});
+

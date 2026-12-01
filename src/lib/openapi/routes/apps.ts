@@ -184,6 +184,52 @@ registerMetadataRoutes([
   ],
 ]);
 
+defineRouteMetadata("put", userPath("/clearinghouse-route"), {
+  tags: [OPENAPI_TAGS.billing],
+  summary: "Register end-user clearinghouse route",
+  description:
+    "M2M Basic only. Registers (or replaces) the pre-provisioned M4 allocation this end user's " +
+    "prepaid top-ups fund on one Stripe plane. The tenant is the app's admin-bound M4 tenant for " +
+    "that plane (409 when the plane is unbound). M4 must confirm the actor holds `allocation_id` and it is not revoked " +
+    "(422 otherwise). A replacement affects only payments created afterwards.",
+  security: m2mSecurity,
+  request: {
+    params: z.object({ clientId, externalUserId }),
+    body: {
+      content: {
+        "application/json": {
+          schema: z
+            .object({
+              livemode: z.boolean().openapi({ description: "Stripe plane the route applies to." }),
+              actor_id: z.string().min(1).openapi({ description: "M4 actor id in the app's tenant." }),
+              allocation_id: z
+                .string()
+                .min(1)
+                .openapi({ description: "The actor's pre-provisioned (zero-amount) allocation." }),
+            })
+            .openapi("ClearinghouseRouteBody"),
+        },
+      },
+    },
+  },
+  responses: {
+    200: jsonSuccess,
+    ...builderErrorResponses,
+    409: {
+      description: "Plane not bound to an M4 tenant, or allocation already routes another payer",
+      content: { "application/json": { schema: OAuthErrorSchema } },
+    },
+    422: {
+      description: "Actor does not hold the allocation, or it is revoked",
+      content: { "application/json": { schema: OAuthErrorSchema } },
+    },
+    503: {
+      description: "M4 clearinghouse unavailable",
+      content: { "application/json": { schema: OAuthErrorSchema } },
+    },
+  },
+});
+
 defineRouteMetadata("get", userPath("/invoices/{invoiceId}/hosted-url"), {
   tags: [OPENAPI_TAGS.billing],
   summary: "Get end-user invoice hosted URL",

@@ -10,6 +10,7 @@
 import { getAppBillingConfig } from "@/lib/openmeter/billing-profiles";
 import { listOwnedPublicClientIds } from "@/lib/openmeter/customers";
 import { getProviderApp } from "@/lib/provider-apps";
+import type { StripeWebhookSecretKind } from "@/lib/stripe/webhook";
 
 export type TopUpClientOwnedByOwner = (
   clientId: string,
@@ -105,6 +106,33 @@ export async function topUpClientOwnedByOwner(
   }
   const owned = await listOwnedPublicClientIds(ownerUserId);
   return owned.includes(clientId);
+}
+
+/** Why a platform-signed owner top-up may not credit the owner's wallet. */
+export type OwnerTopUpDenial =
+  | "connect_account_event"
+  | "topup_requires_platform_secret"
+  | "owner_incomplete_metadata"
+  | "client_not_owned_by_owner";
+
+/**
+ * Tenancy decision for an owner-wallet top-up, without the HTTP answer: the
+ * event must be platform-signed, carry no Connect `account`, and `client_id`
+ * must belong to the owner. Null means allowed. Throws when ownership cannot
+ * be read (callers retry). The Stripe plane is the caller's decision.
+ */
+export async function ownerTopUpTenancyDenial(input: {
+  secretKind: StripeWebhookSecretKind;
+  account: string | null;
+  clientId: string;
+  ownerUserId: string;
+}): Promise<OwnerTopUpDenial | null> {
+  if (input.account) return "connect_account_event";
+  if (input.secretKind !== "platform") return "topup_requires_platform_secret";
+  const ownerUserId = input.ownerUserId.trim();
+  if (!ownerUserId || !input.clientId.trim()) return "owner_incomplete_metadata";
+  const owned = await topUpClientOwnedByOwner(input.clientId, ownerUserId);
+  return owned ? null : "client_not_owned_by_owner";
 }
 
 async function merchantConnectedAccountMatches(

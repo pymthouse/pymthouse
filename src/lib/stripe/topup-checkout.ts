@@ -22,7 +22,11 @@ import {
   getKonnectStripeBillingRefs,
   getStripeCustomerAppDataId,
 } from "@/lib/openmeter/stripe-customer-data";
-import { resolveStripePlatformSecretKeyOrNull } from "@/lib/stripe/connect-accounts";
+import { prepaidPaymentMetadata } from "@/lib/clearinghouse/payment-routes";
+import {
+  isStripeTestModeKey,
+  resolveStripePlatformSecretKeyOrNull,
+} from "@/lib/stripe/connect-accounts";
 
 export const TOP_UP_MIN_USD_MICROS = 1_000_000n; // $1.00
 export const TOP_UP_MAX_USD_MICROS = 10_000_000_000n; // $10,000.00
@@ -178,6 +182,13 @@ export async function createOwnerTopUpCheckoutSession(input: {
   if (!isHostedAdminClientAvailable()) {
     throw new Error("OpenMeter not configured");
   }
+  // Owner top-ups run on the platform key; its mode is the payment's plane.
+  const livemode = !isStripeTestModeKey(apiKey);
+  const creditRouting = await prepaidPaymentMetadata({
+    app: publicClientId,
+    payer: { ownerUserId },
+    livemode,
+  });
 
   const client = getHostedAdminClient();
   const publicClientIds = await listOwnedPublicClientIds(ownerUserId);
@@ -204,11 +215,15 @@ export async function createOwnerTopUpCheckoutSession(input: {
     "line_items[0][price_data][product_data][name]": "PymtHouse prepaid credits",
     "line_items[0][price_data][unit_amount]": amountCents,
     "line_items[0][quantity]": "1",
-    [`metadata[${TOP_UP_METADATA_FLAG}]`]: "1",
-    "metadata[owner_user_id]": ownerUserId,
-    "metadata[client_id]": publicClientId,
-    "metadata[amount_usd_micros]": input.amountUsdMicros.toString(),
   });
+  const metadata = {
+    [TOP_UP_METADATA_FLAG]: "1", owner_user_id: ownerUserId, client_id: publicClientId,
+    amount_usd_micros: input.amountUsdMicros.toString(), ...creditRouting,
+  };
+  for (const [key, value] of Object.entries(metadata)) {
+    body.set(`metadata[${key}]`, value);
+    body.set(`payment_intent_data[metadata][${key}]`, value);
+  }
   if (stripeCustomerId) {
     body.set("customer", stripeCustomerId);
   }

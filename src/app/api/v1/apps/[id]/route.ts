@@ -32,6 +32,7 @@ import {
   syncConfidentialWebGrantTypes,
   validateConfidentialWebShape,
 } from "@/lib/oidc/confidential-web";
+import { AppHasUnsettledPrepaidPayments } from "@/lib/clearinghouse/app-deletion";
 import { deleteDeveloperAppAndRelatedData } from "@/lib/delete-developer-app";
 import { billingPatternFromAllowedScopesString } from "@/lib/allowed-scopes";
 import { authenticateAppClient } from "@/lib/auth";
@@ -463,7 +464,14 @@ export async function DELETE(
     );
   }
 
-  await deleteDeveloperAppAndRelatedData(auth.app.id, auth.app.oidcClientId ?? null);
+  try {
+    await deleteDeveloperAppAndRelatedData(auth.app.id, auth.app.oidcClientId ?? null);
+  } catch (err) {
+    if (err instanceof AppHasUnsettledPrepaidPayments) {
+      return NextResponse.json({ error: err.message, code: err.code }, { status: 409 });
+    }
+    throw err;
+  }
 
   return new NextResponse(null, { status: 204 });
 }
