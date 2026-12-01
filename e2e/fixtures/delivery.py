@@ -16,7 +16,8 @@ from livepeer_builder.contracts import RunnerReply
 from livepeer_builder.errors import OperationExists, RunnerCallError
 from livepeer_builder.testing import runner, serve
 
-from flow import PUBLIC, api, balances, bearer
+from common import bearer, request as api
+from m4 import PUBLIC, balances
 from usage import TOPIC, authorize, wait_for_checkpoint
 
 APP = "e2e/delivery"

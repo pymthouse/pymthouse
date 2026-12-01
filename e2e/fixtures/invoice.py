@@ -1,138 +1,113 @@
-"""Exercise a USD 7 sandbox usage invoice through the verified settlement webhooks."""
+"""Usage invoices through settlement's M4 grant refill: the main $7 invoice and its failure scenarios.
 
-import base64
-import hashlib
-import hmac
-import json
-import re
-import time
-from decimal import Decimal
-from urllib.error import HTTPError, URLError
-from urllib.parse import quote, urlencode
-from urllib.request import Request, urlopen
+The OpenMeter customer carries the `m4_grant_id` binding; the worker freezes it on the Stripe draft at
+the draft/issuing hooks, and a paid invoice refills that grant (never an allocation) under
+`invoice-grant:v1:sbx:om:<invoice id>`.
+"""
 from uuid import uuid4
 
+import m4_proxy
+import settlement as s
+from common import eventually, say
+from m4 import Ledger, M4Admin
 
-def request(url, data=None, headers=None):
-    req = Request(url, data=data, headers=headers or {})
+GRANT_TOP_UP = "/grant/top-up"
+
+
+def ledger(ctx):
+    return Ledger(M4Admin(ctx["admin"], ctx["tenant"]), ctx["actor"])
+
+
+def refill_ref(invoice_id):
+    return f"invoice-grant:v1:sbx:om:{invoice_id}"
+
+
+def grant_calls(invoice_id):
+    return [e for e in m4_proxy.requests_log()
+            if e["path"].endswith(GRANT_TOP_UP) and e["operation_ref"] == refill_ref(invoice_id)]
+
+
+def paid_invoice(ctx):
+    s.load_customer(ctx["om_customer"], ctx["tenant"])
+    book = ledger(ctx)
+    before = book.take()
+    invoice_id, stripe_id = s.issue(ctx, ctx["om_customer"], 700, expect_grant=ctx["tenant"])
+    book.expect(before, "issued invoice")
+    paid_event = s.stripe_event("invoice.paid", s.take_payment(ctx, stripe_id))
+    step = s.processed("stripe", "payment_status")
+    s.deliver(ctx, "stripe", paid_event)
+    step.wait()
+    if s.invoice(invoice_id)["status"] != "paid":
+        raise AssertionError("Stripe's paid event did not mark the OpenMeter invoice paid")
+    book.expect(before, "paid invoice", total=7, unallocated=7)
+    paid_notice = s.openmeter_event("invoice.updated", s.invoice(invoice_id))
+    step = s.processed("openmeter", "grant_refill")
+    s.deliver(ctx, "openmeter", paid_notice)
+    step.wait()
+    book.expect(before, "OpenMeter paid notification", total=7, unallocated=7)
+    for source, event in (("stripe", paid_event), ("openmeter", paid_notice)):
+        step = s.duplicate(source)
+        s.deliver(ctx, source, event)
+        step.wait()
+        book.expect(before, source + " replay", total=7, unallocated=7)
+    calls = grant_calls(invoice_id)
+    if len(calls) != 2 or any(e["status"] != 204 for e in calls):
+        raise AssertionError(f"Expected the Stripe event and the notification to send one ref twice: {calls}")
+    say("PASS paid $7 invoice: grant froze on the Stripe draft, refilled the grant only (+$7 unallocated) "
+        "once across the Stripe event, the OpenMeter notification and both replays.")
+
+
+def refill_outage(ctx):
+    customer = "om-customer-outage-" + uuid4().hex[:8]
+    s.load_customer(customer, ctx["tenant"])
+    book = ledger(ctx)
+    invoice_id, stripe_id = s.issue(ctx, customer, 500, expect_grant=ctx["tenant"])
+    before = book.take()
+    paid_event = s.stripe_event("invoice.paid", s.take_payment(ctx, stripe_id))
+    m4_proxy.refuse_all()
     try:
-        with urlopen(req, timeout=12) as response:
-            return response.read()
-    except HTTPError as exc:
-        raise RuntimeError(f"{req.get_method()} {url}: HTTP {exc.code}") from exc
+        parked = s.dead_lettered("stripe", "retry_exhausted")
+        s.deliver(ctx, "stripe", paid_event)
+        parked.wait(120)
+    finally:
+        m4_proxy.restore()
+    if s.invoice(invoice_id)["status"] != "paid":
+        raise AssertionError("The paid transition should land even though the refill could not")
+    if not grant_calls(invoice_id) or any(e["status"] is not None for e in grant_calls(invoice_id)):
+        raise AssertionError("Expected only refused refill attempts while M4 was unreachable")
+    book.expect(before, "refill dead-lettered")
+    # The sweep replays paid invoices older than SETTLEMENT_RECONCILE_MIN_AGE (10 minutes). Watch two
+    # sweeps leave the fresh invoice alone, then age it past the window instead of waiting.
+    s.Counter("settlement_reconcile_sweeps_total", outcome="ok").wait(30, by=2)
+    book.expect(before, "fresh invoice left to its minimum age")
+    s.backdate(invoice_id, 15 * 60)
+    s.Counter("settlement_m4_grant_refills_total", outcome="refilled").wait(30)
+    book.expect(before, "sweep refilled the dead-lettered invoice", total=5, unallocated=5)
+    s.Counter("settlement_reconcile_sweeps_total", outcome="ok").wait(30, by=2)
+    book.expect(before, "later sweeps", total=5, unallocated=5)
+    applied = [e for e in grant_calls(invoice_id) if e["status"] == 204]
+    if len(applied) < 2:
+        raise AssertionError(f"Expected later sweeps to replay the refill ref: {applied}")
+    say(f"PASS refill outage: the paid event was dead-lettered while M4 was unreachable; after restore the "
+        f"sweep refilled the grant $5 once, and {len(applied) - 1} later replays of the same ref moved nothing.")
 
 
-def as_json(value):
-    return json.dumps(value, separators=(",", ":")).encode()
-
-
-def stripe_form(path, fields, ctx, account, key):
-    body = request("http://stripefake:12111/v1/" + path, urlencode(fields).encode(), {
-        "Content-Type": "application/x-www-form-urlencoded",
-        "Authorization": "Bearer " + ctx["stripe_key"],
-        "Idempotency-Key": key,
-        "Stripe-Account": account,
-    })
-    return json.loads(body)
-
-
-def paid_invoice(ctx, suffix):
-    invoice_id = "usage-" + suffix
-    account = "acct_e2e_invoice"
-    customer = stripe_form("customers", {"metadata[openmeter_customer_id]": ctx["om_customer"]},
-                           ctx, account, "customer-" + suffix)
-    invoice = stripe_form("invoices", {"customer": customer["id"], "currency": "usd",
-                          "metadata[openmeter_invoice_id]": invoice_id}, ctx, account, "invoice-" + suffix)
-    stripe_id = invoice["id"]
-    stripe_form("invoiceitems", {"customer": customer["id"], "invoice": stripe_id, "amount": 700,
-                "currency": "usd", "description": "Local signed-ticket usage"}, ctx, account, "line-" + suffix)
-    stripe_form("invoices/" + stripe_id, {"application_fee_amount": 35}, ctx, account, "fee-" + suffix)
-    # In manual-delivery mode stripefake opens a draft on first finalize and takes payment on the next.
-    for stage in ("open", "pay"):
-        invoice = stripe_form(f"invoices/{stripe_id}/finalize", {}, ctx, account, stage + "-" + suffix)
-    if (invoice["status"], invoice["amount_paid"], invoice["application_fee_amount"]) != ("paid", 700, 35):
-        raise RuntimeError("stripefake did not record the gross USD 7 payment and USD 0.35 fee")
-    om_invoice = {
-        "id": invoice_id, "currency": "USD", "status": "payment_processing",
-        "statusDetails": {"extendedStatus": "payment_processing.pending"},
-        "customer": {"id": ctx["om_customer"]}, "totals": {"total": "7.00"},
-        "externalIds": {"invoicing": stripe_id},
-        "metadata": {"stripe_livemode": "false", "stripe_charge_model": "direct",
-                     "stripe_connect_account_id": account, "m4_grant_id": ctx["tenant"]},
-    }
-    request("http://openmeter:8888/_fixture/invoices", as_json(om_invoice), {"Content-Type": "application/json"})
-    stripe_event = {"id": "evt_" + suffix, "type": "invoice.paid", "livemode": False, "account": account,
-                    "data": {"object": {**invoice, "object": "invoice"}}}
-    om_event = {"id": "om-event-" + suffix, "type": "invoice.updated", "data": om_invoice}
-    return stripe_event, om_event
-
-
-def deliver(ctx, source, event):
-    body = as_json(event)
-    ts = str(int(time.time()))
-    headers = {"Content-Type": "application/json"}
-    if source == "stripe":
-        signature = hmac.new(ctx["settlement_secret"].encode(), ts.encode() + b"." + body, hashlib.sha256)
-        headers["Stripe-Signature"] = f"t={ts},v1={signature.hexdigest()}"
-        path = "stripe/sandbox"
-    else:
-        key = base64.b64decode(ctx["om_secret"].removeprefix("whsec_"), validate=True)
-        signed = f"{event['id']}.{ts}.".encode() + body
-        signature = hmac.new(key, signed, hashlib.sha256).digest()
-        headers.update({"webhook-id": event["id"], "webhook-timestamp": ts,
-                        "webhook-signature": "v1," + base64.b64encode(signature).decode()})
-        path = "openmeter"
-    request("http://producer:8080/webhooks/" + path, body, headers)
-
-
-def processed(source, duplicate):
-    text = request("http://m4:8181/metrics").decode()
-    counter = "settlement_duplicates_dropped_total" if duplicate else "settlement_events_processed_total"
-    for line in text.splitlines():
-        if line.startswith(counter + "{"):
-            labels = dict(re.findall(r'(\w+)="([^"]*)"', line.partition("}")[0]))
-            if labels.get("source") == source and (duplicate or
-               (labels.get("handler") == "payment_status" and labels.get("outcome") == "ok")):
-                return int(float(line.rsplit(" ", 1)[-1]))
-    return 0
-
-
-def await_worker(source, duplicate, before, timeout=90):
-    end = time.monotonic() + timeout
-    while time.monotonic() < end:
-        try:
-            if processed(source, duplicate) > before:
-                return
-        except (OSError, URLError):
-            pass
-        time.sleep(0.4)
-    state = "deduplicate" if duplicate else "settle"
-    raise RuntimeError(f"settlement worker did not {state} the {source} event within {timeout}s")
-
-
-def balances(ctx):
-    base = "http://m4:8080/v1/clearinghouse"
-    headers = {"Authorization": "Bearer " + ctx["tenant_token"]}
-    grant = json.loads(request(base + "/grant", headers=headers))
-    actor = quote(ctx["actor"], safe="")
-    allocation = json.loads(request(f"{base}/actors/{actor}/allocation", headers=headers))
-    if grant["tenant_id"] != ctx["tenant"] or allocation["allocation_id"] != ctx["allocation"]:
-        raise RuntimeError("M4 returned a different tenant or allocation")
-    values = [grant["total"], grant["unallocated"]] + [allocation["allowance"][k] for k in ("granted", "spent", "available")]
-    if not all(value and value["currency"] == "USD" for value in values):
-        raise RuntimeError("M4 has no USD balance for the invoice fixture")
-    return tuple(Decimal(value["amount"]) for value in values)
-
-
-def exercise_invoice(ctx):
-    before = balances(ctx)
-    stripe, meter = paid_invoice(ctx, uuid4().hex)
-    for duplicate in (False, True):
-        for source, event in (("stripe", stripe), ("openmeter", meter)):
-            counter = processed(source, duplicate)
-            deliver(ctx, source, event)
-            await_worker(source, duplicate, counter)
-            after = balances(ctx)
-            if after != (before[0] + 7, before[1] + 7, *before[2:]):
-                raise AssertionError(f"{source} invoice balances: {before} -> {after}")
-    print("PASS paid invoice added USD 7 to the grant, preserved the allocation, and replayed once per source")
+def invoice_crossover(ctx):
+    customer = "om-customer-crossover-" + uuid4().hex[:8]
+    s.load_customer(customer, ctx["tenant"])
+    invoice_id = "usage-" + uuid4().hex
+    s.load_invoice(invoice_id, customer, 700, extended="payment_processing.pending")
+    book = ledger(ctx)
+    before = book.take()
+    event = s.stripe_event("invoice.paid", {
+        "id": "in_" + uuid4().hex[:16], "status": "paid", "currency": "usd", "amount_paid": 700,
+        "metadata": {"openmeter_invoice_id": invoice_id, "pymthouse_topup": "1"}})
+    refused = s.dead_lettered("stripe", "m4_prepaid_crossover")
+    s.deliver(ctx, "stripe", event)
+    refused.wait()
+    eventually(lambda: s.invoice(invoice_id)["status"] == "payment_processing", 5, "invoice to stay unpaid")
+    book.expect(before, "settlement crossover")
+    if grant_calls(invoice_id):
+        raise AssertionError("A refused crossover must not reach M4")
+    say("PASS crossover into settlement: a Stripe invoice event carrying pymthouse_topup was dead-lettered "
+        "as m4_prepaid_crossover; the invoice stayed unpaid and no money moved.")

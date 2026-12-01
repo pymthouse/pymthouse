@@ -4,13 +4,14 @@ import json
 import re
 import secrets
 import time
-from urllib.error import HTTPError, URLError
+from urllib.error import URLError
 from urllib.request import urlopen
 from uuid import uuid4
 
 from kafka import KafkaProducer
 
-from flow import PUBLIC, api, balances, bearer
+from common import HttpStatus, request as api, say
+from m4 import M4Admin, balances
 
 TOPIC = "livepeer-signing"
 CHARGE = Decimal("2")
@@ -30,7 +31,7 @@ def verify_signer():
         try:
             proof = api("http://batteries:8937/sign-orchestrator-info", {})
             break
-        except HTTPError:
+        except HttpStatus:
             raise
         except URLError as error:
             if time.monotonic() >= deadline:
@@ -126,9 +127,9 @@ def exercise_usage(ctx):
     expected = (before[0], before[1], before[2] - CHARGE, before[3] + CHARGE)
     if after != expected:
         raise AssertionError(f"Expected exactly one $2 debit {expected}, got {after}")
-    usage = api(PUBLIC + "/v1/clearinghouse/usage", headers=bearer(ctx["tenant_token"]))
-    applied = [row for row in usage["items"] if row["event_id"] == event_id and row["status"] == "applied"]
+    usage = M4Admin(ctx["admin"], ctx["tenant"]).usage()
+    applied = [row for row in usage if row["event_id"] == event_id and row["status"] == "applied"]
     if (len(applied) != 1 or applied[0]["allocation_id"] != ctx["allocation"] or
             applied[0]["payment_session_id"] != auth_id or Decimal(applied[0]["computed_fee_usd"]) != CHARGE):
         raise AssertionError("Tenant usage does not contain the matching $2 applied ticket")
-    print(f"Verified local signer signature. Simulated $2 ticket consumed and replayed: actor {after[2]} USD, spent {after[3]} USD.")
+    say(f"PASS verified local signer signature. Simulated $2 ticket consumed and replayed: actor {after[2]} USD, spent {after[3]} USD.")
