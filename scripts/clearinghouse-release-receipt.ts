@@ -54,9 +54,14 @@ async function main() {
   console.log("released:", { state: released.state, nextAttemptAt: released.nextAttemptAt, lastError: released.lastError });
 }
 
+function describeError(err: unknown): unknown {
+  if (err instanceof ReceiptReleaseError) return `${err.code}: ${err.message}`;
+  return err instanceof Error ? err.message : err;
+}
+
 main()
   .catch((err) => {
-    console.error(err instanceof ReceiptReleaseError ? `${err.code}: ${err.message}` : err instanceof Error ? err.message : err);
+    console.error(describeError(err));
     process.exitCode = 1;
   })
   .finally(() => closeDb());

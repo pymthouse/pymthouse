@@ -42,30 +42,23 @@ export async function POST(
     if (error instanceof M4BalanceAppError) {
       return NextResponse.json({ error: error.message, code: error.code }, { status: 409 });
     }
-    const message = error instanceof Error ? error.message : "Settlement failed";
     console.error("[onramp/sessions/settle] failed:", error);
-
-    if (message.includes("not found")) {
-      return NextResponse.json({ error: message }, { status: 404 });
-    }
-    if (message.includes("not completed") || message.includes("transaction pending")) {
-      return NextResponse.json({ error: message }, { status: 409 });
-    }
-    if (
-      message.includes("cancelled") ||
-      message.includes("failed") ||
-      message.includes("transaction cancelled") ||
-      message.includes("transaction failed")
-    ) {
-      return NextResponse.json({ error: message }, { status: 422 });
-    }
-    if (message.includes("Missing required env")) {
-      return NextResponse.json({ error: message }, { status: 503 });
-    }
-    if (message.includes("OpenMeter not configured")) {
-      return NextResponse.json({ error: message }, { status: 503 });
-    }
-
-    return NextResponse.json({ error: message }, { status: 502 });
+    const message = error instanceof Error ? error.message : "Settlement failed";
+    return NextResponse.json({ error: message }, { status: settleFailureStatus(message) });
   }
+}
+
+/** Settlement failures by message fragment, checked in order; anything else is 502. */
+const SETTLE_FAILURE_STATUS: ReadonlyArray<readonly [status: number, fragments: readonly string[]]> = [
+  [404, ["not found"]],
+  [409, ["not completed", "transaction pending"]],
+  [422, ["cancelled", "failed"]],
+  [503, ["Missing required env", "OpenMeter not configured"]],
+];
+
+function settleFailureStatus(message: string): number {
+  const match = SETTLE_FAILURE_STATUS.find(([, fragments]) =>
+    fragments.some((fragment) => message.includes(fragment)),
+  );
+  return match ? match[0] : 502;
 }

@@ -103,7 +103,7 @@ async function readDetail(response: Response): Promise<{ detail: string; code?: 
   try {
     const body = JSON.parse(text) as { error?: unknown; code?: unknown };
     return {
-      detail: `HTTP ${response.status}: ${String(body.error ?? text)}`.slice(0, DETAIL_MAX),
+      detail: `HTTP ${response.status}: ${typeof body.error === "string" ? body.error : text}`.slice(0, DETAIL_MAX),
       code: typeof body.code === "string" ? body.code : undefined,
     };
   } catch {
@@ -232,8 +232,7 @@ export async function fundAllocation(
   if (!(result instanceof Response)) return result;
   const allocation = await allocationAnswer(result);
   if (
-    !allocation ||
-    allocation.tenantId !== tenantId ||
+    allocation?.tenantId !== tenantId ||
     allocation.actorId !== actorId ||
     allocation.allocationId !== expectedAllocationId
   ) {

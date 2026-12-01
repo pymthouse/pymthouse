@@ -13,7 +13,7 @@ import { db } from "@/db/index";
 import { developerApps, oidcClients, type BalanceAuthority } from "@/db/schema";
 import { createAsyncTtlCache, resolveCacheTtlSeconds } from "@/lib/async-ttl-cache";
 
-export type { BalanceAuthority };
+export type { BalanceAuthority } from "@/db/schema";
 
 export type AppBalanceBinding = {
   appId: string;

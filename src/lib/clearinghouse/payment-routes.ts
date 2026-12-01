@@ -31,7 +31,7 @@ import {
 } from "@/lib/clearinghouse/prepaid-metadata";
 import { stampM4GrantOnPayerCustomer } from "@/lib/openmeter/m4-grant-metadata";
 
-export { OWNER_PAYER_PREFIX };
+export { OWNER_PAYER_PREFIX } from "@/lib/clearinghouse/prepaid-metadata";
 
 export type PaymentRoute = {
   appId: string;
@@ -280,7 +280,7 @@ export async function prepaidPaymentMetadata(
   deps: CheckoutRouteDeps = defaultCheckoutDeps,
 ): Promise<Record<string, string>> {
   const binding = await deps.loadBinding(input.app);
-  if (!binding || binding.authority !== "m4") {
+  if (binding?.authority !== "m4") {
     return openMeterPrepaidMetadata();
   }
   let pinned: PinnedRoute;

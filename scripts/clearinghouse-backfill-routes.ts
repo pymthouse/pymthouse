@@ -45,7 +45,7 @@ function readEntries(file: string): Entry[] {
       typeof e.actorId !== "string" ||
       typeof e.allocationId !== "string"
     ) {
-      throw new Error(`Entry ${index} needs externalUserId, livemode, actorId and allocationId`);
+      throw new TypeError(`Entry ${index} needs externalUserId, livemode, actorId and allocationId`);
     }
     return e as Entry;
   });

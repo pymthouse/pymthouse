@@ -53,7 +53,7 @@ export function memoryReceiptStore(): ReceiptStore & { rows: Map<string, Prepaid
     },
     async transition(key, from, patch, now) {
       const row = rows.get(keyOf(key));
-      if (!row || row.state !== from) return null;
+      if (row?.state !== from) return null;
       Object.assign(row, patch, { updatedAt: now });
       return copy(row);
     },

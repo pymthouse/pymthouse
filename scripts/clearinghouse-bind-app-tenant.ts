@@ -85,9 +85,9 @@ async function main() {
     return;
   }
   const updated = await setAppBalanceBinding(current.appId, {
-    ...(args.live !== undefined ? { live: args.live } : {}),
-    ...(args.sandbox !== undefined ? { sandbox: args.sandbox } : {}),
-    ...(args.authority !== undefined ? { authority: args.authority } : {}),
+    ...(args.live === undefined ? {} : { live: args.live }),
+    ...(args.sandbox === undefined ? {} : { sandbox: args.sandbox }),
+    ...(args.authority === undefined ? {} : { authority: args.authority }),
   });
   console.log("updated:", updated);
 }

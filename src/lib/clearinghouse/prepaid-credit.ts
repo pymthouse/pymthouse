@@ -142,32 +142,51 @@ export async function holdPrepaidPayment(
 
 /** Advance a receipt the caller has leased. Used by the webhook and by reconcile. */
 export async function advanceReceipt(leased: PrepaidReceipt, deps: CreditDeps = defaultCreditDeps): Promise<CreditOutcome> {
+  if (SETTLED_STATES.has(leased.state)) {
+    return outcomeOf(leased);
+  }
   let receipt = leased;
-  if (receipt.state === "completed" || receipt.state === "needs_operator" || receipt.state === "held") {
-    return outcomeOf(receipt);
-  }
-  const endUser = receipt.purpose === "end_user_prepaid";
-
   if (!receipt.grantAppliedAt) {
-    if (endUser) {
-      const refusal = await verifyAllocation(receipt, deps);
-      if (refusal) return fail(receipt, refusal, deps);
-    }
-    const grant = await deps.m4.fundGrant(receipt.tenantId, receipt.amountUsdMicros, grantOperationRef(receipt));
-    if (grant.kind !== "applied") return fail(receipt, grant, deps);
-    const now = deps.now();
-    const next = await move(
-      receipt,
-      endUser
-        ? { state: "grant_applied", grantAppliedAt: now, lastError: null, nextAttemptAt: addMs(now, RECONCILE_GRACE_MS) }
-        : { state: "completed", grantAppliedAt: now, completedAt: now, lastError: null, nextAttemptAt: null, leaseExpiresAt: null },
-      deps,
-    );
-    if (!next || !endUser) return next ? outcomeOf(next) : lostRace(receipt, deps);
-    receipt = next;
+    const step = await runGrantLeg(receipt, deps);
+    if ("outcome" in step) return step.outcome;
+    receipt = step.receipt;
   }
+  return runAllocationLeg(receipt, deps);
+}
 
-  if (!endUser || !receipt.actorId || !receipt.allocationId) {
+/** States a lease never advances: done, or waiting for an operator. */
+const SETTLED_STATES: ReadonlySet<PrepaidReceipt["state"]> = new Set(["completed", "needs_operator", "held"]);
+
+/**
+ * Fund the grant. A grant-only receipt completes here; an end-user receipt
+ * checkpoints `grant_applied` and goes on to its allocation leg.
+ */
+async function runGrantLeg(
+  receipt: PrepaidReceipt,
+  deps: CreditDeps,
+): Promise<{ receipt: PrepaidReceipt } | { outcome: CreditOutcome }> {
+  const endUser = receipt.purpose === "end_user_prepaid";
+  if (endUser) {
+    const refusal = await verifyAllocation(receipt, deps);
+    if (refusal) return { outcome: await fail(receipt, refusal, deps) };
+  }
+  const grant = await deps.m4.fundGrant(receipt.tenantId, receipt.amountUsdMicros, grantOperationRef(receipt));
+  if (grant.kind !== "applied") return { outcome: await fail(receipt, grant, deps) };
+  const now = deps.now();
+  const next = await move(
+    receipt,
+    endUser
+      ? { state: "grant_applied", grantAppliedAt: now, lastError: null, nextAttemptAt: addMs(now, RECONCILE_GRACE_MS) }
+      : { state: "completed", grantAppliedAt: now, completedAt: now, lastError: null, nextAttemptAt: null, leaseExpiresAt: null },
+    deps,
+  );
+  if (!next) return { outcome: await lostRace(receipt, deps) };
+  return endUser ? { receipt: next } : { outcome: outcomeOf(next) };
+}
+
+/** Fund the end user's allocation, after the grant leg has applied. */
+async function runAllocationLeg(receipt: PrepaidReceipt, deps: CreditDeps): Promise<CreditOutcome> {
+  if (receipt.purpose !== "end_user_prepaid" || !receipt.actorId || !receipt.allocationId) {
     // A grant-only receipt completes with its grant checkpoint, and the
     // schema requires an allocation on every end-user receipt.
     throw new Error("Prepaid receipt has no allocation leg to run");
