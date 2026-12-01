@@ -192,7 +192,8 @@ def resume(args, stripe):
     if not ctx.get("dev_seeded"):
         raise RuntimeError(f"{stack.project} was not fully seeded; remove it with `python e2e/dev.py down`")
     CURRENT.write_text(stack.project, encoding="utf-8")
-    ctx.merge(listener_secrets(stripe))
+    # Only the CLI's secret can change (a new `stripe login`); the platform secret stays the one generated.
+    ctx.merge({"stripe_secret": stripe.webhook_secret()})
     write_service_env(ctx, directory, stripe)
     livepeer = "livepeer" in stack.profiles
     if not stack.running():  # a kept project still running holds its own ports
