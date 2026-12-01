@@ -1,0 +1,4 @@
+*
+!fixtures
+!fixtures/**
+**/__pycache__

@@ -1,0 +1,18 @@
+{
+  "batteries": [
+    "livepeer/clearinghouse-batteries",
+    "03bc9fb5e15b073e68986ec0261e68d7ecd9598b"
+  ],
+  "m4": [
+    "pymthouse/livepeer-builder-core",
+    "ad8fa3771fa0f2c3ebcc6c0a303d5f2168768f87"
+  ],
+  "builder": [
+    "pymthouse/pymthouse",
+    "17fe158d848b926bed56335c92a52fa00db1a003"
+  ],
+  "settlement": [
+    "pymthouse/settlement",
+    "5f7162d8060eeb8185cf829dbf263ad9f4f6b46e"
+  ]
+}
