@@ -16,8 +16,12 @@
     "pymthouse-signer-test-preview-only"
   ],
   "services": {
-    "kafka": { "kind": "image" },
-    "openmeter-collector": { "kind": "image" },
+    "kafka": {
+      "kind": "image"
+    },
+    "openmeter-collector": {
+      "kind": "image"
+    },
     "pymthouse": {
       "kind": "repo",
       "manifest": "deploy/pymthouse/railway.json",
@@ -26,7 +30,10 @@
     "pymthouse-signer-test": {
       "kind": "repo",
       "manifest": "deploy/pymthouse-signer-test/railway.json",
-      "environments": ["preview", "production"],
+      "environments": [
+        "preview",
+        "production"
+      ],
       "description": "A/B 'latest' remote signer DMZ, deployed in both preview and production. Same webhook/OIDC/Kafka and signing identity as pymthouse (the 'stable' signer); LIVEPEER_IMAGE matches the prod Dockerfile default. Entrypoint defaults BYOC_PER_CAP_PRICING=on for this service name. Apps opt in via LATEST_SIGNER_APPS on the Next app.",
       "livepeerImage": "livepeer/go-livepeer:0.9.3",
       "byocPerCapPricing": true
@@ -34,10 +41,49 @@
     "pymthouse-signer-test-preview-only": {
       "kind": "repo",
       "manifest": "deploy/pymthouse-signer-test-preview-only/railway.json",
-      "environments": ["preview"],
+      "environments": [
+        "preview"
+      ],
       "description": "Preview-only A/B signer DMZ. Shares pymthouse signing identity; must receive the same ETH_RPC_URL / OIDC / webhook env as other signers via railway-apply-stack-env.sh. Never deploy to production.",
       "livepeerImage": "livepeer/go-livepeer:0.9.3",
       "byocPerCapPricing": true
+    },
+    "batteries": {
+      "kind": "builder",
+      "manifest": "deploy/builder/batteries/railway.json",
+      "description": "Clearinghouse Batteries v0.0.3: grants, allocations, the signer's authorize webhook and its Kafka."
+    },
+    "signer": {
+      "kind": "builder",
+      "manifest": "deploy/builder/signer/railway.json",
+      "description": "livepeer/node v1.0.7 remote signer, keyed from the Turnkey wallet. Public at signer.pymthouse.com."
+    },
+    "discovery": {
+      "kind": "builder",
+      "manifest": "deploy/builder/discovery/railway.json",
+      "description": "On-chain orchestrator discovery for the clearinghouse."
+    },
+    "clearinghouse": {
+      "kind": "builder",
+      "manifest": "deploy/builder/engine/railway.json",
+      "description": "builder-core, LPB_ROLE=clearinghouse. Public listener clearing.pymthouse.com (8080), private admin listener 8081."
+    },
+    "engine": {
+      "kind": "builder",
+      "manifest": "deploy/builder/engine/railway.json",
+      "description": "builder-core, LPB_ROLE=work: the enterprise job execution API at router.pymthouse.com."
     }
-  }
+  },
+  "builderCore": {
+    "repo": "pymthouse/livepeer-builder-core",
+    "ref": "ad8fa3771fa0f2c3ebcc6c0a303d5f2168768f87",
+    "note": "bridge/m4-integration: upstream releases/m4 + #204 + the conditional top-up and the work role's allot route"
+  },
+  "builderDeployOrder": [
+    "batteries",
+    "signer",
+    "discovery",
+    "clearinghouse",
+    "engine"
+  ]
 }

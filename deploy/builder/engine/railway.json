@@ -1,0 +1,18 @@
+{
+  "$schema": "https://railway.app/railway.schema.json",
+  "build": {
+    "builder": "DOCKERFILE",
+    "dockerfilePath": "deploy/builder/engine/Dockerfile"
+  },
+  "deploy": {
+    "numReplicas": 1,
+    "sleepApplication": false,
+    "restartPolicyType": "ALWAYS",
+    "restartPolicyMaxRetries": 10,
+    "preDeployCommand": [
+      "python3 -u /usr/local/bin/entrypoint.py migrate"
+    ],
+    "healthcheckPath": "/livez",
+    "healthcheckTimeout": 300
+  }
+}
