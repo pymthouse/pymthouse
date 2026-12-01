@@ -20,7 +20,7 @@ import {
   PaymentRouteError,
   prepaidPaymentMetadata,
 } from "@/lib/clearinghouse/payment-routes";
-import { CREDIT_AUTHORITY_KEY } from "@/lib/clearinghouse/prepaid-metadata";
+import { CREDIT_AUTHORITY_FIELD } from "@/lib/clearinghouse/prepaid-metadata";
 import { sanitizeForLog } from "@/lib/sanitize-for-log";
 import {
   createConnectedOffSessionPaymentIntent,
@@ -320,7 +320,7 @@ async function executeEnabledAutoTopUp(input: {
     return { status: "failed", reason: "credit_routing_failed" };
   }
   const currency = (billingConfig.defaultCurrency ?? "usd").toLowerCase();
-  const m4Charge = routing[CREDIT_AUTHORITY_KEY] === "m4";
+  const m4Charge = routing[CREDIT_AUTHORITY_FIELD] === "m4";
   if (m4Charge && currency !== "usd") {
     return { status: "skipped", reason: "unsupported_clearinghouse_currency" };
   }

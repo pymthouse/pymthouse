@@ -10,7 +10,8 @@ import type { PrepaidPurpose } from "@/lib/clearinghouse/receipts";
 /** Payer id prefix for an owner wallet: `owner:<users.id>`. */
 export const OWNER_PAYER_PREFIX = "owner:";
 
-export const CREDIT_AUTHORITY_KEY = "pymthouse_credit_authority";
+/** Metadata field naming the ledger a prepaid payment credits: `openmeter` or `m4`. */
+export const CREDIT_AUTHORITY_FIELD = "pymthouse_credit_authority";
 export const M4_METADATA = {
   purpose: "m4_purpose",
   payerId: "m4_payer_id",
@@ -29,12 +30,12 @@ export type PinnedRoute = {
 };
 
 export function openMeterPrepaidMetadata(): Record<string, string> {
-  return { [CREDIT_AUTHORITY_KEY]: "openmeter" };
+  return { [CREDIT_AUTHORITY_FIELD]: "openmeter" };
 }
 
 export function m4PrepaidMetadata(route: PinnedRoute): Record<string, string> {
   const metadata: Record<string, string> = {
-    [CREDIT_AUTHORITY_KEY]: "m4",
+    [CREDIT_AUTHORITY_FIELD]: "m4",
     [M4_METADATA.purpose]: route.purpose,
     [M4_METADATA.payerId]: route.payerId,
     [M4_METADATA.tenantId]: route.tenantId,

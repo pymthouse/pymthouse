@@ -11,7 +11,7 @@
  */
 import { InvalidPayment } from "@/lib/clearinghouse/errors";
 import {
-  CREDIT_AUTHORITY_KEY,
+  CREDIT_AUTHORITY_FIELD,
   M4_METADATA,
   OWNER_PAYER_PREFIX,
 } from "@/lib/clearinghouse/prepaid-metadata";
@@ -118,7 +118,7 @@ export function parseM4Prepaid(raw: string, livemode: boolean): ParsedPrepaid | 
   if (!object || !meta) return null;
   if (meta.pymthouse_topup !== "1" && !isLegacyAutoTopUpPaymentIntentMetadata(meta)) return null;
   // Absent (created before the cutover) or "openmeter": the legacy handlers own it.
-  if (meta[CREDIT_AUTHORITY_KEY] !== "m4") return null;
+  if (meta[CREDIT_AUTHORITY_FIELD] !== "m4") return null;
   if (OPENMETER_INVOICE_KEY in meta || OPENMETER_INVOICE_KEY in object) {
     throw new InvalidPayment("An OpenMeter invoice payment cannot fund prepaid credit");
   }

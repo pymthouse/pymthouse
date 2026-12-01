@@ -7,7 +7,6 @@
 import type { M4Allocation, M4Failure, M4Port, M4Result } from "@/lib/clearinghouse/m4-client";
 import {
   ACTIVE_RECEIPT_STATES,
-  receiptKey,
   type PrepaidPayment,
   type PrepaidReceipt,
   type ReceiptKey,
@@ -173,4 +172,4 @@ export function ownerPayment(overrides: Partial<PrepaidPayment> = {}): PrepaidPa
   });
 }
 
-export { receiptKey };
+export { receiptKey } from "@/lib/clearinghouse/receipts";
