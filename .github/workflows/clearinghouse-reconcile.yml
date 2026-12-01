@@ -1,0 +1,106 @@
+name: Clearinghouse reconcile
+
+# Finishes M4 prepaid receipts that Stripe will not redeliver, by calling
+# /api/internal/clearinghouse/reconcile on staging and production every five
+# minutes (see README, "Reconcile").
+#
+# Why GitHub Actions and not Vercel Schedules: staging.pymthouse.com is a
+# Preview deployment that moves between branches (deploy-staging.yml), and
+# Vercel keeps schedules per branch and leaves Preview schedules disabled, so a
+# Vercel schedule would not follow staging. One workflow covers both targets.
+#
+# Each target runs only when it is turned on, so a target without its secret
+# skips instead of failing every five minutes:
+#   repository variables  CLEARINGHOUSE_RECONCILE_STAGING=true
+#                         CLEARINGHOUSE_RECONCILE_PRODUCTION=true
+#   repository secrets    CLEARINGHOUSE_CRON_SECRET_STAGING
+#                         CLEARINGHOUSE_CRON_SECRET_PRODUCTION
+# Each secret must equal CRON_SECRET on that target's Vercel environment.
+# Base URLs: VERCEL_PREVIEW_URL for staging, VERCEL_PRODUCTION_URL (default
+# https://pymthouse.com) for production.
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Which deployment to reconcile
+        required: true
+        default: staging
+        type: choice
+        options: [staging, production]
+      limit:
+        description: Receipts to lease in this run (1-200)
+        required: true
+        default: "10"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  reconcile:
+    name: reconcile (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: clearinghouse-reconcile-${{ matrix.target }}
+      cancel-in-progress: false
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: staging
+            enabled: ${{ vars.CLEARINGHOUSE_RECONCILE_STAGING }}
+            base_url: ${{ vars.VERCEL_PREVIEW_URL }}
+            secret_name: CLEARINGHOUSE_CRON_SECRET_STAGING
+          - target: production
+            enabled: ${{ vars.CLEARINGHOUSE_RECONCILE_PRODUCTION }}
+            base_url: ${{ vars.VERCEL_PRODUCTION_URL || 'https://pymthouse.com' }}
+            secret_name: CLEARINGHOUSE_CRON_SECRET_PRODUCTION
+    env:
+      TARGET: ${{ matrix.target }}
+      ENABLED: ${{ matrix.enabled }}
+      BASE_URL: ${{ matrix.base_url }}
+      SELECTED: ${{ github.event_name != 'workflow_dispatch' || inputs.target == matrix.target }}
+      LIMIT: ${{ inputs.limit || '10' }}
+      CRON_SECRET: ${{ secrets[matrix.secret_name] }}
+    steps:
+      - name: Decide whether this target runs
+        id: gate
+        run: |
+          if [ "$SELECTED" != "true" ]; then
+            echo "run=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          if [ "$ENABLED" != "true" ] || [ -z "$CRON_SECRET" ] || [ -z "$BASE_URL" ]; then
+            echo "Reconcile is off for $TARGET (needs its enable variable, secret and base URL)."
+            echo "run=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          echo "run=true" >> "$GITHUB_OUTPUT"
+
+      - name: Reconcile
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          set -euo pipefail
+          case "$LIMIT" in ''|*[!0-9]*) echo "::error::limit must be a positive integer"; exit 1 ;; esac
+          summary=$(curl -fsS --max-time 300 --retry 2 --retry-all-errors \
+            -X POST -H "Authorization: Bearer $CRON_SECRET" \
+            "${BASE_URL%/}/api/internal/clearinghouse/reconcile?limit=$LIMIT")
+          echo "$summary"
+          {
+            echo "### Reconcile $TARGET"
+            echo
+            echo '```json'
+            echo "$summary" | jq .
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          parked=$(echo "$summary" | jq '(.needsOperator // 0) + (.held // 0)')
+          failed=$(echo "$summary" | jq '.failed // 0')
+          if [ "$parked" -gt 0 ]; then
+            echo "::warning::$TARGET parked $parked receipt(s) for an operator (needs_operator or held)."
+          fi
+          if [ "$failed" -gt 0 ]; then
+            echo "::error::$TARGET could not process $failed receipt(s); see the deployment's logs."
+            exit 1
+          fi

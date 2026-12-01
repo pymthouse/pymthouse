@@ -25,6 +25,8 @@ export type ReconcileSummary = {
   leased: number;
   completed: number;
   needsOperator: number;
+  /** Parked by a tenancy check (for example a plane rebound since payment); a person decides. */
+  held: number;
   retryDue: number;
   inProgress: number;
   failed: number;
@@ -39,6 +41,7 @@ export async function reconcilePrepaidReceipts(
     leased: 0,
     completed: 0,
     needsOperator: 0,
+    held: 0,
     retryDue: 0,
     inProgress: 0,
     failed: 0,
@@ -52,6 +55,7 @@ export async function reconcilePrepaidReceipts(
       const outcome = await advanceReceipt(receipt, deps);
       if (outcome.status === "completed") summary.completed += 1;
       else if (outcome.status === "needs_operator") summary.needsOperator += 1;
+      else if (outcome.status === "held") summary.held += 1;
       else summary.inProgress += 1;
     } catch (err) {
       if (err instanceof RetryableCreditError) {

@@ -202,6 +202,8 @@ test("a plane rebound before the grant leg holds the receipt instead of funding 
   clock.now = new Date(clock.now.getTime() + 2 * 60_000);
   const summary = await reconcilePrepaidReceipts({}, deps);
   assert.equal(summary.leased, 1);
+  assert.equal(summary.held, 1, "a held receipt is reported as needing a person, not as in progress");
+  assert.equal(summary.inProgress, 0);
   const row = await store.get(receiptKey(endUserPayment()));
   assert.equal(row?.state, "held");
   assert.equal(row?.lastError, "tenant_rebound");
