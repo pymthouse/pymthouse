@@ -4,6 +4,7 @@
  */
 import "@/lib/openapi/routes/credentials";
 import "@/lib/openapi/routes/apps";
+import "@/lib/openapi/routes/payment-events";
 import "@/lib/openapi/routes/end-user";
 import "@/lib/openapi/routes/internal";
 import "@/lib/openapi/routes/misc";

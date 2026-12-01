@@ -11,6 +11,8 @@ import {
   uniqueIndex,
   index,
   jsonb,
+  uuid,
+  check,
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
 import type { DiscoveryPolicy } from "@/lib/discovery-plans";
@@ -1194,6 +1196,46 @@ export type NewSession = typeof sessions.$inferInsert;
 export type SignerConfig = typeof signerConfig.$inferSelect;
 export type EndUser = typeof endUsers.$inferSelect;
 export type NewEndUser = typeof endUsers.$inferInsert;
+export const paymentCreditStreams = pgTable("payment_credit_streams", {
+  appId: text("app_id").primaryKey().references(() => developerApps.id, { onDelete: "cascade" }),
+  lastSequence: bigint("last_sequence", { mode: "bigint" }).notNull(),
+});
+
+export const paymentWebhookSubscriptions = pgTable("payment_webhook_subscriptions", {
+  appId: text("app_id").primaryKey().references(() => developerApps.id, { onDelete: "cascade" }),
+  url: text("url").notNull(),
+  signingNonce: uuid("signing_nonce").defaultRandom().notNull(),
+});
+
+export const paymentCreditEvents = pgTable("payment_credit_events", {
+  eventId: uuid("event_id").primaryKey().defaultRandom(),
+  appId: text("app_id").notNull().references(() => developerApps.id, { onDelete: "cascade" }),
+  sequence: bigint("sequence", { mode: "bigint" }).notNull(),
+  grantId: text("grant_id").notNull(),
+  allocationId: text("allocation_id").notNull(),
+  endUserId: text("end_user_id").notNull(),
+  amountUsdMicros: bigint("amount_usd_micros", { mode: "bigint" }).notNull(),
+  currency: text("currency").notNull(),
+  sourcePaymentId: text("source_payment_id").notNull().unique(),
+  livemode: boolean("livemode").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
+}, (t) => [
+  uniqueIndex("payment_credit_events_app_sequence").on(t.appId, t.sequence),
+  check("payment_credit_events_amount_usd_micros_check", sql`${t.amountUsdMicros} > 0`),
+  check("payment_credit_events_currency_check", sql`${t.currency} = 'USD'`),
+]);
+
+export const paymentWebhookDeliveries = pgTable("payment_webhook_deliveries", {
+  eventId: uuid("event_id").primaryKey().references(() => paymentCreditEvents.eventId, { onDelete: "cascade" }),
+  appId: text("app_id").notNull().references(() => paymentWebhookSubscriptions.appId, { onDelete: "cascade" }),
+  state: text("state").notNull().default("pending"),
+  attempts: integer("attempts").notNull().default(0),
+  availableAt: timestamp("available_at", { withTimezone: true }).defaultNow().notNull(),
+}, (t) => [
+  index("payment_webhook_due").on(t.availableAt, t.eventId).where(sql`${t.state} = 'pending'`),
+  check("payment_webhook_deliveries_state_check", sql`${t.state} IN ('pending','delivered','failed')`),
+]);
+
 export type AppUser = typeof appUsers.$inferSelect;
 export type NewAppUser = typeof appUsers.$inferInsert;
 export type BillingCustomer = typeof billingCustomers.$inferSelect;

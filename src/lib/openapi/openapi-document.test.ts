@@ -24,6 +24,10 @@ test("buildPublicOpenApiDocument includes Builder + End-user and omits Internal"
 
   assert.ok(doc.paths["/api/v1/apps/{clientId}/users"]?.get);
   assert.ok(doc.paths["/api/v1/apps/{clientId}/billing/wallet"]?.get);
+  assert.ok(doc.paths["/api/v1/apps/{clientId}/billing/payment-events"]?.get);
+  assert.ok(doc.paths["/api/v1/apps/{clientId}/billing/payment-webhook"]?.put);
+  assert.ok(doc.webhooks?.paymentCredited?.post);
+  assert.ok(doc.components?.schemas?.PaymentCreditedEvent);
   assert.ok(doc.paths["/api/v1/apps/{clientId}/billing/wallet"]?.patch);
   assert.equal(
     doc.paths["/api/v1/apps/{clientId}/billing/wallet"]?.patch?.summary,
