@@ -22,7 +22,7 @@ After taking down a preserved project, remove its printed run directory to disca
 | Component | Pinned branch | What it adds |
 | --- | --- | --- |
 | `m4` | `eliteprox/livepeer-builder-core` `bridge/m4-integration` | builder-core on top of upstream #204, with two changes merged in. `bridge/conditional-top-up` adds the conditional allocation top-up (`expected_allocation_id` on `POST /v1/clearinghouse/tenants/{t}/actors/{a}/allocation/top-up`). `bridge/work-role-allot` adds the work role's own allot route (`POST`/`GET /v1/actors/{actor_id}/allocation`, T41). No delivery credit-back. |
-| `builder` | `pymthouse/pymthouse` `codex/payment-bridge` (#625) | Admin-only M4 calls, namespaced operation refs, per-plane tenant binding, M2M route registration, durable receipts, reconcile and the operator release script. |
+| `builder` | `pymthouse/pymthouse` `main` (#625, merged) | Admin-only M4 calls, namespaced operation refs, per-plane tenant binding, M2M route registration, durable receipts, reconcile and the operator release script. |
 | `settlement` | `pymthouse/settlement` `main` (settlement #11, merged) | Customer-metadata grant binding frozen on the Stripe draft, namespaced `invoice-grant` refs, the paid-invoice sweep and the prepaid crossover refusal. |
 
 Batteries stays at its pin.
