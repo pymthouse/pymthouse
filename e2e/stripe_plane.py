@@ -37,6 +37,13 @@ def _cli_test_key():
     return found[1]
 
 
+def _all_events_option():
+    """Newer Stripe CLIs forward nothing unless asked; `--all-snapshot` is their spelling of the older
+    CLIs' default (every snapshot event), which those older CLIs reject."""
+    usage = subprocess.run(["stripe", "listen", "--help"], capture_output=True, text=True).stdout
+    return ["--all-snapshot"] if "--all-snapshot" in usage else []
+
+
 class StripeTestMode:
     def __init__(self, key):
         if not key.startswith(TEST_PREFIXES):
@@ -156,7 +163,7 @@ class StripeTestMode:
         """Forward platform and Connect events to `forward_to`. Answers the running process; its output
         (which carries no key) goes to `log_path`."""
         log = open(log_path, "ab")  # noqa: SIM115 - owned by the returned Listener
-        process = subprocess.Popen(["stripe", "listen", "--forward-to", forward_to,
+        process = subprocess.Popen(["stripe", "listen", *_all_events_option(), "--forward-to", forward_to,
                                     "--forward-connect-to", forward_to], env=self._cli_env(),
                                    stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
         return Listener(process, log, log_path)
