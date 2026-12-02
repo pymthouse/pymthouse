@@ -8,6 +8,7 @@ import {
   NETWORK_FEE_USD_MICROS_METER,
   SIGNED_TICKET_COUNT_METER,
 } from "./constants";
+import { JOB_EVENT_METERS, toKonnectMeter } from "./job-event-meters";
 import { konnectAdminFetch } from "./konnect-admin-client";
 import { isOpenMeterUlid } from "./konnect-routes";
 import { shouldUseKonnectRoutes } from "./route-mode";
@@ -93,6 +94,7 @@ const KONNECT_METER_DEFINITIONS = [
     value_property: "$.billable_secs",
     dimensions: { ...ANALYTICS_DIMENSIONS },
   },
+  ...JOB_EVENT_METERS.map(toKonnectMeter),
 ];
 
 /** SDK list helpers sometimes return Konnect page envelopes instead of arrays. */

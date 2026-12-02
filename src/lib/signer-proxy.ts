@@ -103,7 +103,7 @@ function getStableSignerApiUrl(): string {
 }
 
 /**
- * "Latest" A/B signer DMZ base URL (the pymthouse-signer-test service), or empty
+ * "Latest" A/B signer DMZ base URL (SIGNER_LATEST_URL), or empty
  * when unconfigured — in which case opted-in apps safely fall back to stable.
  */
 function getLatestSignerApiUrl(): string {

@@ -94,3 +94,50 @@ meters:
       pipeline: $.pipeline
       model_id: $.model_id
       manifest_id: $.manifest_id
+
+  # builder-core job events, sent by the work engine (LPB_USAGE_EVENTS_URL) as CloudEvents. The caller's
+  # kept token claims are under $.attributes (LPB_JWT_ATTRIBUTE_CLAIMS); the subject is the payer
+  # (LPB_USAGE_EVENTS_SUBJECT_ATTRIBUTE=billing_subject). Money is a decimal string; a cost correction is
+  # another livepeer.job.cost carrying the difference, so a SUM is the job's cost.
+  - slug: livepeer_job_deliveries
+    description: Jobs a builder-core work engine delivered
+    eventType: livepeer.job.delivered
+    aggregation: COUNT
+    groupBy:
+      client_id: $.attributes.client_id
+      external_user_id: $.attributes.external_user_id
+      tenant_id: $.tenant_id
+      app: $.app
+      model: $.model
+
+  - slug: livepeer_job_delivered_ms
+    description: Milliseconds from a delivered job's start to its end
+    eventType: livepeer.job.delivered
+    aggregation: SUM
+    valueProperty: $.duration_ms
+    groupBy:
+      client_id: $.attributes.client_id
+      external_user_id: $.attributes.external_user_id
+      app: $.app
+      model: $.model
+
+  - slug: livepeer_job_wholesale_usd
+    description: Wholesale USD of a job's delivered attempts (billable), corrections included
+    eventType: livepeer.job.cost
+    aggregation: SUM
+    valueProperty: $.billable.fee_usd
+    groupBy:
+      client_id: $.attributes.client_id
+      external_user_id: $.attributes.external_user_id
+      app: $.app
+      model: $.model
+
+  - slug: livepeer_job_network_eth
+    description: ETH every attempt of a job cost its allocation, corrections included
+    eventType: livepeer.job.cost
+    aggregation: SUM
+    valueProperty: $.fees.fee_eth
+    groupBy:
+      client_id: $.attributes.client_id
+      external_user_id: $.attributes.external_user_id
+      app: $.app

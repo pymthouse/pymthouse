@@ -1,0 +1,47 @@
+# livepeer/node eee09c4, the v1.0.7 release.
+# Publishes docs/discovery.schema.json (livepeer/node#49). Includes livepeer-signer.
+# The dev stack builds the same commit from docker/Dockerfile.
+# This image adds the Railway entrypoint and PymtHouse's Turnkey key bootstrap
+# (docker/signer-dmz/turnkey-bootstrap). Context is the pymthouse repository root.
+FROM golang:1.26.10-bookworm AS turnkey-bootstrap
+WORKDIR /src
+COPY docker/signer-dmz/turnkey-bootstrap/go.mod docker/signer-dmz/turnkey-bootstrap/go.sum ./
+RUN go mod download
+COPY docker/signer-dmz/turnkey-bootstrap/ ./
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/signer-turnkey-bootstrap .
+
+FROM golang:1.27.4@sha256:5f1b98fa02fe396ebce2a0227a0e08309e11792915b9dd2e1f71053d7e7e6666 AS build
+ARG NODE_REPO=https://github.com/livepeer/node.git
+ARG NODE_REF=eee09c41f46d64a34bfd9ed3c9cb649536490f13
+ENV CGO_ENABLED=0 GOTOOLCHAIN=local GOENV=off GOWORK=off \
+    GOFLAGS=-mod=readonly GOAMD64=v1 GOARM64=v8.0
+WORKDIR /src
+RUN git init \
+    && git remote add origin "$NODE_REPO" \
+    && git fetch --depth 1 origin "$NODE_REF" \
+    && git checkout --detach FETCH_HEAD \
+    && test "$(git rev-parse HEAD)" = "$NODE_REF"
+RUN sha256sum go.mod go.sum > /tmp/modules.sha256 \
+    && test "$(go env GOVERSION)" = go1.27.4 \
+    && go mod download && go mod verify \
+    && sha256sum -c /tmp/modules.sha256
+ARG TARGETOS
+ARG TARGETARCH
+RUN version="v$(cat VERSION)-dev" \
+    && GOOS="${TARGETOS:-$(go env GOOS)}" GOARCH="${TARGETARCH:-$(go env GOARCH)}" \
+    go build -trimpath -buildvcs=false \
+    -ldflags "-s -w -buildid= -X github.com/livepeer/node/cmd/version.Version=${version} -X github.com/livepeer/node/cmd/version.Commit=${NODE_REF}" \
+    -o /out/livepeer-signer ./cmd/livepeer-signer \
+    && sha256sum -c /tmp/modules.sha256 \
+    && go version -m /out/livepeer-signer | grep -q 'CGO_ENABLED=0'
+
+FROM debian:bookworm-slim
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates python3 \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=build /out/livepeer-signer /usr/local/bin/livepeer-signer
+COPY --from=turnkey-bootstrap /out/signer-turnkey-bootstrap /usr/local/bin/signer-turnkey-bootstrap
+COPY deploy/builder/signer/entrypoint.py /usr/local/bin/entrypoint.py
+RUN chmod 0755 /usr/local/bin/entrypoint.py
+EXPOSE 8937
+ENTRYPOINT ["python3", "-u", "/usr/local/bin/entrypoint.py"]
