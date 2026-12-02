@@ -14,7 +14,7 @@
  * Re-registering replaces the route; payments already created keep the ids
  * their Stripe metadata pinned.
  */
-import { and, eq } from "drizzle-orm";
+import { and, eq, isNull, ne, or } from "drizzle-orm";
 
 import { db } from "@/db/index";
 import { clearinghousePaymentRoutes as routes } from "@/db/schema";
@@ -83,7 +83,14 @@ export function ownerPayerId(ownerUserId: string): string {
 
 export type PaymentRouteRepository = {
   find(appId: string, payerId: string, livemode: boolean): Promise<PaymentRoute | null>;
+  /** Write the route, replacing the payer's route on the plane: an explicit registration. */
   upsert(route: PaymentRoute): Promise<PaymentRoute>;
+  /**
+   * Write the route unless the payer already has a current one on the plane (an
+   * allocation in the same tenant), in one statement, and answer the route stored
+   * afterwards: this one, or the one another writer registered first.
+   */
+  adopt(route: PaymentRoute): Promise<PaymentRoute>;
 };
 
 function isUniqueViolation(err: unknown): boolean {
@@ -125,6 +132,36 @@ export const drizzlePaymentRoutes: PaymentRouteRepository = {
       }
       throw err;
     }
+  },
+
+  async adopt(route) {
+    const now = new Date();
+    try {
+      const [written] = await db
+        .insert(routes)
+        .values({ ...route, createdAt: now, updatedAt: now })
+        .onConflictDoUpdate({
+          target: [routes.appId, routes.payerId, routes.livemode],
+          set: {
+            tenantId: route.tenantId,
+            actorId: route.actorId,
+            allocationId: route.allocationId,
+            updatedAt: now,
+          },
+          // Only a route that is not current is replaced: no allocation, or a stale tenant.
+          setWhere: or(isNull(routes.actorId), isNull(routes.allocationId), ne(routes.tenantId, route.tenantId)),
+        })
+        .returning();
+      if (written) return written;
+    } catch (err) {
+      if (isUniqueViolation(err)) {
+        throw new PaymentRouteError("allocation_in_use", "That allocation already routes another payer on this plane");
+      }
+      throw err;
+    }
+    const current = await drizzlePaymentRoutes.find(route.appId, route.payerId, route.livemode);
+    if (!current) throw new Error("payment route adopt found neither its row nor the one it yielded to");
+    return current;
   },
 };
 
@@ -180,18 +217,32 @@ export type RegisteredRoute = {
  * Register (or replace) an end user's route after M4 confirms the actor
  * holds `allocationId` in the app's tenant and it is not revoked.
  */
+type RouteRegistration = {
+  /** Developer app id or public client id. */
+  app: string;
+  /** Public client id, for the OpenMeter customer lookup. */
+  publicClientId: string;
+  externalUserId: string;
+  livemode: boolean;
+  actorId: string;
+  allocationId: string;
+};
+
 export async function registerEndUserRoute(
-  input: {
-    /** Developer app id or public client id. */
-    app: string;
-    /** Public client id, for the OpenMeter customer lookup. */
-    publicClientId: string;
-    externalUserId: string;
-    livemode: boolean;
-    actorId: string;
-    allocationId: string;
-  },
+  input: RouteRegistration,
   deps: RouteRegistrationDeps = defaultRouteDeps,
+): Promise<RegisteredRoute> {
+  return writeVerifiedRoute(input, deps, (route) => deps.repository.upsert(route));
+}
+
+/**
+ * Verify at M4 that the actor holds the allocation in the app's tenant, store the route
+ * with `write`, and stamp the stored route's grant on the payer's OpenMeter customer.
+ */
+async function writeVerifiedRoute(
+  input: RouteRegistration,
+  deps: RouteRegistrationDeps,
+  write: (route: PaymentRoute) => Promise<PaymentRoute>,
 ): Promise<RegisteredRoute> {
   const binding = requireTenant(await deps.loadBinding(input.app), input.livemode);
   const externalUserId = requireId("externalUserId", input.externalUserId);
@@ -219,7 +270,7 @@ export async function registerEndUserRoute(
     throw new PaymentRouteError("actor_revoked", "The actor's allocation is revoked");
   }
 
-  const route = await deps.repository.upsert({
+  const route = await write({
     appId: binding.appId,
     payerId: externalUserId,
     livemode: input.livemode,
@@ -233,7 +284,7 @@ export async function registerEndUserRoute(
     publicClientId: input.publicClientId,
     externalUserId,
     livemode: input.livemode,
-    grantId: binding.tenantId,
+    grantId: route.tenantId,
   });
   return { route, openMeterStamp };
 }
@@ -294,7 +345,9 @@ async function routeAllotted(
   allocation: EndUserAllocation,
   deps: RouteRegistrationDeps,
 ): Promise<PaymentRoute> {
-  const { route } = await registerEndUserRoute(
+  // Adopted, never replaced: a route the app's backend registers while this one is being
+  // allotted or verified wins, and is the route answered.
+  const { route } = await writeVerifiedRoute(
     {
       app: appId,
       publicClientId: appId, // an app's id is its public client id
@@ -304,6 +357,7 @@ async function routeAllotted(
       allocationId: allocation.allocationId,
     },
     deps,
+    (candidate) => deps.repository.adopt(candidate),
   );
   return route;
 }

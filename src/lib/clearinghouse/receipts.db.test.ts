@@ -81,6 +81,20 @@ test("route repository upserts per payer and plane and enforces route shapes", a
   await drizzlePaymentRoutes.upsert({ ...route, payerId: "owner:o", actorId: null, allocationId: null });
 });
 
+test("route adoption writes only where the payer has no current route, and answers the winner", async (t) => {
+  const app = await seededM4App(t);
+  const route = { appId: app.clientId, payerId: "user_1", livemode: false, tenantId: "t", actorId: "a", allocationId: "auto" };
+  // No route yet: adopted
+  assert.equal((await drizzlePaymentRoutes.adopt(route)).allocationId, "auto");
+  // A current route (same tenant, with an allocation) is kept and answered
+  await drizzlePaymentRoutes.upsert({ ...route, allocationId: "backend" });
+  assert.equal((await drizzlePaymentRoutes.adopt({ ...route, allocationId: "auto2" })).allocationId, "backend");
+  assert.equal((await drizzlePaymentRoutes.find(app.clientId, "user_1", false))?.allocationId, "backend");
+  // A route in a tenant the owner was rebound from is stale: replaced
+  const moved = await drizzlePaymentRoutes.adopt({ ...route, tenantId: "t2", allocationId: "auto3" });
+  assert.deepEqual([moved.tenantId, moved.allocationId], ["t2", "auto3"]);
+});
+
 test("saga on Postgres: crash after the grant leg, then reconcile completes with no second grant", async (t) => {
   const app = await seededM4App(t);
   await setAppBalanceBinding(app.clientId, { sandbox: ACTOR.tenantId, authority: "m4" });

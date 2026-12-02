@@ -36,6 +36,13 @@ function memoryRoutes(): PaymentRouteRepository & { rows: Map<string, PaymentRou
       rows.set(key(route.appId, route.payerId, route.livemode), { ...route });
       return { ...route };
     },
+    async adopt(route) {
+      const k = key(route.appId, route.payerId, route.livemode);
+      const held = rows.get(k);
+      const current = held?.actorId && held.allocationId && held.tenantId === route.tenantId;
+      if (!current) rows.set(k, { ...route });
+      return { ...rows.get(k)! };
+    },
   };
 }
 
@@ -298,4 +305,29 @@ test("an owner tenant the clearinghouse cannot make refuses the top-up as unavai
   ).catch((e) => e);
   assert.ok(err instanceof PaymentRouteError && err.code === "clearinghouse_unavailable" && err.status === 503);
   assert.equal(unbound.repository.rows.size, 0);
+});
+
+test("a route the backend registers while a user is being allotted wins, and checkout pins it", async () => {
+  const arranged = deps();
+  const backendRoute = { ...request, allocationId: "alloc_backend" };
+  const checkout = checkoutOf(arranged);
+  const racing: CheckoutRouteDeps = {
+    ...checkout,
+    endUserRoute: (binding, externalUserId, livemode) =>
+      ensureEndUserRoute(binding, externalUserId, livemode, {
+        ...arranged.d,
+        allot: async () => {
+          // The app's backend registers its own allocation for this user meanwhile.
+          arranged.m4.next("getActor", { kind: "applied", value: { ...ACTOR, allocationId: "alloc_backend" } });
+          await registerEndUserRoute(backendRoute, arranged.d);
+          return { tenantId: ACTOR.tenantId, actorId: ACTOR.actorId, allocationId: ACTOR.allocationId };
+        },
+      }),
+  };
+  const meta = await prepaidPaymentMetadata(
+    { app: "app_public", payer: { externalUserId: "user_1" }, livemode: true },
+    racing,
+  );
+  assert.equal(meta.m4_allocation_id, "alloc_backend");
+  assert.equal([...arranged.repository.rows.values()][0].allocationId, "alloc_backend");
 });
