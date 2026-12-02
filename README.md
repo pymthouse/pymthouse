@@ -243,7 +243,16 @@ Components may not contain `:` or control characters. M4's ledger keys commands 
 curl -fsS -H "Authorization: Bearer $CRON_SECRET" https://<host>/api/internal/clearinghouse/reconcile
 ```
 
-Vercel Cron works directly: it calls the path with GET and sends `Authorization: Bearer $CRON_SECRET` when `CRON_SECRET` is set on the project. This repository deliberately commits no schedule (nothing in `vercel.json`); whoever owns the deployment adds the cron entry (for example a `crons` entry for this path, every few minutes) or uses any other scheduler.
+The response counts what the run did: `leased`, `completed`, `retryDue`, `inProgress`, `failed`, and the two parked outcomes a person has to resolve, `needsOperator` and `held`.
+
+[`clearinghouse-reconcile.yml`](.github/workflows/clearinghouse-reconcile.yml) calls it every five minutes on staging and production, and can be run by hand for one target. Each target runs only once it is turned on:
+
+| Target | Repository variable | Repository secret (equals that deployment's `CRON_SECRET`) | Base URL |
+|---|---|---|---|
+| staging | `CLEARINGHOUSE_RECONCILE_STAGING=true` | `CLEARINGHOUSE_CRON_SECRET_STAGING` | `VERCEL_PREVIEW_URL` |
+| production | `CLEARINGHOUSE_RECONCILE_PRODUCTION=true` | `CLEARINGHOUSE_CRON_SECRET_PRODUCTION` | `VERCEL_PRODUCTION_URL` (default `https://pymthouse.com`) |
+
+A run warns when receipts were parked for an operator and fails when a receipt could not be processed. It uses GitHub Actions rather than Vercel Schedules because staging is a Preview deployment that moves between branches, and Vercel keeps schedules per branch with Preview schedules disabled.
 
 ## Troubleshooting
 
