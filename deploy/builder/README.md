@@ -52,7 +52,7 @@ as another `livepeer.job.cost`. On `engine`:
 | `LPB_USAGE_EVENTS_URL` | OpenMeter's ingest route, e.g. `http://openmeter.railway.internal:8888/api/v1/events` for the self-hosted stack |
 | `LPB_USAGE_EVENTS_TOKEN` | An OpenMeter key that can only ingest (unset for the self-hosted stack, which takes no key) |
 | `LPB_USAGE_EVENTS_SUBJECT_ATTRIBUTE` | `billing_subject`: each event's subject is the payer's OpenMeter customer |
-| `LPB_JWT_ATTRIBUTE_CLAIMS` | `client_id=azp,external_user_id=sub,billing_subject=billing_subject_key`, with `LPB_AUTH` including `jwt` and PymtHouse's issuer as `LPB_JWT_ISSUER` |
+| `LPB_JWT_ATTRIBUTE_CLAIMS` | `client_id=client_id,external_user_id=external_user_id,billing_subject=billing_subject_key`, with `LPB_AUTH` including `jwt` and PymtHouse's issuer as `LPB_JWT_ISSUER`. PymtHouse tokens carry `client_id` (the app's public client) and `external_user_id` as claims, and no `azp`. Signer tokens leave out `billing_subject_key` for an owner or an Explorer, so the router's tokens must carry it for every payer, the owner's bare id included, or those events take the token's `sub` as their subject |
 
 The meters that read these events are `livepeer_job_deliveries`, `livepeer_job_delivered_ms`,
 `livepeer_job_wholesale_usd` and `livepeer_job_network_eth`, defined once in
