@@ -220,7 +220,11 @@ Deleting an app removes its payment routes and keeps its receipts as payment his
 
 ### M4 connection
 
-All calls use the clearinghouse-admin named-tenant routes on the private listener: `M4_PRIVATE_URL` (bare http(s) origin) and `M4_ADMIN_TOKEN`. Registering an owner's tenant with the router uses `ROUTER_ADMIN_URL` (bare http(s) origin of the builder-core work engine) and `ROUTER_ADMIN_TOKEN` (that engine's clearinghouse admin key). The allocation leg needs an M4 build whose allocation top-up accepts `expected_allocation_id` (builder-core `pr-207` or later); an older M4 answers 422 and the receipt lands in `needs_operator` after its grant leg.
+All calls use the clearinghouse-admin named-tenant routes on the private listener: `M4_PRIVATE_URL` (bare http(s) origin) and `M4_ADMIN_TOKEN`. Registering an owner's tenant with the router uses `ROUTER_ADMIN_URL` (bare http(s) origin of the builder-core work engine) and `ROUTER_ADMIN_TOKEN` (that engine's clearinghouse admin key).
+
+#### Router tokens
+
+An `m4` app's M2M client gets an access token for the router (the builder-core work engine serving every owner's tenant) from the token endpoint: `grant_type=client_credentials`, `resource=<ROUTER_TOKEN_AUDIENCE>`, and `external_user_id` for one of its users (omit it for the app owner). The token's `sub` is the actor (`eu_{end_users.id}` or `owner-{users.id}`) and its `tenant_id` the app owner's tenant for the app's Stripe plane, both derived on the server; it also carries `client_id`, `external_user_id`, `billing_subject_key` and the scopes `discover jobs.run jobs.read costs.read events.read`, as an `at+jwt` with a `jti`, for `ROUTER_TOKEN_TTL_SECONDS` (default 900, at most 3600). A user or owner with no allocation yet is allotted one through the router first; while it cannot allot, the endpoint answers 503 `temporarily_unavailable`. A non-`m4` app is refused with 400 `invalid_target`. The router is configured with `LPB_JWT_ISSUER` (this issuer), `LPB_JWT_AUDIENCE` (`ROUTER_TOKEN_AUDIENCE`), `LPB_JWT_TENANT_CLAIM=tenant_id` and `LPB_JWT_ATTRIBUTE_CLAIMS=client_id=client_id,external_user_id=external_user_id,billing_subject=billing_subject_key`. The allocation leg needs an M4 build whose allocation top-up accepts `expected_allocation_id` (builder-core `pr-207` or later); an older M4 answers 422 and the receipt lands in `needs_operator` after its grant leg.
 
 ### Operation refs (shared contract with settlement)
 

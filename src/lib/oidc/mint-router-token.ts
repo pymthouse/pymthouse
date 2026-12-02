@@ -1,0 +1,185 @@
+/**
+ * Router tokens (docs/adr-owner-tenants.md, slice 3): access tokens for PymtHouse's
+ * router, a builder-core work engine serving every owner's M4 tenant (D89), which
+ * picks the tenant from the token.
+ *
+ * An app's M2M client asks with `grant_type=client_credentials` and
+ * `resource=<ROUTER_TOKEN_AUDIENCE>` (RFC 8707), for one of its users
+ * (`external_user_id`) or, without one, for the app owner. The tenant is the app
+ * owner's for the app's Stripe plane, derived here and never taken from the request.
+ * The actor's allocation is allotted through the router first if it has none, so a
+ * token always names an actor the router can pay for.
+ *
+ * Claims: `sub` the actor (`owner-{users.id}` or `eu_{end_users.id}`), `tenant_id`,
+ * `client_id` (the public `app_…` id), `external_user_id`, `billing_subject_key`, and
+ * the work scopes; `typ: at+jwt`, a `jti`, and at most an hour of life. The router's
+ * settings: LPB_JWT_ISSUER (this issuer), LPB_JWT_AUDIENCE (ROUTER_TOKEN_AUDIENCE),
+ * LPB_JWT_TENANT_CLAIM=tenant_id, and LPB_JWT_ATTRIBUTE_CLAIMS
+ * `client_id=client_id,external_user_id=external_user_id,billing_subject=billing_subject_key`.
+ */
+import { SignJWT } from "jose";
+import { v4 as uuidv4 } from "uuid";
+
+import {
+  loadAppBalanceBinding,
+  type AppBalanceBinding,
+} from "@/lib/clearinghouse/authority";
+import { ensureOwnerAllocation, OwnerTenantError } from "@/lib/clearinghouse/owner-tenants";
+import { ensureEndUserRoute, PaymentRouteError } from "@/lib/clearinghouse/payment-routes";
+import { validateClientSecret } from "@/lib/oidc/clients";
+import { getIssuer } from "@/lib/oidc/issuer-urls";
+import { ACCESS_TOKEN_JWT_TYP, ensureSigningKey } from "@/lib/oidc/jwks";
+import { resolveLinkedM2mApp } from "@/lib/oidc/mint-user-signer-token";
+import { appStripeLivemode, resolveOpenMeterBillingIdentity } from "@/lib/openmeter/billing-identity";
+
+/** Everything builder-core lets a token's scopes grant (its GRANTABLE operations). */
+export const ROUTER_TOKEN_SCOPES = ["discover", "jobs.run", "jobs.read", "costs.read", "events.read"] as const;
+
+const DEFAULT_TTL_SECONDS = 900;
+const MAX_TTL_SECONDS = 3600; // builder-core refuses a longer token (LPB_JWT_MAX_LIFETIME_S)
+
+export class RouterTokenError extends Error {
+  constructor(
+    readonly code: "invalid_client" | "invalid_request" | "invalid_target" | "temporarily_unavailable",
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+  }
+}
+
+export function routerTokenAudience(): string | null {
+  return process.env.ROUTER_TOKEN_AUDIENCE?.trim() || null;
+}
+
+export function routerTokenTtlSeconds(): number {
+  const raw = Number(process.env.ROUTER_TOKEN_TTL_SECONDS);
+  if (!Number.isFinite(raw) || raw <= 0) return DEFAULT_TTL_SECONDS;
+  return Math.min(Math.max(Math.floor(raw), 60), MAX_TTL_SECONDS);
+}
+
+/** A client_credentials request whose resource is the router. */
+export function isRouterTokenRequest(params: URLSearchParams): boolean {
+  const audience = routerTokenAudience();
+  return (
+    audience !== null &&
+    params.get("grant_type") === "client_credentials" &&
+    params.getAll("resource").includes(audience)
+  );
+}
+
+type Actor = { tenantId: string; actorId: string };
+
+export type RouterTokenDeps = {
+  authenticate: (clientId: string, clientSecret: string) => Promise<boolean>;
+  linkedApp: typeof resolveLinkedM2mApp;
+  loadBinding: (appId: string) => Promise<AppBalanceBinding | null>;
+  livemode: (appId: string) => Promise<boolean | null>;
+  billingSubject: (publicClientId: string, externalUserId: string) => Promise<string>;
+  ownerActor: (ownerId: string, livemode: boolean) => Promise<Actor>;
+  endUserActor: (binding: AppBalanceBinding, externalUserId: string, livemode: boolean) => Promise<Actor>;
+  sign: (claims: RouterTokenClaims) => Promise<string>;
+  now: () => Date;
+};
+
+export type RouterTokenClaims = {
+  sub: string;
+  tenant_id: string;
+  client_id: string;
+  external_user_id: string;
+  billing_subject_key: string;
+  scope: string;
+  iat: number;
+  exp: number;
+};
+
+export const defaultRouterTokenDeps: RouterTokenDeps = {
+  authenticate: validateClientSecret,
+  linkedApp: resolveLinkedM2mApp,
+  loadBinding: loadAppBalanceBinding,
+  livemode: appStripeLivemode,
+  billingSubject: async (clientId, externalUserId) =>
+    (await resolveOpenMeterBillingIdentity({ clientId, externalUserId })).payerCustomerKey,
+  ownerActor: (ownerId, livemode) => ensureOwnerAllocation(ownerId, livemode),
+  endUserActor: async (binding, externalUserId, livemode) => {
+    const route = await ensureEndUserRoute(binding, externalUserId, livemode);
+    return { tenantId: route.tenantId, actorId: route.actorId! };
+  },
+  sign: signRouterToken,
+  now: () => new Date(),
+};
+
+export async function signRouterToken(claims: RouterTokenClaims): Promise<string> {
+  const audience = routerTokenAudience();
+  if (!audience) throw new Error("ROUTER_TOKEN_AUDIENCE is not configured");
+  const key = await ensureSigningKey();
+  const { sub, iat, exp, ...rest } = claims;
+  return new SignJWT(rest)
+    .setProtectedHeader({ alg: "RS256", kid: key.kid, typ: ACCESS_TOKEN_JWT_TYP })
+    .setIssuer(getIssuer())
+    .setAudience(audience)
+    .setSubject(sub)
+    .setJti(uuidv4())
+    .setIssuedAt(iat)
+    .setNotBefore(iat)
+    .setExpirationTime(exp)
+    .sign(key.privateKey);
+}
+
+async function actorFor(
+  binding: AppBalanceBinding,
+  externalUserId: string | null,
+  livemode: boolean,
+  deps: RouterTokenDeps,
+): Promise<Actor> {
+  try {
+    return externalUserId === null
+      ? await deps.ownerActor(binding.ownerId, livemode)
+      : await deps.endUserActor(binding, externalUserId, livemode);
+  } catch (err) {
+    const unavailable =
+      err instanceof OwnerTenantError ||
+      (err instanceof PaymentRouteError && err.code === "clearinghouse_unavailable");
+    if (unavailable) throw new RouterTokenError("temporarily_unavailable", err.message, 503);
+    if (err instanceof PaymentRouteError) throw new RouterTokenError("invalid_request", err.message, err.status);
+    throw err;
+  }
+}
+
+/** The token response for a router token request (see the module comment). */
+export async function handleRouterTokenRequest(
+  input: { clientId: string; clientSecret: string; externalUserId: string | null },
+  deps: RouterTokenDeps = defaultRouterTokenDeps,
+): Promise<{ access_token: string; token_type: "Bearer"; expires_in: number; scope: string }> {
+  if (!input.clientId || !(await deps.authenticate(input.clientId, input.clientSecret))) {
+    throw new RouterTokenError("invalid_client", "Invalid client credentials", 401);
+  }
+  const app = await deps.linkedApp(input.clientId);
+  if (!app) throw new RouterTokenError("invalid_client", "Router tokens are for an app's M2M client", 401);
+  const binding = await deps.loadBinding(app.developerAppId);
+  if (binding?.authority !== "m4") {
+    throw new RouterTokenError("invalid_target", "The app's balance is not on the M4 clearinghouse", 400);
+  }
+  const livemode = await deps.livemode(app.developerAppId);
+  if (livemode === null) throw new RouterTokenError("invalid_client", "Unknown app", 401);
+
+  // The owner, by naming no user or naming themselves.
+  const named = input.externalUserId?.trim() || null;
+  const externalUserId = named === app.ownerId ? null : named;
+  const actor = await actorFor(binding, externalUserId, livemode, deps);
+  const subject = externalUserId ?? app.ownerId;
+  const ttl = routerTokenTtlSeconds();
+  const iat = Math.floor(deps.now().getTime() / 1000);
+  const scope = ROUTER_TOKEN_SCOPES.join(" ");
+  const accessToken = await deps.sign({
+    sub: actor.actorId,
+    tenant_id: actor.tenantId,
+    client_id: app.publicClientId,
+    external_user_id: subject,
+    billing_subject_key: await deps.billingSubject(app.publicClientId, subject),
+    scope,
+    iat,
+    exp: iat + ttl,
+  });
+  return { access_token: accessToken, token_type: "Bearer", expires_in: ttl, scope };
+}

@@ -28,6 +28,7 @@ import {
   isGatewayTokenExchangeRequest,
 } from "@/lib/oidc/gateway-token-exchange";
 import { clientCredentialsFromTokenRequest } from "@/lib/oidc/token-request-client-credentials";
+import { handleRouterTokenRequest, isRouterTokenRequest, RouterTokenError } from "@/lib/oidc/mint-router-token";
 import {
   handleDeviceApprovalTokenExchange,
   isDeviceApprovalTokenExchangeRequest,
@@ -146,6 +147,30 @@ async function handleOIDC(request: NextRequest): Promise<NextResponse> {
         return NextResponse.json(refreshed, {
           headers: { "Cache-Control": "no-store", Pragma: "no-cache" },
         });
+      }
+    }
+
+    if (isRouterTokenRequest(exchangeParams)) {
+      const { clientId, clientSecret } = clientCredentialsFromTokenRequest(request, exchangeParams);
+      try {
+        const result = await handleRouterTokenRequest({
+          clientId,
+          clientSecret,
+          externalUserId: exchangeParams.get("external_user_id"),
+        });
+        return NextResponse.json(result, { headers: { "Cache-Control": "no-store", Pragma: "no-cache" } });
+      } catch (err) {
+        if (err instanceof RouterTokenError) {
+          return NextResponse.json(
+            { error: err.code, error_description: err.message },
+            { status: err.status, headers: { "Cache-Control": "no-store" } },
+          );
+        }
+        console.error("[OIDC] router token error:", err);
+        return NextResponse.json(
+          { error: "server_error", error_description: "Internal error during router token mint" },
+          { status: 500 },
+        );
       }
     }
 

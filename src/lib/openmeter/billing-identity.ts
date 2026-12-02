@@ -389,6 +389,11 @@ function billingModeFromRow(
   return billingMode === "merchant" ? "merchant" : "owner_rollup";
 }
 
+/** The app's Stripe plane: true for live, which a missing billing config reads as; null for no app. */
+export async function appStripeLivemode(clientIdOrAppId: string): Promise<boolean | null> {
+  return (await loadAppIdentity(clientIdOrAppId))?.stripeLivemode ?? null;
+}
+
 async function loadAppIdentity(clientIdOrAppId: string): Promise<AppIdentityRow | null> {
   const id = clientIdOrAppId.trim();
   if (!id) {

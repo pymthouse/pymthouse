@@ -1,0 +1,146 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import type { AppBalanceBinding } from "@/lib/clearinghouse/authority";
+import { OwnerTenantError } from "@/lib/clearinghouse/owner-tenants";
+import { PaymentRouteError } from "@/lib/clearinghouse/payment-routes";
+import {
+  handleRouterTokenRequest,
+  isRouterTokenRequest,
+  routerTokenTtlSeconds,
+  RouterTokenError,
+  type RouterTokenClaims,
+  type RouterTokenDeps,
+} from "@/lib/oidc/mint-router-token";
+
+const AUDIENCE = "https://router.example.test";
+const NOW = new Date("2026-12-02T00:00:00Z");
+const APP = { developerAppId: "app_1", ownerId: "owner_1", publicClientId: "app_1" };
+const BINDING: AppBalanceBinding = {
+  appId: "app_1",
+  ownerId: "owner_1",
+  authority: "m4",
+  m4Tenants: { live: null, sandbox: "t_sbx" },
+};
+
+function withEnv(t: test.TestContext, values: Record<string, string | undefined>) {
+  const previous = Object.fromEntries(Object.keys(values).map((k) => [k, process.env[k]]));
+  for (const [k, v] of Object.entries(values)) {
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
+  t.after(() => {
+    for (const [k, v] of Object.entries(previous)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  });
+}
+
+function arrange(overrides: Partial<RouterTokenDeps> = {}) {
+  const signed: RouterTokenClaims[] = [];
+  const deps: RouterTokenDeps = {
+    authenticate: async (id, secret) => id === "m2m_1" && secret === "s",
+    linkedApp: async (id) => (id === "m2m_1" ? APP : null),
+    loadBinding: async () => BINDING,
+    livemode: async () => false,
+    billingSubject: async (_client, externalUserId) => `subject:${externalUserId}`,
+    ownerActor: async (ownerId) => ({ tenantId: "t_sbx", actorId: `owner-${ownerId}` }),
+    endUserActor: async (_binding, externalUserId) => ({ tenantId: "t_sbx", actorId: `eu_of_${externalUserId}` }),
+    sign: async (claims) => {
+      signed.push(claims);
+      return "token";
+    },
+    now: () => NOW,
+    ...overrides,
+  };
+  return { deps, signed };
+}
+
+test("a router token request is client_credentials with the router as its resource", (t) => {
+  withEnv(t, { ROUTER_TOKEN_AUDIENCE: AUDIENCE });
+  const params = (extra: string) => new URLSearchParams(`grant_type=client_credentials&${extra}`);
+  assert.equal(isRouterTokenRequest(params(`resource=${encodeURIComponent(AUDIENCE)}`)), true);
+  assert.equal(isRouterTokenRequest(params("resource=https://other.example.test")), false);
+  assert.equal(isRouterTokenRequest(params("scope=sign:job")), false);
+  withEnv(t, { ROUTER_TOKEN_AUDIENCE: undefined });
+  assert.equal(isRouterTokenRequest(params(`resource=${encodeURIComponent(AUDIENCE)}`)), false);
+});
+
+test("a user's token names their actor and the owner's tenant, with the attribute claims and work scopes", async (t) => {
+  withEnv(t, { ROUTER_TOKEN_TTL_SECONDS: undefined });
+  const { deps, signed } = arrange();
+  const answer = await handleRouterTokenRequest({ clientId: "m2m_1", clientSecret: "s", externalUserId: " u1 " }, deps);
+  assert.deepEqual(answer, {
+    access_token: "token",
+    token_type: "Bearer",
+    expires_in: 900,
+    scope: "discover jobs.run jobs.read costs.read events.read",
+  });
+  const iat = NOW.getTime() / 1000;
+  assert.deepEqual(signed, [
+    {
+      sub: "eu_of_u1",
+      tenant_id: "t_sbx",
+      client_id: "app_1",
+      external_user_id: "u1",
+      billing_subject_key: "subject:u1",
+      scope: "discover jobs.run jobs.read costs.read events.read",
+      iat,
+      exp: iat + 900,
+    },
+  ]);
+});
+
+test("naming no user, or the owner, gives the owner's token", async () => {
+  for (const externalUserId of [null, "", "owner_1"]) {
+    const { deps, signed } = arrange();
+    await handleRouterTokenRequest({ clientId: "m2m_1", clientSecret: "s", externalUserId }, deps);
+    assert.equal(signed[0].sub, "owner-owner_1");
+    assert.equal(signed[0].external_user_id, "owner_1");
+  }
+});
+
+test("only an app's M2M client with its secret, on an M4 app, gets a token", async () => {
+  const { deps } = arrange();
+  const refused = (input: { clientId: string; clientSecret: string }, d = deps) =>
+    handleRouterTokenRequest({ ...input, externalUserId: "u1" }, d).then(
+      () => assert.fail("minted"),
+      (e: unknown) => e as RouterTokenError,
+    );
+  assert.equal((await refused({ clientId: "m2m_1", clientSecret: "wrong" })).status, 401);
+  assert.equal((await refused({ clientId: "web_1", clientSecret: "s" }, { ...deps, authenticate: async () => true })).status, 401);
+  const openmeter = { ...deps, loadBinding: async () => ({ ...BINDING, authority: "openmeter" as const }) };
+  const notM4 = await refused({ clientId: "m2m_1", clientSecret: "s" }, openmeter);
+  assert.equal(notM4.code, "invalid_target");
+  assert.equal(notM4.status, 400);
+});
+
+test("an actor the router cannot allot yet answers 503 temporarily_unavailable", async () => {
+  const { deps, signed } = arrange({
+    endUserActor: async () => {
+      throw new PaymentRouteError("clearinghouse_unavailable", "not registered");
+    },
+    ownerActor: async () => {
+      throw new OwnerTenantError("clearinghouse_unavailable", "not registered");
+    },
+  });
+  for (const externalUserId of ["u1", null]) {
+    const err = await handleRouterTokenRequest({ clientId: "m2m_1", clientSecret: "s", externalUserId }, deps).then(
+      () => assert.fail("minted"),
+      (e: unknown) => e as RouterTokenError,
+    );
+    assert.equal(err.code, "temporarily_unavailable");
+    assert.equal(err.status, 503);
+  }
+  assert.equal(signed.length, 0);
+});
+
+test("the lifetime is configurable within a minute and an hour", (t) => {
+  withEnv(t, { ROUTER_TOKEN_TTL_SECONDS: "7200" });
+  assert.equal(routerTokenTtlSeconds(), 3600);
+  withEnv(t, { ROUTER_TOKEN_TTL_SECONDS: "5" });
+  assert.equal(routerTokenTtlSeconds(), 60);
+  withEnv(t, { ROUTER_TOKEN_TTL_SECONDS: "nope" });
+  assert.equal(routerTokenTtlSeconds(), 900);
+});
