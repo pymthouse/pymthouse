@@ -20,6 +20,7 @@ import {
   billingSubjectClaim,
   resolveOpenMeterBillingIdentity,
   signerBalanceGateSubject,
+  UnknownPlatformUserError,
   type ResolvedBillingIdentity,
 } from "@/lib/openmeter/billing-identity";
 import { isOpenMeterConflictError } from "@/lib/openmeter/plan-errors";
@@ -560,6 +561,13 @@ export async function mintSignerJwtForExternalUser(input: {
   const identity = await resolveOpenMeterBillingIdentity({
     clientId: input.publicClientId,
     externalUserId,
+  }).catch((err: unknown) => {
+    // An id on the platform default that is no platform user has no wallet:
+    // the caller named the wrong user, which is no server fault.
+    if (err instanceof UnknownPlatformUserError) {
+      throw new MintUserSignerTokenError("invalid_request", err.message, 400);
+    }
+    throw err;
   });
   // Wire JWT/sub stays the actor id. Cost-rail wallet is owner:{users.id}
   // via identity / cost_owner_user_id (owner_rollup end-users).
