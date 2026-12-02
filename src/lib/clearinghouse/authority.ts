@@ -174,7 +174,7 @@ export async function setAppBalanceBinding(
       .values({ ownerId: app.ownerId, livemode, tenantId })
       .onConflictDoUpdate({
         target: [ownerClearinghouseTenants.ownerId, ownerClearinghouseTenants.livemode],
-        set: { tenantId, routerRegisteredAt: null, updatedAt: new Date() },
+        set: { tenantId, routerRegisteredAt: null, ownerAllocationId: null, updatedAt: new Date() },
       });
   }
   if (change.authority !== undefined) {

@@ -14,6 +14,9 @@
  *
  * A router that cannot be reached leaves the tenant unregistered and is tried again
  * on the next call: payments into the tenant still work, and only jobs wait.
+ *
+ * `ensureOwnerAllocation` then allots the owner's own actor through the router, once
+ * per tenant, and records the allocation.
  */
 import { randomUUID } from "node:crypto";
 
@@ -22,6 +25,7 @@ import { and, eq, isNull } from "drizzle-orm";
 import { db } from "@/db/index";
 import { ownerClearinghouseTenants as tenants } from "@/db/schema";
 import { forgetBalanceBindings } from "@/lib/clearinghouse/authority";
+import { allotmentRef, ownerActorId } from "@/lib/clearinghouse/actors";
 import { m4Client, type M4Port } from "@/lib/clearinghouse/m4-client";
 import { routerAdmin, routerAdminConfigured, type RouterAdminPort } from "@/lib/clearinghouse/router-admin";
 import { sanitizeForLog } from "@/lib/sanitize-for-log";
@@ -31,6 +35,7 @@ export type OwnerTenant = {
   livemode: boolean;
   tenantId: string;
   routerRegisteredAt: Date | null;
+  ownerAllocationId: string | null;
 };
 
 export type OwnerTenantRepository = {
@@ -38,6 +43,8 @@ export type OwnerTenantRepository = {
   /** Insert, or return the row another caller inserted first. */
   insert(row: { ownerId: string; livemode: boolean; tenantId: string }): Promise<OwnerTenant>;
   markRegistered(ownerId: string, livemode: boolean, at: Date): Promise<void>;
+  /** Record the owner's allocation, unless the plane was rebound to another tenant meanwhile. */
+  saveOwnerAllocation(row: OwnerTenant, allocationId: string, at: Date): Promise<void>;
 };
 
 export type OwnerTenantDeps = {
@@ -83,6 +90,14 @@ export const drizzleOwnerTenants: OwnerTenantRepository = {
       .set({ routerRegisteredAt: at, updatedAt: at })
       .where(and(eq(tenants.ownerId, ownerId), eq(tenants.livemode, livemode), isNull(tenants.routerRegisteredAt)));
   },
+  async saveOwnerAllocation(row, allocationId, at) {
+    await db
+      .update(tenants)
+      .set({ ownerAllocationId: allocationId, updatedAt: at })
+      .where(
+        and(eq(tenants.ownerId, row.ownerId), eq(tenants.livemode, row.livemode), eq(tenants.tenantId, row.tenantId)),
+      );
+  },
 };
 
 export function defaultOwnerTenantDeps(): OwnerTenantDeps {
@@ -104,7 +119,7 @@ export async function ensureOwnerTenant(
   ownerId: string,
   livemode: boolean,
   deps: OwnerTenantDeps = defaultOwnerTenantDeps(),
-): Promise<string> {
+): Promise<OwnerTenant> {
   let row = await deps.repository.find(ownerId, livemode);
   let firstKey: string | null = null;
   if (!row) {
@@ -119,9 +134,34 @@ export async function ensureOwnerTenant(
     firstKey = onboarded.value.adminKey;
   }
   if (!row.routerRegisteredAt && deps.router) {
-    await registerWithRouter(row, firstKey, deps.router, deps);
+    const at = await registerWithRouter(row, firstKey, deps.router, deps);
+    row = { ...row, routerRegisteredAt: at };
   }
-  return row.tenantId;
+  return row;
+}
+
+/**
+ * The owner's own allocation in their tenant for the plane, allotted ($0) through the
+ * router the first time. Refuses as unavailable while the router cannot allot: no
+ * router configured, the tenant not registered with it yet, or the router failing.
+ */
+export async function ensureOwnerAllocation(
+  ownerId: string,
+  livemode: boolean,
+  deps: OwnerTenantDeps = defaultOwnerTenantDeps(),
+): Promise<{ tenantId: string; actorId: string; allocationId: string }> {
+  const row = await ensureOwnerTenant(ownerId, livemode, deps);
+  const actorId = ownerActorId(ownerId);
+  if (row.ownerAllocationId) return { tenantId: row.tenantId, actorId, allocationId: row.ownerAllocationId };
+  if (!deps.router || !row.routerRegisteredAt) {
+    throw new OwnerTenantError("clearinghouse_unavailable", "The owner's tenant is not registered with the router yet");
+  }
+  const allotted = await deps.router.allot(row.tenantId, actorId, `owner ${ownerId}`, allotmentRef(row.tenantId, actorId));
+  if (allotted.kind !== "applied") {
+    throw new OwnerTenantError("clearinghouse_unavailable", `The router did not allot the owner: ${allotted.detail}`);
+  }
+  await deps.repository.saveOwnerAllocation(row, allotted.value.allocationId, deps.now());
+  return { tenantId: row.tenantId, actorId, allocationId: allotted.value.allocationId };
 }
 
 async function registerWithRouter(
@@ -129,18 +169,19 @@ async function registerWithRouter(
   firstKey: string | null,
   router: RouterAdminPort,
   deps: OwnerTenantDeps,
-): Promise<void> {
+): Promise<Date | null> {
   const served = await router.served();
   if (served.kind === "applied" && served.value.some((t) => t.tenantId === row.tenantId)) {
-    await deps.repository.markRegistered(row.ownerId, row.livemode, deps.now());
-    return;
+    const at = deps.now();
+    await deps.repository.markRegistered(row.ownerId, row.livemode, at);
+    return at;
   }
   let key = firstKey;
   if (!key) {
     const issued = await deps.m4.issueTenantAdminKey(row.tenantId, `owner-tenant-key:v1:${row.tenantId}:${deps.newRef()}`);
     if (issued.kind !== "applied") {
       console.warn(`[owner-tenants] no admin key for tenant ${sanitizeForLog(row.tenantId)}: ${sanitizeForLog(issued.detail)}`);
-      return;
+      return null;
     }
     key = issued.value;
   }
@@ -149,7 +190,9 @@ async function registerWithRouter(
     console.warn(
       `[owner-tenants] the router did not register tenant ${sanitizeForLog(row.tenantId)}: ${sanitizeForLog(registered.detail)}`,
     );
-    return;
+    return null;
   }
-  await deps.repository.markRegistered(row.ownerId, row.livemode, deps.now());
+  const at = deps.now();
+  await deps.repository.markRegistered(row.ownerId, row.livemode, at);
+  return at;
 }

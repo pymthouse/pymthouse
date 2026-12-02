@@ -60,6 +60,26 @@ test("register puts the tenant's key, and the router's refusals are classified w
   assert.equal((await routerAdmin.register("t2", "k")).kind, "transient");
 });
 
+test("allot posts a $0 allocation under the reference and checks the answer names the tenant and actor", async (t) => {
+  let answer: Record<string, unknown> = { tenant_id: "t 1", actor_id: "eu_1", allocation_id: "alloc_1" };
+  const seen = withRouter(t, () => Response.json(answer, { status: 201 }));
+  assert.deepEqual(await routerAdmin.allot("t 1", "eu_1", "app u", "actor-allot:v1:t 1:eu_1"), {
+    kind: "applied",
+    value: { allocationId: "alloc_1" },
+  });
+  assert.equal(seen[0].init.method, "POST");
+  assert.equal(seen[0].url.pathname, "/v1/served-tenants/t%201/actors/eu_1/allocation");
+  assert.deepEqual(JSON.parse(String(seen[0].init.body)), {
+    amount: { amount: "0", currency: "USD" },
+    label: "app u",
+    operation_ref: "actor-allot:v1:t 1:eu_1",
+  });
+  answer = { tenant_id: "other", actor_id: "eu_1", allocation_id: "alloc_1" };
+  assert.equal((await routerAdmin.allot("t 1", "eu_1", "", "r")).kind, "permanent");
+  answer = { tenant_id: "t 1", actor_id: "eu_1" };
+  assert.equal((await routerAdmin.allot("t 1", "eu_1", "", "r")).kind, "transient");
+});
+
 test("an unconfigured router is reported and makes no request", async (t) => {
   const previous = process.env.ROUTER_ADMIN_URL;
   delete process.env.ROUTER_ADMIN_URL;

@@ -48,8 +48,11 @@ Credit out never exceeds money in.
 
 1. **Tenant per owner.** The owner tenant table, the backfill from the per-app columns, binding through the
    owner, and the onboarding saga with router registration. Moves no money.
-2. **Automatic allotment.** The owner's actor at tenant creation; each user's actor when they are provisioned
-   on an M4 app. A deterministic `operation_ref` per tenant and actor. Moves no money.
+2. **Automatic allotment.** Through the router (`POST /v1/served-tenants/{tenant}/actors/{actor}/allocation`),
+   which keeps each allocation's key. A user's actor on their first top-up or router token, which also
+   registers their payment route; the owner's actor on their first router token. A deterministic
+   `operation_ref` per tenant and actor (`actor-allot:v1:{tenant}:{actor}`), so asking again answers the same
+   allocation. Moves no money.
 3. **Router tokens.** A mint for the router audience. Moves no money.
 4. **Funding.** Net-based owner credit, the merchant conversion and application fee, the rollup budget, and
    the sandbox allowance.

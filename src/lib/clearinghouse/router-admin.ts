@@ -1,6 +1,8 @@
 /**
- * The router's admin routes for the tenants it serves (builder-core D89, proposed):
- * `GET /v1/served-tenants` and `PUT /v1/served-tenants/{tenant_id}` on the work engine.
+ * The router's admin routes for the tenants it serves (builder-core D89, proposed) on the
+ * work engine: `GET /v1/served-tenants`, `PUT /v1/served-tenants/{tenant_id}`, and
+ * `POST /v1/served-tenants/{tenant_id}/actors/{actor_id}/allocation`, which allots an
+ * actor of that tenant and keeps the allocation's key in the router's secret store.
  *
  * PymtHouse registers each owner's tenant here, with that tenant's admin key, so the
  * router can pay for the owner's users. The key goes to the router and is kept
@@ -14,6 +16,11 @@ export type ServedTenant = { tenantId: string; home: boolean };
 export type RouterAdminPort = {
   served(): Promise<M4Result<ServedTenant[]>>;
   register(tenantId: string, key: string): Promise<M4Result>;
+  /**
+   * Allot the actor a $0 allocation from the tenant's grant. A repeat of `ref` answers
+   * the same allocation, so a lost answer is recovered by asking again.
+   */
+  allot(tenantId: string, actorId: string, label: string, ref: string): Promise<M4Result<{ allocationId: string }>>;
 };
 
 const REQUEST_TIMEOUT_MS = 10_000;
@@ -29,7 +36,7 @@ function config(): { origin: string; token: string } | null {
   return { origin: parsed.origin, token };
 }
 
-async function call(method: "GET" | "PUT", path: string, body?: object): Promise<Response | M4Failure> {
+async function call(method: "GET" | "PUT" | "POST", path: string, body?: object): Promise<Response | M4Failure> {
   const conf = config();
   if (!conf) return { kind: "transient", detail: "ROUTER_ADMIN_URL and ROUTER_ADMIN_TOKEN are not configured" };
   try {
@@ -77,5 +84,26 @@ export const routerAdmin: RouterAdminPort = {
     const result = await call("PUT", `/v1/served-tenants/${encodeURIComponent(tenantId)}`, { key });
     if (!(result instanceof Response)) return result;
     return { kind: "applied", value: undefined };
+  },
+  async allot(tenantId, actorId, label, ref) {
+    const path = `/v1/served-tenants/${encodeURIComponent(tenantId)}/actors/${encodeURIComponent(actorId)}/allocation`;
+    const result = await call("POST", path, {
+      amount: { amount: "0", currency: "USD" },
+      label,
+      operation_ref: ref,
+    });
+    if (!(result instanceof Response)) return result;
+    try {
+      const body = (await result.json()) as { allocation_id?: unknown; tenant_id?: unknown; actor_id?: unknown };
+      if (typeof body.allocation_id !== "string" || !body.allocation_id) {
+        return { kind: "transient", detail: "router's allotment answer had no allocation_id" };
+      }
+      if (body.tenant_id !== tenantId || body.actor_id !== actorId) {
+        return { kind: "permanent", status: result.status, detail: "router allotted a different tenant or actor" };
+      }
+      return { kind: "applied", value: { allocationId: body.allocation_id } };
+    } catch {
+      return { kind: "transient", detail: "router's allotment answer was unreadable" };
+    }
   },
 };

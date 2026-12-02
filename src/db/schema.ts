@@ -310,6 +310,8 @@ export const ownerClearinghouseTenants = pgTable("owner_clearinghouse_tenants", 
   livemode: boolean("livemode").notNull(),
   tenantId: text("tenant_id").notNull(),
   routerRegisteredAt: timestamp("router_registered_at", { withTimezone: true }),
+  /** The owner's own allocation (actor `owner-{users.id}`), allotted through the router. */
+  ownerAllocationId: text("owner_allocation_id"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [

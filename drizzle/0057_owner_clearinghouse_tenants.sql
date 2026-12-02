@@ -10,6 +10,7 @@ CREATE TABLE IF NOT EXISTS "owner_clearinghouse_tenants" (
   "livemode" boolean NOT NULL,
   "tenant_id" text NOT NULL,
   "router_registered_at" timestamptz,
+  "owner_allocation_id" text,
   "created_at" timestamptz NOT NULL DEFAULT now(),
   "updated_at" timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY ("owner_id", "livemode")
