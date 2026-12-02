@@ -4,6 +4,7 @@ import test from "node:test";
 import type { AppBalanceBinding } from "@/lib/clearinghouse/authority";
 import { OwnerTenantError } from "@/lib/clearinghouse/owner-tenants";
 import { SIGN_MINT_USER_TOKEN_SCOPE } from "@/lib/oidc/scopes";
+import { MintUserSignerTokenError } from "@/lib/oidc/mint-user-signer-token";
 import {
   handleRouterTokenRequest,
   isRouterTokenRequest,
@@ -37,20 +38,30 @@ function withEnv(t: test.TestContext, values: Record<string, string | undefined>
   });
 }
 
+async function refuseSignJob(): Promise<never> {
+  throw new MintUserSignerTokenError("invalid_scope", "M2M client lacks sign:job");
+}
+
 function arrange(overrides: Partial<RouterTokenDeps> = {}) {
   const signed: RouterTokenClaims[] = [];
   const deps: RouterTokenDeps = {
     authenticate: async (id, secret) => id === "m2m_1" && secret === "s",
     linkedApp: async (id) => (id === "m2m_1" ? APP : null),
     m2mScopes: async () => new Set([SIGN_MINT_USER_TOKEN_SCOPE]),
-    ownerMayRun: async () => true,
+    assertOwnerSignJob: async () => undefined,
     isAppUser: async (_app, externalUserId) => externalUserId === "u1",
     loadBinding: async () => BINDING,
     livemode: async () => false,
-    billingSubject: async (_client, externalUserId, livemode) =>
-      `subject:${externalUserId}${livemode ? ":live" : ""}`,
+    billingIdentity: async ({ externalUserId, stripeLivemode }) => ({
+      payerCustomerKey: `subject:${externalUserId}${stripeLivemode ? ":live" : ""}`,
+    }),
+    adoptRoute: async () => undefined,
     ownerActor: async (ownerId) => ({ tenantId: "t_sbx", actorId: `owner-${ownerId}` }),
-    endUserActor: async (_binding, externalUserId) => ({ tenantId: "t_sbx", actorId: `eu_of_${externalUserId}` }),
+    endUserActor: async ({ externalUserId }) => ({
+      tenantId: "t_sbx",
+      actorId: `eu_of_${externalUserId}`,
+      allocationId: `alloc_of_${externalUserId}`,
+    }),
     sign: async (claims) => {
       signed.push(claims);
       return "token";
@@ -162,7 +173,7 @@ test("every refusal comes before any actor is made or any token signed", async (
     },
     endUserActor: async () => {
       worked += 1;
-      return { tenantId: "t", actorId: "a" };
+      return { tenantId: "t", actorId: "a", allocationId: "x" };
     },
   });
   const refusal = async (externalUserId: string | null, d: RouterTokenDeps) =>
@@ -171,9 +182,9 @@ test("every refusal comes before any actor is made or any token signed", async (
       (e: unknown) => e as RouterTokenError,
     );
   // The owner's token without sign:job
-  const noSignJob = await refusal(null, { ...deps, ownerMayRun: async () => false });
+  const noSignJob = await refusal(null, { ...deps, assertOwnerSignJob: refuseSignJob });
   assert.deepEqual([noSignJob.code, noSignJob.status], ["invalid_scope", 400]);
-  assert.equal((await refusal("owner_1", { ...deps, ownerMayRun: async () => false })).code, "invalid_scope");
+  assert.equal((await refusal("owner_1", { ...deps, assertOwnerSignJob: refuseSignJob })).code, "invalid_scope");
   // An empty or unknown user is refused, never taken as the owner
   for (const externalUserId of ["", "  ", "stranger"]) {
     const err = await refusal(externalUserId, deps);

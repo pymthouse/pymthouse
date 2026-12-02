@@ -86,7 +86,7 @@ function checkoutOf(a: Arranged, made: string[] = [], allotted: string[] = []): 
   return {
     loadBinding: a.d.loadBinding,
     repository: a.d.repository,
-    ownerTenant,
+    ownerTenant: async (ownerId, livemode) => ({ tenantId: await ownerTenant(ownerId, livemode) }),
     endUserRoute: (binding, externalUserId, livemode) => ensureEndUserRoute(binding, externalUserId, livemode, routeDeps),
   };
 }

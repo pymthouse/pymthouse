@@ -16,13 +16,13 @@ import {
 export type EndUserAllocation = { tenantId: string; actorId: string; allocationId: string };
 
 export type EndUserAllocationDeps = OwnerTenantDeps & {
-  endUserId: (appId: string, externalUserId: string) => Promise<string>;
+  endUser: (appId: string, externalUserId: string) => Promise<{ id: string }>;
 };
 
 export function defaultEndUserAllocationDeps(): EndUserAllocationDeps {
   return {
     ...defaultOwnerTenantDeps(),
-    endUserId: async (appId, externalUserId) => (await findOrCreateAppEndUser(appId, externalUserId)).id,
+    endUser: findOrCreateAppEndUser,
   };
 }
 
@@ -35,7 +35,7 @@ export async function allotEndUser(
   if (!deps.router || !tenant.routerRegisteredAt) {
     throw new OwnerTenantError("clearinghouse_unavailable", "The owner's tenant is not registered with the router yet");
   }
-  const actorId = endUserActorId(await deps.endUserId(input.appId, input.externalUserId));
+  const actorId = endUserActorId((await deps.endUser(input.appId, input.externalUserId)).id);
   const label = `${input.appId} ${input.externalUserId}`.slice(0, 200);
   const allotted = await deps.router.allot(tenant.tenantId, actorId, label, allotmentRef(tenant.tenantId, actorId));
   if (allotted.kind !== "applied") {
