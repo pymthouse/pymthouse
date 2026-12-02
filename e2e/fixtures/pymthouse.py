@@ -92,8 +92,12 @@ class Builder:
         return {"tenant_id": tenant, "actor_id": actor, "allocation_id": allocation}
 
     def sandbox_tenant(self):
-        return self._query("SELECT m4_tenant_id_sandbox FROM developer_apps WHERE id = :app",
-                           app=self.ctx["app"])[0][0]
+        """The app owner's sandbox tenant (docs/adr-owner-tenants.md), or None while it has none."""
+        rows = self._query("SELECT t.tenant_id FROM owner_clearinghouse_tenants t "
+                           "JOIN developer_apps a ON a.owner_id = t.owner_id "
+                           "WHERE a.id = :app AND t.livemode = false",
+                           app=self.ctx["app"])
+        return rows[0][0] if rows else None
 
     def receipt(self, pi, account=None):
         rows = self._query(
