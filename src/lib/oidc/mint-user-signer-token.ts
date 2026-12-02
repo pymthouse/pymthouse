@@ -166,7 +166,7 @@ export async function assertM2mCanMintOwnerSignJob(m2mClientId: string): Promise
   };
 }
 
-async function loadM2mAllowedScopes(clientId: string): Promise<Set<string>> {
+export async function loadM2mAllowedScopes(clientId: string): Promise<Set<string>> {
   const m2mScopeRows = await db
     .select({ allowedScopes: oidcClients.allowedScopes })
     .from(oidcClients)

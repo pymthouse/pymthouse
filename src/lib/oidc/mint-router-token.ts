@@ -8,7 +8,8 @@
  * (`external_user_id`) or, without one, for the app owner. The tenant is the app
  * owner's for the app's Stripe plane, derived here and never taken from the request.
  * The actor's allocation is allotted through the router first if it has none, so a
- * token always names an actor the router can pay for.
+ * token always names an actor the router can pay for. A user's token needs the M2M
+ * client to allow `sign:mint_user_token`, as the signer's user mint does.
  *
  * Claims: `sub` the actor (`owner-{users.id}` or `eu_{end_users.id}`), `tenant_id`,
  * `client_id` (the public `app_…` id), `external_user_id`, `billing_subject_key`, and
@@ -29,7 +30,8 @@ import { ensureEndUserRoute, PaymentRouteError } from "@/lib/clearinghouse/payme
 import { validateClientSecret } from "@/lib/oidc/clients";
 import { getIssuer } from "@/lib/oidc/issuer-urls";
 import { ACCESS_TOKEN_JWT_TYP, ensureSigningKey } from "@/lib/oidc/jwks";
-import { resolveLinkedM2mApp } from "@/lib/oidc/mint-user-signer-token";
+import { loadM2mAllowedScopes, resolveLinkedM2mApp } from "@/lib/oidc/mint-user-signer-token";
+import { SIGN_MINT_USER_TOKEN_SCOPE } from "@/lib/oidc/scopes";
 import { appStripeLivemode, resolveOpenMeterBillingIdentity } from "@/lib/openmeter/billing-identity";
 
 /** Everything builder-core lets a token's scopes grant (its GRANTABLE operations). */
@@ -40,7 +42,7 @@ const MAX_TTL_SECONDS = 3600; // builder-core refuses a longer token (LPB_JWT_MA
 
 export class RouterTokenError extends Error {
   constructor(
-    readonly code: "invalid_client" | "invalid_request" | "invalid_target" | "temporarily_unavailable",
+    readonly code: "invalid_client" | "invalid_request" | "invalid_scope" | "invalid_target" | "temporarily_unavailable",
     message: string,
     readonly status: number,
   ) {
@@ -73,6 +75,7 @@ type Actor = { tenantId: string; actorId: string };
 export type RouterTokenDeps = {
   authenticate: (clientId: string, clientSecret: string) => Promise<boolean>;
   linkedApp: typeof resolveLinkedM2mApp;
+  m2mScopes: (clientId: string) => Promise<Set<string>>;
   loadBinding: (appId: string) => Promise<AppBalanceBinding | null>;
   livemode: (appId: string) => Promise<boolean | null>;
   billingSubject: (publicClientId: string, externalUserId: string) => Promise<string>;
@@ -96,6 +99,7 @@ export type RouterTokenClaims = {
 export const defaultRouterTokenDeps: RouterTokenDeps = {
   authenticate: validateClientSecret,
   linkedApp: resolveLinkedM2mApp,
+  m2mScopes: loadM2mAllowedScopes,
   loadBinding: loadAppBalanceBinding,
   livemode: appStripeLivemode,
   billingSubject: async (clientId, externalUserId) =>
@@ -166,6 +170,9 @@ export async function handleRouterTokenRequest(
   // The owner, by naming no user or naming themselves.
   const named = input.externalUserId?.trim() || null;
   const externalUserId = named === app.ownerId ? null : named;
+  if (externalUserId !== null && !(await deps.m2mScopes(input.clientId)).has(SIGN_MINT_USER_TOKEN_SCOPE)) {
+    throw new RouterTokenError("invalid_scope", `M2M client lacks ${SIGN_MINT_USER_TOKEN_SCOPE}`, 400);
+  }
   const actor = await actorFor(binding, externalUserId, livemode, deps);
   const subject = externalUserId ?? app.ownerId;
   const ttl = routerTokenTtlSeconds();

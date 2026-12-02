@@ -24,7 +24,6 @@ import { and, eq, isNull } from "drizzle-orm";
 
 import { db } from "@/db/index";
 import { ownerClearinghouseTenants as tenants } from "@/db/schema";
-import { forgetBalanceBindings } from "@/lib/clearinghouse/authority";
 import { allotmentRef, ownerActorId } from "@/lib/clearinghouse/actors";
 import { m4Client, type M4Port } from "@/lib/clearinghouse/m4-client";
 import { routerAdmin, routerAdminConfigured, type RouterAdminPort } from "@/lib/clearinghouse/router-admin";
@@ -76,10 +75,7 @@ export const drizzleOwnerTenants: OwnerTenantRepository = {
   },
   async insert(row) {
     const [inserted] = await db.insert(tenants).values(row).onConflictDoNothing().returning();
-    if (inserted) {
-      forgetBalanceBindings(); // every app of the owner now has this plane's tenant
-      return inserted;
-    }
+    if (inserted) return inserted;
     const found = await drizzleOwnerTenants.find(row.ownerId, row.livemode);
     if (!found) throw new Error("owner tenant insert conflicted with a tenant id another owner holds");
     return found;

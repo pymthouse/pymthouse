@@ -48,7 +48,6 @@ export type PaymentRoute = {
 export type PaymentRouteErrorCode =
   | "app_not_found"
   | "tenant_unbound"
-  | "route_missing"
   | "invalid_request"
   | "actor_mismatch"
   | "actor_revoked"
@@ -58,7 +57,6 @@ export type PaymentRouteErrorCode =
 const STATUS: Record<PaymentRouteErrorCode, number> = {
   app_not_found: 404,
   tenant_unbound: 409,
-  route_missing: 409,
   invalid_request: 400,
   actor_mismatch: 422,
   actor_revoked: 422,

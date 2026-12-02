@@ -48,18 +48,10 @@ export function tenantForPlane(binding: AppBalanceBinding, livemode: boolean): s
   return livemode ? binding.m4Tenants.live : binding.m4Tenants.sandbox;
 }
 
-function newCache() {
-  return createAsyncTtlCache<AppBalanceBinding | null>({
-    ttlSeconds: resolveCacheTtlSeconds("CLEARINGHOUSE_AUTHORITY_CACHE_TTL_SECONDS", 30),
-  });
-}
-
-let cache = newCache();
-
-/** Forget every cached binding: an owner's tenant serves all of the owner's apps. */
-export function forgetBalanceBindings(): void {
-  cache = newCache();
-}
+/** Caches the authority only: tenants are always read from the database (loadAppBalanceBinding). */
+const cache = createAsyncTtlCache<AppBalanceBinding | null>({
+  ttlSeconds: resolveCacheTtlSeconds("CLEARINGHOUSE_AUTHORITY_CACHE_TTL_SECONDS", 30),
+});
 
 type AuthorityLookup = (appOrClientId: string) => Promise<BalanceAuthority>;
 let authorityForTests: AuthorityLookup | null = null;
@@ -183,7 +175,7 @@ export async function setAppBalanceBinding(
       .set({ balanceAuthority: change.authority, updatedAt: new Date().toISOString() })
       .where(eq(developerApps.id, appId));
   }
-  forgetBalanceBindings();
+  cache.delete(appId);
   const binding = await loadAppBalanceBinding(appId);
   if (!binding) throw new Error(`App not found: ${appId}`);
   return binding;

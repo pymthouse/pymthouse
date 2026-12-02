@@ -3,6 +3,7 @@ import test from "node:test";
 
 import type { AppBalanceBinding } from "@/lib/clearinghouse/authority";
 import { OwnerTenantError } from "@/lib/clearinghouse/owner-tenants";
+import { SIGN_MINT_USER_TOKEN_SCOPE } from "@/lib/oidc/scopes";
 import { PaymentRouteError } from "@/lib/clearinghouse/payment-routes";
 import {
   handleRouterTokenRequest,
@@ -42,6 +43,7 @@ function arrange(overrides: Partial<RouterTokenDeps> = {}) {
   const deps: RouterTokenDeps = {
     authenticate: async (id, secret) => id === "m2m_1" && secret === "s",
     linkedApp: async (id) => (id === "m2m_1" ? APP : null),
+    m2mScopes: async () => new Set([SIGN_MINT_USER_TOKEN_SCOPE]),
     loadBinding: async () => BINDING,
     livemode: async () => false,
     billingSubject: async (_client, externalUserId) => `subject:${externalUserId}`,
@@ -114,6 +116,10 @@ test("only an app's M2M client with its secret, on an M4 app, gets a token", asy
   const notM4 = await refused({ clientId: "m2m_1", clientSecret: "s" }, openmeter);
   assert.equal(notM4.code, "invalid_target");
   assert.equal(notM4.status, 400);
+  // A user's token needs sign:mint_user_token on the M2M client; the owner's does not.
+  const unscoped = { ...deps, m2mScopes: async () => new Set<string>() };
+  assert.equal((await refused({ clientId: "m2m_1", clientSecret: "s" }, unscoped)).code, "invalid_scope");
+  await handleRouterTokenRequest({ clientId: "m2m_1", clientSecret: "s", externalUserId: null }, unscoped);
 });
 
 test("an actor the router cannot allot yet answers 503 temporarily_unavailable", async () => {
