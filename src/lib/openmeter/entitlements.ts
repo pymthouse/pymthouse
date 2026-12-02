@@ -22,6 +22,7 @@ import {
 } from "./konnect-credits";
 import { resolveSignedTicketAppAttribution } from "./signed-ticket-attribution";
 import { shouldUseKonnectRoutes } from "./route-mode";
+import { JOB_EVENT_METERS, toSelfHostedMeter } from "./job-event-meters";
 
 export type { OpenMeterCustomerIdentity } from "./customers";
 export { ensureOpenMeterCustomer } from "./customers";
@@ -416,6 +417,7 @@ export const OPENMETER_METER_DEFINITIONS = [
     valueProperty: "$.billable_secs",
     groupBy: { ...ANALYTICS_METER_GROUP_BY },
   },
+  ...JOB_EVENT_METERS.map(toSelfHostedMeter),
 ];
 
 export {

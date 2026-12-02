@@ -97,18 +97,4 @@ export REMOTE_SIGNER_WEBHOOK_URL
 export WEBHOOK_SECRET
 railway_apply_signer_env pymthouse "$PE_FLAGS"
 
-# A/B "latest" signer shares pymthouse's signing identity and DMZ env (same
-# Turnkey wallet / eth addr / webhook secret / OIDC / Kafka). Apply the same env
-# wherever stack.json says signer-test runs (preview + production).
-if railway_service_in_environment pymthouse-signer-test "$ENV"; then
-  railway_apply_signer_env pymthouse-signer-test "$PE_FLAGS"
-fi
-
-# Preview-only A/B signer (Railway service pymthouse-signer-test-preview-only).
-# Must get the same ETH_RPC_URL as pymthouse — a stale private router URL fails
-# livepeer chain-ID lookup (HTTP 521) and blocks /healthz.
-if railway_service_in_environment pymthouse-signer-test-preview-only "$ENV"; then
-  railway_apply_signer_env pymthouse-signer-test-preview-only "$PE_FLAGS"
-fi
-
 echo "Done. Run scripts/railway-deploy-stack.sh $ENV to deploy."
