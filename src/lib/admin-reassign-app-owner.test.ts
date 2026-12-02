@@ -4,6 +4,7 @@ import { eq } from "drizzle-orm";
 import { db } from "@/db/index";
 import { developerApps, providerAdmins } from "@/db/schema";
 import { reassignAppOwner } from "@/lib/admin-reassign-app-owner";
+import { setAppBalanceBinding } from "@/lib/clearinghouse/authority";
 import { ensureProviderAdminMembership } from "@/lib/provider-apps";
 import { test } from "@/test-utils/db-guard";
 import {
@@ -65,4 +66,23 @@ test("reassignAppOwner refuses an unknown user", async (t) => {
   if (!result.ok) {
     assert.equal(result.status, 404);
   }
+});
+
+test("reassignAppOwner refuses an app whose balance is on M4", async (t) => {
+  const nextOwner = await createTestUser();
+  const app = await seedDeveloperAppWithClient({ name: `M4 reassign ${nextOwner.slice(0, 8)}` });
+  t.after(async () => {
+    await cleanupTestApp(app);
+    await deleteTestUser(nextOwner);
+  });
+  await setAppBalanceBinding(app.clientId, { authority: "m4" });
+
+  const result = await reassignAppOwner({ appId: app.clientId, newOwnerUserId: nextOwner });
+  assert.equal(result.ok, false);
+  if (!result.ok) assert.match(result.error, /M4 clearinghouse/);
+  const [row] = await db
+    .select({ ownerId: developerApps.ownerId })
+    .from(developerApps)
+    .where(eq(developerApps.id, app.clientId));
+  assert.equal(row?.ownerId, app.userId);
 });

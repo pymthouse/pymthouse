@@ -2,7 +2,7 @@
  * The router token endpoint with the real wiring, against Postgres: only the network is
  * stubbed (the M4 clearinghouse and the router). An M4 app's M2M client asks for a token for
  * a user PymtHouse has never seen: the owner's tenant is onboarded and registered, the user is
- * allotted through the router, and the token names that actor and tenant.
+ * allotted through the router and routed for payments, and the token names that actor and tenant.
  */
 import assert from "node:assert/strict";
 
@@ -148,7 +148,7 @@ test("an M2M client with its secret but no sign:job gets no owner token, and not
   assert.deepEqual(net.seen, [], "neither the clearinghouse nor the router was called");
 });
 
-test("an M4 app's M2M client gets a router token for its user, allotted through the router", async (t) => {
+test("an M4 app's M2M client gets a router token for its user, allotted through the router and routed", async (t) => {
   const { app, m2m, secret } = await m4AppWithM2m(t, ["sign:mint_user_token"]);
   await createAppUser({ clientId: app.clientId, externalUserId: "new-user" });
   const net = network(t);
@@ -180,8 +180,18 @@ test("an M4 app's M2M client gets a router token for its user, allotted through 
   assert.deepEqual(net.served, ["t_owner_sbx"]);
   const allotted = `POST ${ROUTER}/v1/served-tenants/t_owner_sbx/actors/${actorId}/allocation`;
   assert.equal(net.seen.filter((call) => call === allotted).length, 1);
+  // The first token also makes the allocation the user's payment route, verified at M4.
+  const [route] = await db
+    .select()
+    .from(clearinghousePaymentRoutes)
+    .where(eq(clearinghousePaymentRoutes.appId, app.clientId));
+  assert.deepEqual(
+    { payer: route.payerId, livemode: route.livemode, tenant: route.tenantId, actor: route.actorId, allocation: route.allocationId },
+    { payer: "new-user", livemode: false, tenant: "t_owner_sbx", actor: actorId, allocation: `alloc_${actorId}` },
+  );
+  assert.ok(net.seen.includes(`GET ${M4}/v1/clearinghouse/tenants/t_owner_sbx/actors/${actorId}/allocation`));
 
-  // Asked again: the allotment is asked again and replays; nothing is onboarded or registered again.
+  // Asked again: the allotment is asked again and replays; nothing is onboarded, registered or routed again.
   const before = net.seen.length;
   const again = await ask();
   assert.equal(again.status, 200);
@@ -189,15 +199,16 @@ test("an M4 app's M2M client gets a router token for its user, allotted through 
   assert.deepEqual(net.seen.slice(before), [allotted]);
 
   // A payment route the app's backend registers never chooses the token's actor, even when it
-  // names the owner's.
-  await db.insert(clearinghousePaymentRoutes).values({
-    appId: app.clientId,
-    payerId: "new-user",
-    livemode: false,
-    tenantId: "t_owner_sbx",
-    actorId: `owner-${app.userId}`,
-    allocationId: `alloc_owner-${app.userId}`,
-  });
+  // names the owner's, and the token does not replace it.
+  await db
+    .update(clearinghousePaymentRoutes)
+    .set({ actorId: `owner-${app.userId}`, allocationId: `alloc_owner-${app.userId}` })
+    .where(eq(clearinghousePaymentRoutes.appId, app.clientId));
   const routed = await ask();
   assert.equal(decodeJwt(((await routed.json()) as { access_token: string }).access_token).sub, actorId);
+  const [kept] = await db
+    .select({ actor: clearinghousePaymentRoutes.actorId })
+    .from(clearinghousePaymentRoutes)
+    .where(eq(clearinghousePaymentRoutes.appId, app.clientId));
+  assert.equal(kept.actor, `owner-${app.userId}`);
 });

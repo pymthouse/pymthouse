@@ -47,7 +47,8 @@ function arrange(overrides: Partial<RouterTokenDeps> = {}) {
     isAppUser: async (_app, externalUserId) => externalUserId === "u1",
     loadBinding: async () => BINDING,
     livemode: async () => false,
-    billingSubject: async (_client, externalUserId) => `subject:${externalUserId}`,
+    billingSubject: async (_client, externalUserId, livemode) =>
+      `subject:${externalUserId}${livemode ? ":live" : ""}`,
     ownerActor: async (ownerId) => ({ tenantId: "t_sbx", actorId: `owner-${ownerId}` }),
     endUserActor: async (_binding, externalUserId) => ({ tenantId: "t_sbx", actorId: `eu_of_${externalUserId}` }),
     sign: async (claims) => {
@@ -183,4 +184,10 @@ test("every refusal comes before any actor is made or any token signed", async (
   assert.match(noPlane.message, /billing configuration/);
   assert.equal(worked, 0);
   assert.equal(signed.length, 0);
+});
+
+test("the billing subject is read on the plane the tenant was chosen for", async () => {
+  const live = arrange({ livemode: async () => true });
+  await handleRouterTokenRequest({ clientId: "m2m_1", clientSecret: "s", externalUserId: "u1" }, live.deps);
+  assert.equal(live.signed[0].billing_subject_key, "subject:u1:live");
 });

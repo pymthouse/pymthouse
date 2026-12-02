@@ -175,7 +175,12 @@ async function registerWithRouter(
   deps: OwnerTenantDeps,
 ): Promise<Date | null> {
   const served = await router.served();
-  if (served.kind === "applied" && served.value.some((t) => t.tenantId === row.tenantId)) {
+  if (served.kind !== "applied") {
+    // Unknown whether the router serves it: issue no key until a lookup says it does not.
+    console.warn(`[owner-tenants] the router's served tenants are unreadable: ${sanitizeForLog(served.detail)}`);
+    return null;
+  }
+  if (served.value.some((t) => t.tenantId === row.tenantId)) {
     const at = deps.now();
     await deps.repository.markRegistered(row, at);
     return at;

@@ -263,10 +263,8 @@ export async function ensureEndUserRoute(
   if (payerId.startsWith(OWNER_PAYER_PREFIX)) {
     throw new PaymentRouteError("invalid_request", "Owner wallets fund the grant only and take no allocation route");
   }
-  const bound = tenantForPlane(binding, livemode);
-  const existing = await deps.repository.find(binding.appId, payerId, livemode);
-  // A route registered under a tenant the owner has since been rebound from is stale.
-  if (existing?.actorId && existing.allocationId && existing.tenantId === bound) return existing;
+  const existing = await currentRoute(binding.appId, payerId, livemode, tenantForPlane(binding, livemode), deps);
+  if (existing) return existing;
   let allocation: EndUserAllocation;
   try {
     allocation = await deps.allot({ appId: binding.appId, ownerId: binding.ownerId, externalUserId: payerId, livemode });
@@ -274,10 +272,32 @@ export async function ensureEndUserRoute(
     if (err instanceof OwnerTenantError) throw new PaymentRouteError("clearinghouse_unavailable", err.message);
     throw err;
   }
+  return routeAllotted(binding.appId, payerId, livemode, allocation, deps);
+}
+
+/** The user's route on the plane if it is in `tenantId`; one left in a tenant the owner was rebound from is stale. */
+async function currentRoute(
+  appId: string,
+  payerId: string,
+  livemode: boolean,
+  tenantId: string | null,
+  deps: RouteRegistrationDeps,
+): Promise<PaymentRoute | null> {
+  const existing = await deps.repository.find(appId, payerId, livemode);
+  return existing?.actorId && existing.allocationId && existing.tenantId === tenantId ? existing : null;
+}
+
+async function routeAllotted(
+  appId: string,
+  payerId: string,
+  livemode: boolean,
+  allocation: EndUserAllocation,
+  deps: RouteRegistrationDeps,
+): Promise<PaymentRoute> {
   const { route } = await registerEndUserRoute(
     {
-      app: binding.appId,
-      publicClientId: binding.appId, // an app's id is its public client id
+      app: appId,
+      publicClientId: appId, // an app's id is its public client id
       externalUserId: payerId,
       livemode,
       actorId: allocation.actorId,
@@ -286,6 +306,23 @@ export async function ensureEndUserRoute(
     deps,
   );
   return route;
+}
+
+/**
+ * Make a router-allotted allocation the user's route on the plane, unless they already
+ * have a current one (an app may register its own). Registered as `registerEndUserRoute`
+ * does: verified at M4 and stamped on OpenMeter.
+ */
+export async function adoptAllottedRoute(
+  appId: string,
+  externalUserId: string,
+  livemode: boolean,
+  allocation: EndUserAllocation,
+  deps: RouteRegistrationDeps = defaultRouteDeps,
+): Promise<PaymentRoute> {
+  const payerId = requireId("externalUserId", externalUserId);
+  const existing = await currentRoute(appId, payerId, livemode, allocation.tenantId, deps);
+  return existing ?? routeAllotted(appId, payerId, livemode, allocation, deps);
 }
 
 // --- payment creation -------------------------------------------------------

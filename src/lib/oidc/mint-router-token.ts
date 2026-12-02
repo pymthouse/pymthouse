@@ -37,6 +37,8 @@ import {
 } from "@/lib/clearinghouse/authority";
 import { allotEndUser } from "@/lib/clearinghouse/end-user-allocations";
 import { ensureOwnerAllocation, OwnerTenantError } from "@/lib/clearinghouse/owner-tenants";
+import { adoptAllottedRoute, PaymentRouteError } from "@/lib/clearinghouse/payment-routes";
+import { sanitizeForLog } from "@/lib/sanitize-for-log";
 import { validateClientSecret } from "@/lib/oidc/clients";
 import { getIssuer } from "@/lib/oidc/issuer-urls";
 import { ACCESS_TOKEN_JWT_TYP, ensureSigningKey } from "@/lib/oidc/jwks";
@@ -98,7 +100,8 @@ export type RouterTokenDeps = {
   loadBinding: (appId: string) => Promise<AppBalanceBinding | null>;
   /** The app's Stripe plane from its billing config (true: live), or null when it has none. */
   livemode: (appId: string) => Promise<boolean | null>;
-  billingSubject: (publicClientId: string, externalUserId: string) => Promise<string>;
+  /** The payer's billing subject, on the plane the token's tenant was chosen for. */
+  billingSubject: (publicClientId: string, externalUserId: string, livemode: boolean) => Promise<string>;
   ownerActor: (ownerId: string, livemode: boolean) => Promise<Actor>;
   endUserActor: (binding: AppBalanceBinding, externalUserId: string, livemode: boolean) => Promise<Actor>;
   sign: (claims: RouterTokenClaims) => Promise<string>;
@@ -146,16 +149,35 @@ export const defaultRouterTokenDeps: RouterTokenDeps = {
       .limit(1);
     return row ? row.livemode : null;
   },
-  billingSubject: async (clientId, externalUserId) =>
-    (await resolveOpenMeterBillingIdentity({ clientId, externalUserId })).payerCustomerKey,
+  billingSubject: async (clientId, externalUserId, livemode) =>
+    (await resolveOpenMeterBillingIdentity({ clientId, externalUserId, stripeLivemode: livemode })).payerCustomerKey,
   ownerActor: (ownerId, livemode) => ensureOwnerAllocation(ownerId, livemode),
   // The actor is always eu_{end_users.id}, allotted (or replayed) through the router, so the
   // router holds its key. Never a payment route's actor: the app's backend can write routes.
-  endUserActor: (binding, externalUserId, livemode) =>
-    allotEndUser({ appId: binding.appId, ownerId: binding.ownerId, externalUserId, livemode }),
+  // The allocation also becomes the user's payment route when they have none.
+  endUserActor: async (binding, externalUserId, livemode) => {
+    const allocation = await allotEndUser({ appId: binding.appId, ownerId: binding.ownerId, externalUserId, livemode });
+    await adoptRouteOrWarn(binding.appId, externalUserId, livemode, allocation);
+    return allocation;
+  },
   sign: signRouterToken,
   now: () => new Date(),
 };
+
+/** The route is for payments: a token does not wait on it, and checkout registers it later. */
+async function adoptRouteOrWarn(
+  appId: string,
+  externalUserId: string,
+  livemode: boolean,
+  allocation: Parameters<typeof adoptAllottedRoute>[3],
+): Promise<void> {
+  try {
+    await adoptAllottedRoute(appId, externalUserId, livemode, allocation);
+  } catch (err) {
+    if (!(err instanceof PaymentRouteError)) throw err;
+    console.warn(`[router-token] payment route not registered for ${sanitizeForLog(appId)}: ${sanitizeForLog(err.message)}`);
+  }
+}
 
 export async function signRouterToken(claims: RouterTokenClaims): Promise<string> {
   const audience = routerTokenAudience();
@@ -249,7 +271,7 @@ export async function handleRouterTokenRequest(
     tenant_id: actor.tenantId,
     client_id: app.publicClientId,
     external_user_id: subject,
-    billing_subject_key: await deps.billingSubject(app.publicClientId, subject),
+    billing_subject_key: await deps.billingSubject(app.publicClientId, subject, livemode),
     scope,
     iat,
     exp: iat + ttl,

@@ -185,3 +185,15 @@ test("a registration that finishes after the plane was rebound does not mark the
   assert.equal(repository.rows.get("owner_1|true")?.tenantId, "tenant_b");
   assert.equal(repository.rows.get("owner_1|true")?.routerRegisteredAt, null);
 });
+
+test("a failed served-tenant lookup issues no key and leaves the tenant unregistered", async () => {
+  const fake = fakeRouter();
+  const { deps, repository, m4 } = arrange(fake.router);
+  await repository.insert({ ownerId: "owner_1", livemode: true, tenantId: "t1" });
+  fake.router.served = async () => ({ kind: "transient", detail: "router answered HTTP 503" });
+  await ensureOwnerTenant("owner_1", true, deps);
+  await ensureOwnerTenant("owner_1", true, deps);
+  assert.deepEqual(m4.calls, [], "no admin key is issued while the lookup fails");
+  assert.deepEqual(fake.registered, []);
+  assert.equal(repository.rows.get("owner_1|true")?.routerRegisteredAt, null);
+});
