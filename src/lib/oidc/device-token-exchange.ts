@@ -23,6 +23,7 @@ import {
   DeveloperAppSiblingAmbiguousError,
   type DrizzleDb,
 } from "@/lib/oidc/client-sibling";
+import { trimTrailingSlashes } from "@/lib/openapi/string-utils";
 
 export type { DrizzleDb };
 
@@ -74,7 +75,7 @@ function parseDeviceCodeFromResource(resource: string): string | null {
 
 /** Normalize issuer / audience strings for comparison (trailing slashes). */
 function normalizeResourceOrAudienceUri(value: string): string {
-  return value.trim().replace(/\/+$/, "");
+  return trimTrailingSlashes(value.trim()); // linear: a trailing-slash regex backtracks on long runs of '/'
 }
 
 /**

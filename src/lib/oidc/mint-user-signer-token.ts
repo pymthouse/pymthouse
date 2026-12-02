@@ -30,6 +30,7 @@ import { SIGN_MINT_USER_TOKEN_SCOPE } from "@/lib/oidc/scopes";
 import { buildSignerSessionEnvelope } from "@/lib/openapi/signer-session";
 import { buildDiscoverOrchestratorsUrl } from "@/lib/discovery-service-url";
 import { getClientSignerApiUrl } from "@/lib/signer-proxy";
+import { sanitizeForLog } from "@/lib/sanitize-for-log";
 
 export { SIGN_MINT_USER_TOKEN_SCOPE };
 // Signer session JWTs stay 5 minutes. Do not follow OIDC access/refresh env TTLs.
@@ -427,7 +428,12 @@ async function enforceMintSoftNegativeOrOverage(input: {
       softNegativeUsdMicros: softGate.softNegativeUsdMicros,
     });
     console.warn(
-      `[mint] soft-negative deny subject=${input.lookupExternalUserId} reason=${reason} overageEligible=${input.allowsOverageInvoicing} debt=${softGate.unbilledDebtUsdMicros.toString()} ceiling=${softGate.softNegativeUsdMicros.toString()}`,
+      "[mint] soft-negative deny subject=%s reason=%s overageEligible=%s debt=%s ceiling=%s",
+      sanitizeForLog(input.lookupExternalUserId),
+      reason,
+      String(input.allowsOverageInvoicing),
+      softGate.unbilledDebtUsdMicros.toString(),
+      softGate.softNegativeUsdMicros.toString(),
     );
     enforceMintAllowanceGate(input.allowance, {
       allowsOverageInvoicing: false,
@@ -487,8 +493,9 @@ export async function enforceMintSpendable(input: {
       });
     } catch (err) {
       console.warn(
-        `[mint] auto-top-up failed subject=${input.provisionExternalUserId}:`,
-        err,
+        "[mint] auto-top-up failed subject=%s: %s",
+        sanitizeForLog(input.provisionExternalUserId),
+        sanitizeForLog(err),
       );
     }
     if (topped?.status === "charged") {

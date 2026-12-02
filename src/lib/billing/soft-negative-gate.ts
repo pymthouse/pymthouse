@@ -50,7 +50,9 @@ export async function resolveSoftNegativeGate(input: {
     // Unknown ceiling is not a ceiling. A billing outage must not lock out
     // an overage-eligible subject — same fail-open as the debt lookup.
     console.warn(
-      `[soft-negative-gate] billing config lookup failed client_id=${sanitizeForLog(input.clientId)} subject=${sanitizeForLog(input.externalUserId)}:`,
+      "[soft-negative-gate] billing config lookup failed client_id=%s subject=%s: %s",
+      sanitizeForLog(input.clientId),
+      sanitizeForLog(input.externalUserId),
       sanitizeForLog(err),
     );
   }
@@ -78,7 +80,9 @@ export async function resolveSoftNegativeGate(input: {
     // surfaces and the owner PM lookup — so treat it as 0 and let the
     // invoice trigger / daily sweep catch up once billing is back.
     console.warn(
-      `[soft-negative-gate] unbilled debt lookup failed client_id=${sanitizeForLog(input.clientId)} subject=${sanitizeForLog(input.externalUserId)}:`,
+      "[soft-negative-gate] unbilled debt lookup failed client_id=%s subject=%s: %s",
+      sanitizeForLog(input.clientId),
+      sanitizeForLog(input.externalUserId),
       sanitizeForLog(err),
     );
     unbilledDebtUsdMicros = 0n;
