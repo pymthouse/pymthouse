@@ -42,6 +42,24 @@ Services refer to each other's variables, so each token is set once on `batterie
 | `clearinghouse` | `LPB_ROLE=clearinghouse`, `LPB_HTTP_PORT=8080`, `LPB_HTTP_PRIVATE_PORT=8081`, `LPB_HTTP_PRIVATE_HOST=::` (the default is loopback, which the admin domain and settlement cannot reach), `LPB_BATTERIES_URL`, `LPB_BATTERIES_TOKEN` (references `ENGINE_TOKEN`), `LPB_BATTERIES_GRANTS_TOKEN` (references `OPERATOR_TOKEN`), `LPB_DATABASE_URL` (references `clearinghouse-postgres`), `LPB_DISCOVERY_URL`, `LPB_SIGNER_URL` |
 | `engine` | `LPB_ROLE=work`, `LPB_AUTH`, `LPB_CLEARINGHOUSE_URL` (the clearinghouse's public address, e.g. `https://clearing.pymthouse.com`), `LPB_SIGNER_URL` (the signer's public address), no `LPB_DISCOVERY_URL` (it reads the clearinghouse's runner list), `LPB_CLEARINGHOUSE_TOKEN` and `LPB_CLEARINGHOUSE_TENANT_ID` (from onboarding), `LPB_SECRET_KEY`, `LPB_SIGNER_URL`, `LPB_DATABASE_URL` (references `engine-postgres`) |
 
+**Job events to OpenMeter.** A work engine built from a builder-core ref that has job events
+(`pymthouse/livepeer-builder-core` `feat/usage-events`, not yet in `builderCore.ref`) sends a
+`livepeer.job.delivered` and a `livepeer.job.cost` CloudEvent per job, and a cost correction's difference
+as another `livepeer.job.cost`. On `engine`:
+
+| Variable | Value |
+|---|---|
+| `LPB_USAGE_EVENTS_URL` | OpenMeter's ingest route, e.g. `http://openmeter.railway.internal:8888/api/v1/events` for the self-hosted stack |
+| `LPB_USAGE_EVENTS_TOKEN` | An OpenMeter key that can only ingest (unset for the self-hosted stack, which takes no key) |
+| `LPB_USAGE_EVENTS_SUBJECT_ATTRIBUTE` | `billing_subject`: each event's subject is the payer's OpenMeter customer |
+| `LPB_JWT_ATTRIBUTE_CLAIMS` | `client_id=azp,external_user_id=sub,billing_subject=billing_subject_key`, with `LPB_AUTH` including `jwt` and PymtHouse's issuer as `LPB_JWT_ISSUER` |
+
+The meters that read these events are `livepeer_job_deliveries`, `livepeer_job_delivered_ms`,
+`livepeer_job_wholesale_usd` and `livepeer_job_network_eth`, defined once in
+`src/lib/openmeter/job-event-meters.ts` (the Konnect catalog bootstrap and both
+`docker/openmeter/config*.yaml` take them from there). They were tried against the self-hosted
+OpenMeter (v1.0.0-beta.232); Konnect's ingest route has not been tried with them yet.
+
 **Signer key.** The signer keeps PymtHouse's Turnkey automation.
 - At each start, `signer-turnkey-bootstrap` exports the wallet account into a keystore under
   `/run/signer-key`, never the volume. The keystore is encrypted with a password made for that start.
