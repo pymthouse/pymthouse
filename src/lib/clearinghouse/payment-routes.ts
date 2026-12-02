@@ -1,15 +1,16 @@
 /**
  * Clearinghouse payment routes: where a payer's prepaid USD lands in M4.
  *
- * - End users: registered by the app's backend (M2M) or the backfill script,
- *   naming a pre-provisioned (zero-amount) allocation the actor holds in the
- *   app's tenant. Checkout refuses an end user without a route.
- * - Owner wallets (`owner:<users.id>`): grant only, derived from the app's
- *   tenant binding when the owner starts a top-up.
+ * - End users: an allocation of actor `eu_{end_users.id}` in the app owner's
+ *   tenant, allotted through the router when the user first needs one (their
+ *   first top-up, or their first router token). An app's backend (M2M) or the
+ *   backfill script may still register a route naming an allocation of its own.
+ * - Owner wallets (`owner:<users.id>`): grant only, in the app owner's tenant,
+ *   which the owner's first top-up on a plane makes (owner-tenants.ts).
  *
- * The tenant always comes from the app's admin-set binding for the payment's
- * Stripe plane (`m4_tenant_id_live` / `m4_tenant_id_sandbox`); a plane with
- * no tenant refuses, so a sandbox payment can never fund the live grant.
+ * The tenant is always the app owner's for the payment's Stripe plane
+ * (docs/adr-owner-tenants.md). An end user on a plane with no tenant is refused,
+ * so a sandbox payment can never fund the live grant.
  * Re-registering replaces the route; payments already created keep the ids
  * their Stripe metadata pinned.
  */
@@ -23,6 +24,8 @@ import {
   type AppBalanceBinding,
 } from "@/lib/clearinghouse/authority";
 import { m4Client, type M4Port } from "@/lib/clearinghouse/m4-client";
+import { allotEndUser, type EndUserAllocation } from "@/lib/clearinghouse/end-user-allocations";
+import { ensureOwnerTenant, OwnerTenantError } from "@/lib/clearinghouse/owner-tenants";
 import {
   m4PrepaidMetadata,
   openMeterPrepaidMetadata,
@@ -45,7 +48,6 @@ export type PaymentRoute = {
 export type PaymentRouteErrorCode =
   | "app_not_found"
   | "tenant_unbound"
-  | "route_missing"
   | "invalid_request"
   | "actor_mismatch"
   | "actor_revoked"
@@ -55,7 +57,6 @@ export type PaymentRouteErrorCode =
 const STATUS: Record<PaymentRouteErrorCode, number> = {
   app_not_found: 404,
   tenant_unbound: 409,
-  route_missing: 409,
   invalid_request: 400,
   actor_mismatch: 422,
   actor_revoked: 422,
@@ -237,25 +238,91 @@ export async function registerEndUserRoute(
   return { route, openMeterStamp };
 }
 
-/** The grant-only route an owner wallet top-up funds. */
-export async function ensureOwnerRoute(
+export type EndUserRouteDeps = RouteRegistrationDeps & {
+  allot: (input: { appId: string; ownerId: string; externalUserId: string; livemode: boolean }) => Promise<EndUserAllocation>;
+};
+
+export const defaultEndUserRouteDeps: EndUserRouteDeps = {
+  ...defaultRouteDeps,
+  allot: allotEndUser,
+};
+
+/**
+ * The end user's route on the plane, in the app owner's tenant: the one registered, or
+ * a new allocation allotted through the router and registered (verified at M4 and
+ * stamped on OpenMeter as `registerEndUserRoute` does). 503 while the router cannot
+ * allot; 409 `tenant_unbound` never, since the owner's tenant is made as needed.
+ */
+export async function ensureEndUserRoute(
   binding: AppBalanceBinding,
-  ownerUserId: string,
+  externalUserId: string,
   livemode: boolean,
-  repository: PaymentRouteRepository = drizzlePaymentRoutes,
+  deps: EndUserRouteDeps = defaultEndUserRouteDeps,
 ): Promise<PaymentRoute> {
-  const bound = requireTenant(binding, livemode);
-  const payerId = ownerPayerId(requireId("ownerUserId", ownerUserId));
-  const existing = await repository.find(bound.appId, payerId, livemode);
-  if (existing?.tenantId === bound.tenantId) return existing;
-  return repository.upsert({
-    appId: bound.appId,
-    payerId,
-    livemode,
-    tenantId: bound.tenantId,
-    actorId: null,
-    allocationId: null,
-  });
+  const payerId = requireId("externalUserId", externalUserId);
+  if (payerId.startsWith(OWNER_PAYER_PREFIX)) {
+    throw new PaymentRouteError("invalid_request", "Owner wallets fund the grant only and take no allocation route");
+  }
+  const existing = await currentRoute(binding.appId, payerId, livemode, tenantForPlane(binding, livemode), deps);
+  if (existing) return existing;
+  let allocation: EndUserAllocation;
+  try {
+    allocation = await deps.allot({ appId: binding.appId, ownerId: binding.ownerId, externalUserId: payerId, livemode });
+  } catch (err) {
+    if (err instanceof OwnerTenantError) throw new PaymentRouteError("clearinghouse_unavailable", err.message);
+    throw err;
+  }
+  return routeAllotted(binding.appId, payerId, livemode, allocation, deps);
+}
+
+/** The user's route on the plane if it is in `tenantId`; one left in a tenant the owner was rebound from is stale. */
+async function currentRoute(
+  appId: string,
+  payerId: string,
+  livemode: boolean,
+  tenantId: string | null,
+  deps: RouteRegistrationDeps,
+): Promise<PaymentRoute | null> {
+  const existing = await deps.repository.find(appId, payerId, livemode);
+  return existing?.actorId && existing.allocationId && existing.tenantId === tenantId ? existing : null;
+}
+
+async function routeAllotted(
+  appId: string,
+  payerId: string,
+  livemode: boolean,
+  allocation: EndUserAllocation,
+  deps: RouteRegistrationDeps,
+): Promise<PaymentRoute> {
+  const { route } = await registerEndUserRoute(
+    {
+      app: appId,
+      publicClientId: appId, // an app's id is its public client id
+      externalUserId: payerId,
+      livemode,
+      actorId: allocation.actorId,
+      allocationId: allocation.allocationId,
+    },
+    deps,
+  );
+  return route;
+}
+
+/**
+ * Make a router-allotted allocation the user's route on the plane, unless they already
+ * have a current one (an app may register its own). Registered as `registerEndUserRoute`
+ * does: verified at M4 and stamped on OpenMeter.
+ */
+export async function adoptAllottedRoute(
+  appId: string,
+  externalUserId: string,
+  livemode: boolean,
+  allocation: EndUserAllocation,
+  deps: RouteRegistrationDeps = defaultRouteDeps,
+): Promise<PaymentRoute> {
+  const payerId = requireId("externalUserId", externalUserId);
+  const existing = await currentRoute(appId, payerId, livemode, allocation.tenantId, deps);
+  return existing ?? routeAllotted(appId, payerId, livemode, allocation, deps);
 }
 
 // --- payment creation -------------------------------------------------------
@@ -263,17 +330,56 @@ export async function ensureOwnerRoute(
 export type CheckoutRouteDeps = {
   loadBinding: (appOrClientId: string) => Promise<AppBalanceBinding | null>;
   repository: PaymentRouteRepository;
+  /** The app owner's tenant for a plane, made the first time it is needed. */
+  ownerTenant: (ownerId: string, livemode: boolean) => Promise<{ tenantId: string }>;
+  /** The end user's route on a plane, allotted the first time it is needed. */
+  endUserRoute: (binding: AppBalanceBinding, externalUserId: string, livemode: boolean) => Promise<PaymentRoute>;
 };
 
 const defaultCheckoutDeps: CheckoutRouteDeps = {
   loadBinding: loadAppBalanceBinding,
   repository: drizzlePaymentRoutes,
+  ownerTenant: ensureOwnerTenant,
+  endUserRoute: ensureEndUserRoute,
 };
+
+async function ownerTenantOf(binding: AppBalanceBinding, livemode: boolean, deps: CheckoutRouteDeps): Promise<string> {
+  const bound = tenantForPlane(binding, livemode);
+  if (bound) return bound;
+  try {
+    return (await deps.ownerTenant(binding.ownerId, livemode)).tenantId;
+  } catch (err) {
+    if (err instanceof OwnerTenantError) throw new PaymentRouteError("clearinghouse_unavailable", err.message);
+    throw err;
+  }
+}
+
+/** The grant-only route an owner wallet top-up funds, in the app owner's tenant for the plane. */
+async function ensureOwnerRoute(
+  binding: AppBalanceBinding,
+  ownerUserId: string,
+  livemode: boolean,
+  deps: CheckoutRouteDeps,
+): Promise<PaymentRoute> {
+  const payerId = ownerPayerId(requireId("ownerUserId", ownerUserId));
+  const tenantId = await ownerTenantOf(binding, livemode, deps);
+  const existing = await deps.repository.find(binding.appId, payerId, livemode);
+  if (existing?.tenantId === tenantId) return existing;
+  return deps.repository.upsert({
+    appId: binding.appId,
+    payerId,
+    livemode,
+    tenantId,
+    actorId: null,
+    allocationId: null,
+  });
+}
 
 /**
  * Stripe metadata that pins where a new prepaid payment will be credited.
- * OpenMeter apps get the legacy authority. M4 apps get the route's ids, and
- * an end user without a registered route is refused before any charge.
+ * OpenMeter apps get the legacy authority. M4 apps get the route's ids; an end
+ * user without one is allotted one first, and refused before any charge (503)
+ * while the router cannot allot.
  */
 export async function prepaidPaymentMetadata(
   input: { app: string; payer: { ownerUserId: string } | { externalUserId: string }; livemode: boolean },
@@ -285,18 +391,10 @@ export async function prepaidPaymentMetadata(
   }
   let pinned: PinnedRoute;
   if ("ownerUserId" in input.payer) {
-    const route = await ensureOwnerRoute(binding, input.payer.ownerUserId, input.livemode, deps.repository);
+    const route = await ensureOwnerRoute(binding, input.payer.ownerUserId, input.livemode, deps);
     pinned = { purpose: "developer_grant_funding", ...route, actorId: null, allocationId: null };
   } else {
-    const bound = requireTenant(binding, input.livemode);
-    const route = await deps.repository.find(bound.appId, input.payer.externalUserId.trim(), input.livemode);
-    // A route registered under a tenant the app has since been rebound from is stale.
-    if (!route?.actorId || !route.allocationId || route.tenantId !== bound.tenantId) {
-      throw new PaymentRouteError(
-        "route_missing",
-        "This user has no clearinghouse allocation registered for this Stripe plane",
-      );
-    }
+    const route = await deps.endUserRoute(binding, input.payer.externalUserId.trim(), input.livemode);
     pinned = { purpose: "end_user_prepaid", ...route };
   }
   return m4PrepaidMetadata(pinned);

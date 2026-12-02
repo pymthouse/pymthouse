@@ -1,8 +1,13 @@
 /**
- * Bind a developer app's Stripe planes to M4 clearinghouse tenants (= grant
- * ids) and/or switch where its prepaid balance lives. Each plane has its own
- * tenant: a sandbox payment never funds the live grant. Admin-only; dry run
- * by default. Pass "none" to unbind a plane.
+ * Bind the Stripe planes of a developer app's owner to existing M4 clearinghouse
+ * tenants (= grant ids) and/or switch where the app's prepaid balance lives. The
+ * tenant is the owner's (docs/adr-owner-tenants.md), so binding a plane binds it
+ * for every app of the owner. Each plane has its own tenant: a sandbox payment
+ * never funds the live grant. Admin-only; dry run by default. Pass "none" to
+ * unbind a plane.
+ *
+ * Binding is for adopting a tenant made elsewhere. An owner with no tenant on a
+ * plane gets one made on their first top-up there.
  *
  * Usage:
  *   npx tsx scripts/clearinghouse-bind-app-tenant.ts --app <appId|app_…> --live-tenant <id> --sandbox-tenant <id>
@@ -10,10 +15,9 @@
  *   npx tsx scripts/clearinghouse-bind-app-tenant.ts --app <appId|app_…> --authority m4 --apply
  *   npx tsx scripts/clearinghouse-bind-app-tenant.ts --app <appId|app_…> --authority openmeter --apply
  *
- * Switch to `m4` only after at least one plane is bound and end-user routes
- * are registered (PUT …/clearinghouse-route or clearinghouse-backfill-routes.ts):
- * checkout refuses unrouted end users, and any payment on an unbound plane,
- * once the app is on M4.
+ * Switch to `m4` only after end-user routes are registered (PUT
+ * …/clearinghouse-route or clearinghouse-backfill-routes.ts): checkout refuses
+ * unrouted end users once the app is on M4.
  */
 import "./load-env-first";
 import { closeDb } from "../src/db/index";
@@ -75,9 +79,6 @@ async function main() {
   };
   if (planned.live && planned.live === planned.sandbox) {
     throw new Error("Live and sandbox must fund different M4 tenants");
-  }
-  if (planned.authority === "m4" && !planned.live && !planned.sandbox) {
-    throw new Error("An app cannot use the m4 authority before at least one Stripe plane is bound to a tenant");
   }
   console.log("planned:", planned);
   if (!args.apply) {

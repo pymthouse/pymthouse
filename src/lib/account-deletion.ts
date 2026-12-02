@@ -6,6 +6,7 @@ import {
   appBillingOauthStates,
   appUsers,
   ownerBillingConfig,
+  ownerClearinghouseTenants,
   providerAdmins,
   sessions,
   users,
@@ -16,6 +17,11 @@ import { getOwnerPrepaidCreditBalance } from "@/lib/openmeter/credit-allowance-s
 
 export type AccountDeletionEligibility = {
   ownsApps: boolean;
+  /**
+   * The owner has an M4 tenant (grant), which may hold funds and outlives their apps. The
+   * account is kept, as one that owns apps is, so the tenant stays mapped to its owner.
+   */
+  holdsClearinghouseTenants: boolean;
   hasCredits: boolean;
   appCount: number;
   creditText: string | null;
@@ -41,8 +47,10 @@ export function creditTextFromBalance(balance: {
   return `$${formatUsdMicrosForDisplay(balance.balanceUsdMicros)}`;
 }
 
-export function canPurgeAccountRow(ownsApps: boolean): boolean {
-  return !ownsApps;
+export function canPurgeAccountRow(
+  eligibility: Pick<AccountDeletionEligibility, "ownsApps" | "holdsClearinghouseTenants">,
+): boolean {
+  return !eligibility.ownsApps && !eligibility.holdsClearinghouseTenants;
 }
 
 export function fundedOwnerBlocksReassign(hasCredits: boolean): boolean {
@@ -53,12 +61,18 @@ export async function loadAccountDeletionEligibility(
   userId: string,
 ): Promise<AccountDeletionEligibility> {
   const trimmed = userId.trim();
-  const [ownedClientIds, balance] = await Promise.all([
+  const [ownedClientIds, balance, tenants] = await Promise.all([
     listOwnedPublicClientIds(trimmed),
     getOwnerPrepaidCreditBalance(trimmed).catch(() => null),
+    db
+      .select({ tenantId: ownerClearinghouseTenants.tenantId })
+      .from(ownerClearinghouseTenants)
+      .where(eq(ownerClearinghouseTenants.ownerId, trimmed))
+      .limit(1),
   ]);
   return {
     ownsApps: ownedClientIds.length > 0,
+    holdsClearinghouseTenants: tenants.length > 0,
     hasCredits: ownerHasPrepaidCredits(balance),
     appCount: ownedClientIds.length,
     creditText: ownerHasPrepaidCredits(balance)

@@ -15,6 +15,7 @@ import { verifyAccessToken } from "./access-token-verify";
 import { getIssuer } from "./issuer-urls";
 import { signerJwtAudience } from "./mint-user-signer-token";
 import { TokenExchangeError } from "./token-exchange";
+import { trimTrailingSlashes } from "@/lib/openapi/string-utils";
 
 export type GatewayTokenExchangeDeps = {
   validateClientSecret: typeof validateClientSecret;
@@ -47,7 +48,7 @@ export const ISSUED_ACCESS_TOKEN_TYPE =
   "urn:ietf:params:oauth:token-type:access_token";
 
 function normalizeResourceOrAudienceUri(value: string): string {
-  return value.trim().replace(/\/+$/, "");
+  return trimTrailingSlashes(value.trim()); // linear: a trailing-slash regex backtracks on long runs of '/'
 }
 
 function assertRequestedTokenTypeForGateway(

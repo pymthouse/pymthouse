@@ -513,13 +513,13 @@ test("an M4 auto-top-up charges with the pinned route and leaves crediting to th
 test("an M4 auto-top-up that cannot be routed or priced never charges the card", async (t) => {
   const cases: Array<[string, Partial<AutoTopUpRuntime>, { status: string; reason: string }]> = [
     [
-      "unrouted user",
+      "user the router cannot allot yet",
       {
         prepaidPaymentMetadata: async () => {
-          throw new PaymentRouteError("route_missing", "no route");
+          throw new PaymentRouteError("clearinghouse_unavailable", "not registered");
         },
       },
-      { status: "skipped", reason: "clearinghouse_route_missing" },
+      { status: "skipped", reason: "clearinghouse_clearinghouse_unavailable" },
     ],
     [
       "routing lookup failure",

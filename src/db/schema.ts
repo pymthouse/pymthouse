@@ -301,6 +301,25 @@ export const developerApps = pgTable("developer_apps", {
 export type BalanceAuthority = "openmeter" | "m4";
 
 /**
+ * The M4 tenant (= grant) of each app owner, per Stripe plane (docs/adr-owner-tenants.md).
+ * Created on the owner's first M4 need for a plane; every app of the owner funds and
+ * pays from it. `router_registered_at` is set once the router serves the tenant.
+ */
+export const ownerClearinghouseTenants = pgTable("owner_clearinghouse_tenants", {
+  ownerId: text("owner_id").notNull().references(() => users.id),
+  livemode: boolean("livemode").notNull(),
+  tenantId: text("tenant_id").notNull(),
+  routerRegisteredAt: timestamp("router_registered_at", { withTimezone: true }),
+  /** The owner's own allocation (actor `owner-{users.id}`), allotted through the router. */
+  ownerAllocationId: text("owner_allocation_id"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  primaryKey({ columns: [t.ownerId, t.livemode] }),
+  uniqueIndex("owner_ch_tenant_id").on(t.tenantId),
+]);
+
+/**
  * Where a payer's prepaid USD lands in the M4 clearinghouse, per Stripe plane.
  * End users name a pre-provisioned allocation; owner wallets (`owner:<users.id>`)
  * fund the app's tenant grant only. Migration 0055 enforces both shapes.

@@ -6,6 +6,7 @@ import {
   fundedOwnerBlocksReassign,
   ownerHasPrepaidCredits,
 } from "@/lib/account-deletion";
+import { loadAppBalanceBinding } from "@/lib/clearinghouse/authority";
 import { getOwnerPrepaidCreditBalance } from "@/lib/openmeter/credit-allowance-summary";
 import { isPlatformDefaultAppRow } from "@/lib/platform-default-app";
 import {
@@ -50,6 +51,17 @@ export async function reassignAppOwner(input: {
 
   if (app.ownerId === newOwnerUserId) {
     return { ok: true, ownerId: newOwnerUserId };
+  }
+
+  // An M4 app's users hold allocations in its owner's tenant (docs/adr-owner-tenants.md):
+  // a new owner would move its tokens and top-ups to their tenant and strand those balances.
+  if ((await loadAppBalanceBinding(app.id))?.authority === "m4") {
+    return {
+      ok: false,
+      status: 400,
+      error:
+        "The app's balance is on the M4 clearinghouse, in its owner's tenant. Reassigning the owner would strand its users' allocations until a tenant transfer is supported.",
+    };
   }
 
   const balance = await getOwnerPrepaidCreditBalance(app.ownerId).catch(() => null);

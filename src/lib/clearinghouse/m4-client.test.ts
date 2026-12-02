@@ -1,7 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { fundAllocation, fundGrant, formatUsdMicros, getActor } from "@/lib/clearinghouse/m4-client";
+import {
+  fundAllocation,
+  fundGrant,
+  formatUsdMicros,
+  getActor,
+  issueTenantAdminKey,
+  onboardTenant,
+} from "@/lib/clearinghouse/m4-client";
 
 const allocation = {
   tenant_id: "tenant_1",
@@ -78,6 +85,45 @@ test("getActor reads the admin named-tenant allocation", async (t) => {
     kind: "applied",
     value: { tenantId: "tenant_1", actorId: "actor_1", allocationId: "alloc_1", status: "active", currency: "USD" },
   });
+});
+
+test("onboardTenant creates a $0 grant under the reference and returns the first admin key once", async (t) => {
+  let answer: Record<string, unknown> = { tenant_id: "t_new", name: "n", admin_key: { token: "lpk_first", replayed: false } };
+  const seen = withM4(t, () => Response.json(answer, { status: 201 }));
+  assert.deepEqual(await onboardTenant("owner o1 (live)", "owner-tenant:v1:live:o1"), {
+    kind: "applied",
+    value: { tenantId: "t_new", adminKey: "lpk_first" },
+  });
+  assert.equal(seen[0].url.pathname, "/v1/clearinghouse/tenants");
+  assert.deepEqual(JSON.parse(String(seen[0].init.body)), {
+    name: "owner o1 (live)",
+    amount: { amount: "0", currency: "USD" },
+    admin_actor_id: "pymthouse",
+    operation_ref: "owner-tenant:v1:live:o1",
+  });
+  // A replayed reference answers the same tenant without its key.
+  answer = { tenant_id: "t_new", name: "n", admin_key: { token: null, replayed: true } };
+  assert.deepEqual(await onboardTenant("owner o1 (live)", "owner-tenant:v1:live:o1"), {
+    kind: "applied",
+    value: { tenantId: "t_new", adminKey: null },
+  });
+  answer = { name: "n" };
+  assert.equal((await onboardTenant("n", "r")).kind, "transient");
+});
+
+test("issueTenantAdminKey issues a router key for the tenant, and a replay without a token is permanent", async (t) => {
+  let answer: Record<string, unknown> = { token: "lpk_issued" };
+  const seen = withM4(t, () => Response.json(answer, { status: 201 }));
+  assert.deepEqual(await issueTenantAdminKey("t 1", "owner-tenant-key:v1:t1:u"), { kind: "applied", value: "lpk_issued" });
+  assert.equal(seen[0].url.pathname, "/v1/clearinghouse/tenants/t%201/keys");
+  assert.deepEqual(JSON.parse(String(seen[0].init.body)), {
+    kind: "tenant_admin",
+    actor_id: "pymthouse",
+    label: "router",
+    operation_ref: "owner-tenant-key:v1:t1:u",
+  });
+  answer = { token: null, replayed: true };
+  assert.equal((await issueTenantAdminKey("t1", "r")).kind, "permanent");
 });
 
 test("classifies M4 answers: 4xx permanent, 409 conflict, retryable 409/408/429/5xx/network transient", async (t) => {

@@ -28,6 +28,9 @@ export type M4Allocation = {
   currency: string;
 };
 
+/** A tenant onboarded for an owner; its first admin key, when this call was the first. */
+export type M4OnboardedTenant = { tenantId: string; adminKey: string | null };
+
 export type M4Port = {
   fundGrant(tenantId: string, amountUsdMicros: bigint, ref: string): Promise<M4Result>;
   fundAllocation(
@@ -38,6 +41,8 @@ export type M4Port = {
     ref: string,
   ): Promise<M4Result<M4Allocation>>;
   getActor(tenantId: string, actorId: string): Promise<M4Result<M4Allocation>>;
+  onboardTenant(name: string, ref: string): Promise<M4Result<M4OnboardedTenant>>;
+  issueTenantAdminKey(tenantId: string, ref: string): Promise<M4Result<string>>;
 };
 
 const REQUEST_TIMEOUT_MS = 10_000;
@@ -266,4 +271,54 @@ export async function getActor(
   return { kind: "applied", value: allocation };
 }
 
-export const m4Client: M4Port = { fundGrant, fundAllocation, getActor };
+/**
+ * POST /v1/clearinghouse/tenants: onboard a tenant with a $0 grant. The answer holds
+ * the tenant's first admin key only the first time; a repeat of `ref` answers the
+ * same tenant with `adminKey: null`.
+ */
+export async function onboardTenant(name: string, ref: string): Promise<M4Result<M4OnboardedTenant>> {
+  const result = await send("POST", TENANTS.slice(0, -1), {
+    name,
+    amount: { amount: "0", currency: "USD" },
+    admin_actor_id: "pymthouse",
+    operation_ref: ref,
+  });
+  if (!(result instanceof Response)) return result;
+  try {
+    const body = (await result.json()) as { tenant_id?: unknown; admin_key?: { token?: unknown } | null };
+    if (typeof body.tenant_id !== "string" || !body.tenant_id) {
+      return { kind: "transient", detail: "M4 onboarding answer had no tenant_id" };
+    }
+    const token = body.admin_key?.token;
+    return { kind: "applied", value: { tenantId: body.tenant_id, adminKey: typeof token === "string" ? token : null } };
+  } catch {
+    return { kind: "transient", detail: "M4 onboarding answer was unreadable" };
+  }
+}
+
+/**
+ * POST /v1/clearinghouse/tenants/{t}/keys: another tenant admin key, for a tenant
+ * whose first key was lost. Each `ref` issues one key; its token is in this answer only.
+ */
+export async function issueTenantAdminKey(tenantId: string, ref: string): Promise<M4Result<string>> {
+  const t = segment(tenantId);
+  if (!t) return invalidId();
+  const result = await send("POST", `${TENANTS}${t}/keys`, {
+    kind: "tenant_admin",
+    actor_id: "pymthouse",
+    label: "router",
+    operation_ref: ref,
+  });
+  if (!(result instanceof Response)) return result;
+  try {
+    const body = (await result.json()) as { token?: unknown };
+    if (typeof body.token !== "string" || !body.token) {
+      return { kind: "permanent", status: result.status, detail: "M4 answered a key issue without its token (a replayed reference)" };
+    }
+    return { kind: "applied", value: body.token };
+  } catch {
+    return { kind: "transient", detail: "M4 key answer was unreadable" };
+  }
+}
+
+export const m4Client: M4Port = { fundGrant, fundAllocation, getActor, onboardTenant, issueTenantAdminKey };
