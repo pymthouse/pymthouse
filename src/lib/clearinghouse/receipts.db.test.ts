@@ -111,7 +111,7 @@ test("insert-on-conflict keeps the first receipt for a PaymentIntent", async (t)
   assert.equal(claims.filter(Boolean).length, 1);
 });
 
-test("deleting an app removes its routes, and is refused while a prepaid payment is unsettled", async (t) => {
+test("deleting an app removes its routes and keeps its receipts, and is refused while a prepaid payment is unsettled", async (t) => {
   const app = await seededM4App(t);
   await setAppBalanceBinding(app.clientId, { sandbox: ACTOR.tenantId, authority: "m4" });
   await drizzlePaymentRoutes.upsert({
@@ -135,6 +135,20 @@ test("deleting an app removes its routes, and is refused while a prepaid payment
     .where(eq(clearinghousePrepaidReceipts.appId, app.clientId));
   await deleteDeveloperAppAndRelatedData(app.clientId, null);
   assert.equal(await loadAppBalanceBinding(app.clientId), null);
+  const kept = await drizzleReceiptStore.get(receiptKey(payment));
+  assert.equal(kept?.state, "completed", "a deleted app's receipts stay as payment history");
+  assert.equal(kept?.appId, null);
+  t.after(async () => {
+    await db.delete(clearinghousePrepaidReceipts).where(eq(clearinghousePrepaidReceipts.paymentIntentId, payment.paymentIntentId));
+  });
+
+  // A payment that arrives after the app is gone is recorded with no app.
+  const late = endUserPayment({ appId: null, paymentIntentId: `pi_${randomUUID().replaceAll("-", "")}` });
+  t.after(async () => {
+    await db.delete(clearinghousePrepaidReceipts).where(eq(clearinghousePrepaidReceipts.paymentIntentId, late.paymentIntentId));
+  });
+  const held = await drizzleReceiptStore.open(late, { state: "held", lastError: "app_deleted", nextAttemptAt: null, now });
+  assert.equal(held.appId, null);
   const leftovers = await db
     .select()
     .from(clearinghousePaymentRoutes)

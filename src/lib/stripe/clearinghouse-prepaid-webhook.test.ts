@@ -242,3 +242,21 @@ test("a sandbox owner top-up with no sandbox tenant is held, not routed to the l
   assert.equal(m4.calls.length, 0);
   assert.deepEqual([...store.rows.values()].map((r) => r.state), ["held", "held"]);
 });
+
+test("a payment for an app deleted since checkout is held with no app, not dropped", async () => {
+  for (const [label, body, secretKind] of [
+    ["late Checkout", checkoutEvent(endUserMeta), "connect"],
+    ["off-session auto-top-up", piEvent(endUserMeta), "connect"],
+    ["owner top-up", piEvent(ownerMeta, {}, null), "platform"],
+  ] as const) {
+    const { post, m4, store } = harness({ loadBinding: async () => null });
+    const response = await post(body, secretKind);
+    assert.equal(response?.status, 200, label);
+    assert.equal(response?.body.held, true, label);
+    assert.equal(response?.body.reason, "app_deleted", label);
+    assert.equal(m4.calls.length, 0, `${label} moved money`);
+    const [receipt] = [...store.rows.values()];
+    assert.equal(receipt?.state, "held", label);
+    assert.equal(receipt?.appId, null, label);
+  }
+});

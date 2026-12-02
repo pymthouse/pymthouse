@@ -104,3 +104,11 @@ test("release refuses a receipt pinned to a tenant its plane is not bound to", a
   await rejectsWith(releaseReceipt(receiptKey(ownerPayment()), who, release), "tenant_mismatch");
   assert.equal((await store.get(receiptKey(ownerPayment())))?.state, "held");
 });
+
+test("release refuses a receipt whose app was deleted", async () => {
+  const { store, credit, release } = setup();
+  const payment = endUserPayment({ appId: null });
+  await holdPrepaidPayment(payment, "app_deleted", credit);
+  await rejectsWith(releaseReceipt(payment, who, release), "app_deleted");
+  assert.equal((await store.get(payment))?.state, "held");
+});

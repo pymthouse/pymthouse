@@ -70,7 +70,7 @@ railway_is_preview_only_service() {
 
 # True when a service should run in the given environment. A service with no
 # services.<name>.environments key runs everywhere (kafka, collector, pymthouse);
-# one with the key runs only in the listed environments (e.g. pymthouse-signer-test).
+# one with the key runs only in the listed environments.
 railway_service_in_environment() {
   local service="$1"
   local env="$2"

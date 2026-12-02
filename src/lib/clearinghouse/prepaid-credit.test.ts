@@ -4,6 +4,7 @@ import test from "node:test";
 import { PaymentConflict, RetryableCreditError } from "@/lib/clearinghouse/errors";
 import {
   advanceReceipt,
+  defaultCreditDeps,
   allocationOperationRef,
   creditPrepaidPayment,
   grantOperationRef,
@@ -281,3 +282,13 @@ test("the fake M4 ledger conflicts when one ref is reused for a different comman
   assert.equal(reused.kind, "conflict");
 });
 
+test("a receipt with no app is held as app_deleted before any money moves", async () => {
+  // The production tenancy check answers without a lookup when the app is gone.
+  const receipt = await memoryReceiptStore().open(endUserPayment({ appId: null }), {
+    state: "received",
+    lastError: null,
+    nextAttemptAt: null,
+    now: new Date(),
+  });
+  assert.equal(await defaultCreditDeps.tenancyHold(receipt), "app_deleted");
+});

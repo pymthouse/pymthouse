@@ -33,6 +33,7 @@ export type ReceiptReleaseErrorCode =
   | "already_completed"
   | "not_parked"
   | "tenant_mismatch"
+  | "app_deleted"
   | "concurrent_change"
   | "invalid_request";
 
@@ -91,6 +92,12 @@ export async function releaseReceipt(
   }
   if (!RELEASABLE.has(receipt.state)) {
     throw new ReceiptReleaseError("not_parked", `Receipt ${id} is ${receipt.state}; only needs_operator or held can be released`);
+  }
+  if (!receipt.appId) {
+    throw new ReceiptReleaseError(
+      "app_deleted",
+      `Receipt ${id} belongs to a deleted app, so no tenant binding can fund it; refund it in Stripe or fund it by hand`,
+    );
   }
   const binding = await deps.loadBinding(receipt.appId);
   const planeTenant = binding ? tenantForPlane(binding, receipt.livemode) : null;
