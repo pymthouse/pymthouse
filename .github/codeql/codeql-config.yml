@@ -1,0 +1,5 @@
+name: "PymtHouse CodeQL"
+disable-default-queries: true
+queries:
+  - name: Security and quality with in-source suppressions
+    uses: ./.github/codeql/javascript-security.qls
