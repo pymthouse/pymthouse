@@ -1,0 +1,8 @@
+- description: Security-and-quality queries, including in-source alert suppressions
+- from: codeql/javascript-queries
+  import: codeql-suites/javascript-security-and-quality.qls
+- from: codeql/javascript-queries
+  queries: .
+- include:
+    id:
+      - js/alert-suppression

@@ -38,8 +38,8 @@ export function getTurnkeyGithubOidcJwksUrl(): string {
  * This is Turnkey's OAuth nonce binding (session pubkey → nonce), not password hashing.
  */
 export function turnkeyOauthNonceFromPublicKey(publicKey: string): string {
-  // Turnkey OAuth nonce binding (session pubkey → nonce), not password hashing.
   // codeql[js/insufficient-password-hash]
+  // lgtm[js/insufficient-password-hash]
   return createHash("sha256").update(publicKey, "utf8").digest("hex");
 }
 
