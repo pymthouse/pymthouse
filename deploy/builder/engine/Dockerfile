@@ -15,9 +15,9 @@ USER lpb
 WORKDIR /data
 # LPB_DISCOVERY_URL stays off this image. The clearinghouse service sets it. A work-role
 # service leaves it unset so the engine uses the clearinghouse runner list.
+# No LPB_ALLOCATION_MODE: per_actor is builder-core's only mode (D82), and the setting was removed.
 ENV LPB_AUTO_MIGRATE=false \
     LPB_HTTP_HOST=0.0.0.0 \
-    LPB_HTTP_PORT=8080 \
-    LPB_ALLOCATION_MODE=per_actor
+    LPB_HTTP_PORT=8080
 EXPOSE 8080
 ENTRYPOINT ["python3", "-u", "/usr/local/bin/entrypoint.py"]
