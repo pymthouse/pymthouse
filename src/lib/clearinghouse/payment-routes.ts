@@ -244,7 +244,7 @@ export type EndUserRouteDeps = RouteRegistrationDeps & {
 
 export const defaultEndUserRouteDeps: EndUserRouteDeps = {
   ...defaultRouteDeps,
-  allot: (input) => allotEndUser(input),
+  allot: allotEndUser,
 };
 
 /**
@@ -331,7 +331,7 @@ export type CheckoutRouteDeps = {
   loadBinding: (appOrClientId: string) => Promise<AppBalanceBinding | null>;
   repository: PaymentRouteRepository;
   /** The app owner's tenant for a plane, made the first time it is needed. */
-  ownerTenant: (ownerId: string, livemode: boolean) => Promise<string>;
+  ownerTenant: (ownerId: string, livemode: boolean) => Promise<{ tenantId: string }>;
   /** The end user's route on a plane, allotted the first time it is needed. */
   endUserRoute: (binding: AppBalanceBinding, externalUserId: string, livemode: boolean) => Promise<PaymentRoute>;
 };
@@ -339,15 +339,15 @@ export type CheckoutRouteDeps = {
 const defaultCheckoutDeps: CheckoutRouteDeps = {
   loadBinding: loadAppBalanceBinding,
   repository: drizzlePaymentRoutes,
-  ownerTenant: async (ownerId, livemode) => (await ensureOwnerTenant(ownerId, livemode)).tenantId,
-  endUserRoute: (binding, externalUserId, livemode) => ensureEndUserRoute(binding, externalUserId, livemode),
+  ownerTenant: ensureOwnerTenant,
+  endUserRoute: ensureEndUserRoute,
 };
 
 async function ownerTenantOf(binding: AppBalanceBinding, livemode: boolean, deps: CheckoutRouteDeps): Promise<string> {
   const bound = tenantForPlane(binding, livemode);
   if (bound) return bound;
   try {
-    return await deps.ownerTenant(binding.ownerId, livemode);
+    return (await deps.ownerTenant(binding.ownerId, livemode)).tenantId;
   } catch (err) {
     if (err instanceof OwnerTenantError) throw new PaymentRouteError("clearinghouse_unavailable", err.message);
     throw err;

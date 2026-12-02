@@ -27,7 +27,7 @@ function arrange(registered: boolean, router: RouterAdminPort | null) {
     router,
     newRef: () => "ref",
     now: () => AT,
-    endUserId: async (appId, externalUserId) => `${appId}-${externalUserId}`,
+    endUser: async (appId, externalUserId) => ({ id: `${appId}-${externalUserId}` }),
   };
   return deps;
 }

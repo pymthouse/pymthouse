@@ -93,17 +93,33 @@ export type RouterTokenDeps = {
   authenticate: (clientId: string, clientSecret: string) => Promise<boolean>;
   linkedApp: typeof resolveLinkedM2mApp;
   m2mScopes: (clientId: string) => Promise<Set<string>>;
-  /** Whether the M2M client may run paid work as the app owner (`sign:job`). */
-  ownerMayRun: (clientId: string) => Promise<boolean>;
+  /** Refuses (MintUserSignerTokenError) an M2M client that may not run paid work as the app owner. */
+  assertOwnerSignJob: (clientId: string) => Promise<unknown>;
   /** Whether the id names an active user of the app. */
   isAppUser: (appId: string, externalUserId: string) => Promise<boolean>;
   loadBinding: (appId: string) => Promise<AppBalanceBinding | null>;
   /** The app's Stripe plane from its billing config (true: live), or null when it has none. */
   livemode: (appId: string) => Promise<boolean | null>;
-  /** The payer's billing subject, on the plane the token's tenant was chosen for. */
-  billingSubject: (publicClientId: string, externalUserId: string, livemode: boolean) => Promise<string>;
+  /** The payer's billing identity, on the plane the token's tenant was chosen for. */
+  billingIdentity: (input: {
+    clientId: string;
+    externalUserId: string;
+    stripeLivemode: boolean;
+  }) => Promise<{ payerCustomerKey: string }>;
   ownerActor: (ownerId: string, livemode: boolean) => Promise<Actor>;
-  endUserActor: (binding: AppBalanceBinding, externalUserId: string, livemode: boolean) => Promise<Actor>;
+  endUserActor: (input: {
+    appId: string;
+    ownerId: string;
+    externalUserId: string;
+    livemode: boolean;
+  }) => Promise<Actor & { allocationId: string }>;
+  /** Make the allocation the user's payment route unless they have a current one. */
+  adoptRoute: (
+    appId: string,
+    externalUserId: string,
+    livemode: boolean,
+    allocation: Actor & { allocationId: string },
+  ) => Promise<unknown>;
   sign: (claims: RouterTokenClaims) => Promise<string>;
   now: () => Date;
 };
@@ -123,15 +139,7 @@ export const defaultRouterTokenDeps: RouterTokenDeps = {
   authenticate: validateClientSecret,
   linkedApp: resolveLinkedM2mApp,
   m2mScopes: loadM2mAllowedScopes,
-  ownerMayRun: async (clientId) => {
-    try {
-      await assertM2mCanMintOwnerSignJob(clientId);
-      return true;
-    } catch (err) {
-      if (err instanceof MintUserSignerTokenError) return false;
-      throw err;
-    }
-  },
+  assertOwnerSignJob: assertM2mCanMintOwnerSignJob,
   isAppUser: async (appId, externalUserId) => {
     const [row] = await db
       .select({ status: appUsers.status })
@@ -149,35 +157,15 @@ export const defaultRouterTokenDeps: RouterTokenDeps = {
       .limit(1);
     return row ? row.livemode : null;
   },
-  billingSubject: async (clientId, externalUserId, livemode) =>
-    (await resolveOpenMeterBillingIdentity({ clientId, externalUserId, stripeLivemode: livemode })).payerCustomerKey,
-  ownerActor: (ownerId, livemode) => ensureOwnerAllocation(ownerId, livemode),
+  billingIdentity: resolveOpenMeterBillingIdentity,
+  ownerActor: ensureOwnerAllocation,
   // The actor is always eu_{end_users.id}, allotted (or replayed) through the router, so the
   // router holds its key. Never a payment route's actor: the app's backend can write routes.
-  // The allocation also becomes the user's payment route when they have none.
-  endUserActor: async (binding, externalUserId, livemode) => {
-    const allocation = await allotEndUser({ appId: binding.appId, ownerId: binding.ownerId, externalUserId, livemode });
-    await adoptRouteOrWarn(binding.appId, externalUserId, livemode, allocation);
-    return allocation;
-  },
+  endUserActor: allotEndUser,
+  adoptRoute: adoptAllottedRoute,
   sign: signRouterToken,
   now: () => new Date(),
 };
-
-/** The route is for payments: a token does not wait on it, and checkout registers it later. */
-async function adoptRouteOrWarn(
-  appId: string,
-  externalUserId: string,
-  livemode: boolean,
-  allocation: Parameters<typeof adoptAllottedRoute>[3],
-): Promise<void> {
-  try {
-    await adoptAllottedRoute(appId, externalUserId, livemode, allocation);
-  } catch (err) {
-    if (!(err instanceof PaymentRouteError)) throw err;
-    console.warn(`[router-token] payment route not registered for ${sanitizeForLog(appId)}: ${sanitizeForLog(err.message)}`);
-  }
-}
 
 export async function signRouterToken(claims: RouterTokenClaims): Promise<string> {
   const audience = routerTokenAudience();
@@ -203,12 +191,29 @@ async function actorFor(
   deps: RouterTokenDeps,
 ): Promise<Actor> {
   try {
-    return externalUserId === null
-      ? await deps.ownerActor(binding.ownerId, livemode)
-      : await deps.endUserActor(binding, externalUserId, livemode);
+    if (externalUserId === null) return await deps.ownerActor(binding.ownerId, livemode);
+    const allocation = await deps.endUserActor({ appId: binding.appId, ownerId: binding.ownerId, externalUserId, livemode });
+    await adoptRouteOrWarn(binding.appId, externalUserId, livemode, allocation, deps);
+    return allocation;
   } catch (err) {
     if (err instanceof OwnerTenantError) throw new RouterTokenError("temporarily_unavailable", err.message, 503);
     throw err;
+  }
+}
+
+/** The route is for payments: a token does not wait on it, and checkout registers it later. */
+async function adoptRouteOrWarn(
+  appId: string,
+  externalUserId: string,
+  livemode: boolean,
+  allocation: Actor & { allocationId: string },
+  deps: RouterTokenDeps,
+): Promise<void> {
+  try {
+    await deps.adoptRoute(appId, externalUserId, livemode, allocation);
+  } catch (err) {
+    if (!(err instanceof PaymentRouteError)) throw err;
+    console.warn(`[router-token] payment route not registered for ${sanitizeForLog(appId)}: ${sanitizeForLog(err.message)}`);
   }
 }
 
@@ -224,7 +229,10 @@ async function authorizedSubject(
   const named = input.externalUserId === null ? null : input.externalUserId.trim();
   if (named === "") throw new RouterTokenError("invalid_request", "external_user_id is empty", 400);
   if (named === null || named === app.ownerId) {
-    if (!(await deps.ownerMayRun(input.clientId))) {
+    try {
+      await deps.assertOwnerSignJob(input.clientId);
+    } catch (err) {
+      if (!(err instanceof MintUserSignerTokenError)) throw err;
       throw new RouterTokenError("invalid_scope", "The owner's token needs sign:job on the M2M and public clients", 400);
     }
     return null;
@@ -271,7 +279,9 @@ export async function handleRouterTokenRequest(
     tenant_id: actor.tenantId,
     client_id: app.publicClientId,
     external_user_id: subject,
-    billing_subject_key: await deps.billingSubject(app.publicClientId, subject, livemode),
+    billing_subject_key: (
+      await deps.billingIdentity({ clientId: app.publicClientId, externalUserId: subject, stripeLivemode: livemode })
+    ).payerCustomerKey,
     scope,
     iat,
     exp: iat + ttl,
