@@ -162,7 +162,9 @@ pipeline:
         }
 
         let is_owner_subject = $payer_wire.index_of("owner:") == 0
-        let is_end_user_customer = $payer_wire.index_of("eu_") == 0
+        # End-user payers: live `eu_{id}` and sandbox Merchant Connect `sbx_eu_{id}`.
+        let is_sandbox_end_user = $payer_wire.index_of("sbx_eu_") == 0
+        let is_end_user_customer = $payer_wire.index_of("eu_") == 0 || $is_sandbox_end_user
         let usage_subject_type = if $is_owner_subject {
           "app_owner"
         } else {
@@ -202,7 +204,10 @@ pipeline:
         } else {
           $usage_subject_parsed
         }
-        let actor_end_user_id_out = if $is_end_user_customer {
+        # The stable actor is `eu_{id}` on both planes (billing-identity actorEndUserId).
+        let actor_end_user_id_out = if $is_sandbox_end_user {
+          $payer_wire.slice("sbx_".length())
+        } else if $is_end_user_customer {
           $payer_wire
         } else {
           ""

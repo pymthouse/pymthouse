@@ -1,7 +1,7 @@
 import { eq, inArray } from "drizzle-orm";
 
 import { db } from "@/db/index";
-import { appBillingConfig, developerApps, endUsers, oidcClients } from "@/db/schema";
+import { appBillingConfig, developerApps, endUsers, oidcClients, users } from "@/db/schema";
 import { createAsyncTtlCache, resolveCacheTtlSeconds } from "@/lib/async-ttl-cache";
 import { findOrCreateAppEndUser } from "@/lib/billing";
 import {
@@ -625,7 +625,10 @@ async function resolveOpenMeterBillingIdentityUncached(input: {
 
   // Explorer / personal network keys on Livepeer Direct: each platform user
   // bills their own owner wallet (Owner Starter), not the admin app owner.
+  // Only a real platform user has that wallet: any other id would meter to an
+  // owner key no customer holds, or onto a user whose id it happens to equal.
   if (app.isPlatformDefault) {
+    await assertPlatformUserExists(normalized, app.publicClientId);
     return platformUserIdentity({
       platformUserId: normalized,
       isOwner: true,
@@ -753,6 +756,26 @@ export class AppUserOwnerWalletMutationError extends Error {
   ) {
     super(message);
     this.name = "AppUserOwnerWalletMutationError";
+  }
+}
+
+/**
+ * Thrown when an id on the platform-default app is not a platform user. That
+ * app bills each member's own owner wallet, which only a `users` row has.
+ */
+export class UnknownPlatformUserError extends Error {
+  readonly code = "unknown_platform_user" as const;
+
+  constructor(userId: string, publicClientId: string) {
+    super(`${userId} is not a platform user, so it has no wallet on ${publicClientId}`);
+    this.name = "UnknownPlatformUserError";
+  }
+}
+
+async function assertPlatformUserExists(userId: string, publicClientId: string): Promise<void> {
+  const found = await db.select({ id: users.id }).from(users).where(eq(users.id, userId)).limit(1);
+  if (!found[0]) {
+    throw new UnknownPlatformUserError(userId, publicClientId);
   }
 }
 

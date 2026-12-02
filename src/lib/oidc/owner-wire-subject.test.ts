@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import test from "node:test";
 
 import {
@@ -11,6 +13,8 @@ import {
   buildOwnerCustomerKey,
   buildOwnerWireSubject,
   buildOpenMeterCustomerKey,
+  buildSandboxEndUserCustomerKey,
+  isEndUserCustomerKey,
   normalizePlatformUserId,
 } from "@/lib/openmeter/customer-key";
 
@@ -64,7 +68,7 @@ function collectorCloudEvent(clientId: string, usageSubject: string): {
     parsePayerActorWireSubject(usageSubjectParsed);
 
   const isOwnerSubject = payerWire.startsWith("owner:");
-  const isEndUserCustomer = payerWire.startsWith("eu_");
+  const isEndUserCustomer = isEndUserCustomerKey(payerWire);
   const payerBare = isOwnerSubject
     ? normalizePlatformUserId(payerWire)
     : payerWire;
@@ -238,5 +242,40 @@ test("buildPayerActorWireSubject omits # when actor equals payer", () => {
       actorExternalUserId: "user-1",
     }),
     "owner:user-1",
+  );
+});
+
+
+test("billing_subject_key sbx_eu_ meters sandbox merchant traffic onto the sandbox customer", () => {
+  const sandboxKey = buildSandboxEndUserCustomerKey(buildEndUserCustomerKey("end-user-row-1"));
+  const result = ingest({
+    userType: "external_user",
+    clientId: "app_demo",
+    bareSubject: "ext-9",
+    billingSubjectKey: sandboxKey,
+  });
+  assert.equal(result.subject, sandboxKey);
+  assert.equal(result.externalUserId, "ext-9");
+  assert.equal(result.billingSubjectKind, "end_user");
+});
+
+test("a sandbox payer with no actor part still lands on the sandbox customer, not a compound key", () => {
+  // The actor collapses into the payer when the caller passed the sbx_eu_ key itself.
+  const sandboxKey = buildSandboxEndUserCustomerKey(buildEndUserCustomerKey("end-user-row-1"));
+  const result = collectorCloudEvent("app_demo", sandboxKey);
+  assert.equal(result.subject, sandboxKey);
+  assert.notEqual(result.subject, buildOpenMeterCustomerKey("app_demo", sandboxKey));
+  assert.equal(result.billingSubjectKind, "end_user");
+});
+
+test("collector.yaml treats a sandbox sbx_eu_ payer as an end-user customer", () => {
+  const yaml = readFileSync(
+    join(process.cwd(), "deploy/openmeter-collector/collector.yaml"),
+    "utf8",
+  );
+  assert.match(yaml, /let is_sandbox_end_user = \$payer_wire\.index_of\("sbx_eu_"\) == 0/);
+  assert.match(
+    yaml,
+    /let is_end_user_customer = \$payer_wire\.index_of\("eu_"\) == 0 \|\| \$is_sandbox_end_user/,
   );
 });

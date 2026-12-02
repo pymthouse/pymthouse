@@ -14,6 +14,7 @@ import {
   assertOwnerWireSubjectBound,
   assertAppUserRetailBillingSubject,
   UnboundOwnerWireSubjectError,
+  UnknownPlatformUserError,
   billingSubjectClaim,
   buildPayerActorWireSubject,
   costOwnerUserIdClaim,
@@ -279,6 +280,23 @@ test("platform-default member bills their own owner wallet", async (t) => {
     assert.equal(identity.payerCustomerKey, buildOwnerCustomerKey(memberId));
     assert.notEqual(identity.customerKey, buildOwnerCustomerKey(seeded.userId));
     assert.equal(identity.publicClientId, seeded.clientId);
+  });
+});
+
+test("an id on the platform default that is no platform user is refused, not billed to an owner wallet", async (t) => {
+  const seeded = await seedDeveloperAppWithClient();
+  t.after(async () => cleanupTestApp(seeded));
+
+  resetBillingIdentityCache();
+  await withTemporaryPlatformDefault(seeded.clientId, async () => {
+    resetBillingIdentityCache();
+    await assert.rejects(
+      resolveOpenMeterBillingIdentity({
+        clientId: seeded.clientId,
+        externalUserId: "m2m-created-user-7",
+      }),
+      UnknownPlatformUserError,
+    );
   });
 });
 
