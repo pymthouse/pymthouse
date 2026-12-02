@@ -31,9 +31,12 @@ def cut_over(stack, ctx, register_routes):
                          "--sandbox-tenant", ctx["tenant"], "--apply")
     register_routes()
     stack.builder_script("clearinghouse-bind-app-tenant.ts", "--app", ctx["app"], "--authority", "m4", "--apply")
-    binding = stack.sql("SELECT balance_authority, m4_tenant_id_sandbox, m4_tenant_id_live IS NULL "
-                        f"FROM developer_apps WHERE id = '{ctx['app']}'")
-    if binding != f"m4|{ctx['tenant']}|t":
+    # The sandbox tenant is the app owner's (docs/adr-owner-tenants.md); the live plane stays unbound.
+    binding = stack.sql("SELECT a.balance_authority, "
+                        "(SELECT string_agg(t.livemode || ':' || t.tenant_id, ',') FROM owner_clearinghouse_tenants t "
+                        "WHERE t.owner_id = a.owner_id) "
+                        f"FROM developer_apps a WHERE a.id = '{ctx['app']}'")
+    if binding != f"m4|false:{ctx['tenant']}":
         raise AssertionError(f"App binding is {binding}")
 
 

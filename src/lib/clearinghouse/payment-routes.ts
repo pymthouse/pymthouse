@@ -4,12 +4,12 @@
  * - End users: registered by the app's backend (M2M) or the backfill script,
  *   naming a pre-provisioned (zero-amount) allocation the actor holds in the
  *   app's tenant. Checkout refuses an end user without a route.
- * - Owner wallets (`owner:<users.id>`): grant only, derived from the app's
- *   tenant binding when the owner starts a top-up.
+ * - Owner wallets (`owner:<users.id>`): grant only, in the app owner's tenant,
+ *   which the owner's first top-up on a plane makes (owner-tenants.ts).
  *
- * The tenant always comes from the app's admin-set binding for the payment's
- * Stripe plane (`m4_tenant_id_live` / `m4_tenant_id_sandbox`); a plane with
- * no tenant refuses, so a sandbox payment can never fund the live grant.
+ * The tenant is always the app owner's for the payment's Stripe plane
+ * (docs/adr-owner-tenants.md). An end user on a plane with no tenant is refused,
+ * so a sandbox payment can never fund the live grant.
  * Re-registering replaces the route; payments already created keep the ids
  * their Stripe metadata pinned.
  */
@@ -23,6 +23,7 @@ import {
   type AppBalanceBinding,
 } from "@/lib/clearinghouse/authority";
 import { m4Client, type M4Port } from "@/lib/clearinghouse/m4-client";
+import { ensureOwnerTenant, OwnerTenantError } from "@/lib/clearinghouse/owner-tenants";
 import {
   m4PrepaidMetadata,
   openMeterPrepaidMetadata,
@@ -237,38 +238,52 @@ export async function registerEndUserRoute(
   return { route, openMeterStamp };
 }
 
-/** The grant-only route an owner wallet top-up funds. */
-export async function ensureOwnerRoute(
-  binding: AppBalanceBinding,
-  ownerUserId: string,
-  livemode: boolean,
-  repository: PaymentRouteRepository = drizzlePaymentRoutes,
-): Promise<PaymentRoute> {
-  const bound = requireTenant(binding, livemode);
-  const payerId = ownerPayerId(requireId("ownerUserId", ownerUserId));
-  const existing = await repository.find(bound.appId, payerId, livemode);
-  if (existing?.tenantId === bound.tenantId) return existing;
-  return repository.upsert({
-    appId: bound.appId,
-    payerId,
-    livemode,
-    tenantId: bound.tenantId,
-    actorId: null,
-    allocationId: null,
-  });
-}
-
 // --- payment creation -------------------------------------------------------
 
 export type CheckoutRouteDeps = {
   loadBinding: (appOrClientId: string) => Promise<AppBalanceBinding | null>;
   repository: PaymentRouteRepository;
+  /** The app owner's tenant for a plane, made the first time it is needed. */
+  ownerTenant: (ownerId: string, livemode: boolean) => Promise<string>;
 };
 
 const defaultCheckoutDeps: CheckoutRouteDeps = {
   loadBinding: loadAppBalanceBinding,
   repository: drizzlePaymentRoutes,
+  ownerTenant: (ownerId, livemode) => ensureOwnerTenant(ownerId, livemode),
 };
+
+async function ownerTenantOf(binding: AppBalanceBinding, livemode: boolean, deps: CheckoutRouteDeps): Promise<string> {
+  const bound = tenantForPlane(binding, livemode);
+  if (bound) return bound;
+  try {
+    return await deps.ownerTenant(binding.ownerId, livemode);
+  } catch (err) {
+    if (err instanceof OwnerTenantError) throw new PaymentRouteError("clearinghouse_unavailable", err.message);
+    throw err;
+  }
+}
+
+/** The grant-only route an owner wallet top-up funds, in the app owner's tenant for the plane. */
+async function ensureOwnerRoute(
+  binding: AppBalanceBinding,
+  ownerUserId: string,
+  livemode: boolean,
+  deps: CheckoutRouteDeps,
+): Promise<PaymentRoute> {
+  const payerId = ownerPayerId(requireId("ownerUserId", ownerUserId));
+  const tenantId = await ownerTenantOf(binding, livemode, deps);
+  const existing = await deps.repository.find(binding.appId, payerId, livemode);
+  if (existing?.tenantId === tenantId) return existing;
+  return deps.repository.upsert({
+    appId: binding.appId,
+    payerId,
+    livemode,
+    tenantId,
+    actorId: null,
+    allocationId: null,
+  });
+}
 
 /**
  * Stripe metadata that pins where a new prepaid payment will be credited.
@@ -285,7 +300,7 @@ export async function prepaidPaymentMetadata(
   }
   let pinned: PinnedRoute;
   if ("ownerUserId" in input.payer) {
-    const route = await ensureOwnerRoute(binding, input.payer.ownerUserId, input.livemode, deps.repository);
+    const route = await ensureOwnerRoute(binding, input.payer.ownerUserId, input.livemode, deps);
     pinned = { purpose: "developer_grant_funding", ...route, actorId: null, allocationId: null };
   } else {
     const bound = requireTenant(binding, input.livemode);

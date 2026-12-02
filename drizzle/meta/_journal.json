@@ -407,6 +407,13 @@
       "when": 1788000000000,
       "tag": "0056_receipts_outlive_app",
       "breakpoints": true
+    },
+    {
+      "idx": 58,
+      "version": "7",
+      "when": 1788100000000,
+      "tag": "0057_owner_clearinghouse_tenants",
+      "breakpoints": true
     }
   ]
 }

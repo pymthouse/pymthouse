@@ -357,6 +357,7 @@ export async function cleanupTestApp(
       sql`DELETE FROM users WHERE id = ANY(${sql.raw(arrayLiteral(appUserIds))})`,
     );
   }
+  await deleteFromOptionalTable("owner_clearinghouse_tenants", "owner_id", ownerId);
   await db.execute(sql`DELETE FROM users WHERE id = ${ownerId}`);
 }
 

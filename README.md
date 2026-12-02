@@ -190,7 +190,7 @@ Code: `src/lib/clearinghouse/`. The Stripe webhook only parses and dispatches (`
 
 Cutover for one app:
 
-1. Bind each Stripe plane the app takes payments on to its own M4 tenant (a tenant id is its grant id): `npx tsx scripts/clearinghouse-bind-app-tenant.ts --app <app_…> --live-tenant <tenant> --sandbox-tenant <tenant> --apply` (`developer_apps.m4_tenant_id_live` / `m4_tenant_id_sandbox`). A payment only ever funds its own plane's tenant: on a plane with no tenant, checkout and route registration answer 409 `tenant_unbound`, and a webhook delivery is recorded `held`. The `m4` authority needs at least one plane bound.
+1. Each app owner has one M4 tenant (a tenant id is its grant id) per Stripe plane, shared by all of the owner's apps (`owner_clearinghouse_tenants`; see [docs/adr-owner-tenants.md](docs/adr-owner-tenants.md)). The owner's first top-up on a plane makes it, with a $0 grant, and registers it with the router when `ROUTER_ADMIN_URL` and `ROUTER_ADMIN_TOKEN` are set. To adopt a tenant made elsewhere: `npx tsx scripts/clearinghouse-bind-app-tenant.ts --app <app_…> --live-tenant <tenant> --sandbox-tenant <tenant> --apply`, which binds the plane for every app of that owner. A payment only ever funds its own plane's tenant: an end user on a plane with no tenant is refused at checkout and route registration with 409 `tenant_unbound`, and a webhook delivery is recorded `held`.
 2. Give every end user a pre-provisioned, zero-amount allocation in that plane's tenant and register it per Stripe plane, from the app backend with `PUT /api/v1/apps/{clientId}/users/{externalUserId}/clearinghouse-route` (M2M Basic; body `{ "livemode", "actor_id", "allocation_id" }`) or in bulk with `npx tsx scripts/clearinghouse-backfill-routes.ts --client-id <app_…> --file routes.json --apply`. Registration asks M4 that the actor holds the allocation and that it is not revoked, then writes `m4_grant_id` onto the payer's OpenMeter customer. Re-registering replaces the route for payments created afterwards. The response reports `openmeter_grant_metadata: "skipped"` when the payer has no OpenMeter customer yet; registering again later stamps it.
 3. Switch: `npx tsx scripts/clearinghouse-bind-app-tenant.ts --app <app_…> --authority m4 --apply`. From then on checkout refuses (409 `route_missing`) an end user without a route; owner top-ups need no registration and fund the grant only.
 
@@ -220,7 +220,7 @@ Deleting an app removes its payment routes and keeps its receipts as payment his
 
 ### M4 connection
 
-All calls use the clearinghouse-admin named-tenant routes on the private listener: `M4_PRIVATE_URL` (bare http(s) origin) and `M4_ADMIN_TOKEN`. The allocation leg needs an M4 build whose allocation top-up accepts `expected_allocation_id` (builder-core `pr-207` or later); an older M4 answers 422 and the receipt lands in `needs_operator` after its grant leg.
+All calls use the clearinghouse-admin named-tenant routes on the private listener: `M4_PRIVATE_URL` (bare http(s) origin) and `M4_ADMIN_TOKEN`. Registering an owner's tenant with the router uses `ROUTER_ADMIN_URL` (bare http(s) origin of the builder-core work engine) and `ROUTER_ADMIN_TOKEN` (that engine's clearinghouse admin key). The allocation leg needs an M4 build whose allocation top-up accepts `expected_allocation_id` (builder-core `pr-207` or later); an older M4 answers 422 and the receipt lands in `needs_operator` after its grant leg.
 
 ### Operation refs (shared contract with settlement)
 

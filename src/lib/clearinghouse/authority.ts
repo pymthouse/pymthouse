@@ -7,10 +7,15 @@
  * read through a short TTL cache; a lookup failure throws so callers fail
  * closed rather than charging a card.
  */
-import { eq, or } from "drizzle-orm";
+import { and, eq, or } from "drizzle-orm";
 
 import { db } from "@/db/index";
-import { developerApps, oidcClients, type BalanceAuthority } from "@/db/schema";
+import {
+  developerApps,
+  oidcClients,
+  ownerClearinghouseTenants,
+  type BalanceAuthority,
+} from "@/db/schema";
 import { createAsyncTtlCache, resolveCacheTtlSeconds } from "@/lib/async-ttl-cache";
 
 export type { BalanceAuthority } from "@/db/schema";
@@ -20,8 +25,9 @@ export type AppBalanceBinding = {
   ownerId: string;
   authority: BalanceAuthority;
   /**
-   * M4 tenant (= grant id) each Stripe plane funds; null until an admin binds
-   * that plane. A payment only ever funds its own plane's tenant.
+   * The app owner's M4 tenant (= grant id) for each Stripe plane; null until the
+   * owner first needs one (docs/adr-owner-tenants.md). A payment only ever funds
+   * its own plane's tenant.
    */
   m4Tenants: { live: string | null; sandbox: string | null };
 };
@@ -42,9 +48,18 @@ export function tenantForPlane(binding: AppBalanceBinding, livemode: boolean): s
   return livemode ? binding.m4Tenants.live : binding.m4Tenants.sandbox;
 }
 
-const cache = createAsyncTtlCache<AppBalanceBinding | null>({
-  ttlSeconds: resolveCacheTtlSeconds("CLEARINGHOUSE_AUTHORITY_CACHE_TTL_SECONDS", 30),
-});
+function newCache() {
+  return createAsyncTtlCache<AppBalanceBinding | null>({
+    ttlSeconds: resolveCacheTtlSeconds("CLEARINGHOUSE_AUTHORITY_CACHE_TTL_SECONDS", 30),
+  });
+}
+
+let cache = newCache();
+
+/** Forget every cached binding: an owner's tenant serves all of the owner's apps. */
+export function forgetBalanceBindings(): void {
+  cache = newCache();
+}
 
 type AuthorityLookup = (appOrClientId: string) => Promise<BalanceAuthority>;
 let authorityForTests: AuthorityLookup | null = null;
@@ -69,8 +84,6 @@ export async function loadAppBalanceBinding(appOrClientId: string): Promise<AppB
     appId: developerApps.id,
     ownerId: developerApps.ownerId,
     authority: developerApps.balanceAuthority,
-    m4TenantIdLive: developerApps.m4TenantIdLive,
-    m4TenantIdSandbox: developerApps.m4TenantIdSandbox,
   };
   const [byClient] = await db
     .select(columns)
@@ -85,13 +98,17 @@ export async function loadAppBalanceBinding(appOrClientId: string): Promise<AppB
     ? [byClient]
     : await db.select(columns).from(developerApps).where(eq(developerApps.id, key)).limit(1);
   if (!row) return null;
+  const owned = await db
+    .select({ livemode: ownerClearinghouseTenants.livemode, tenantId: ownerClearinghouseTenants.tenantId })
+    .from(ownerClearinghouseTenants)
+    .where(eq(ownerClearinghouseTenants.ownerId, row.ownerId));
   return {
     appId: row.appId,
     ownerId: row.ownerId,
     authority: normalizeAuthority(row.authority),
     m4Tenants: {
-      live: row.m4TenantIdLive?.trim() || null,
-      sandbox: row.m4TenantIdSandbox?.trim() || null,
+      live: owned.find((t) => t.livemode)?.tenantId ?? null,
+      sandbox: owned.find((t) => !t.livemode)?.tenantId ?? null,
     },
   };
 }
@@ -126,20 +143,47 @@ export async function assertOpenMeterBalanceApp(appOrClientId: string): Promise<
 }
 
 /**
- * Admin-only: bind an app's Stripe planes to M4 tenants and/or switch its
- * balance authority. The schema refuses `m4` with no plane bound. Used by
- * scripts/clearinghouse-bind-app-tenant.ts.
+ * Admin-only: bind the app owner's Stripe planes to existing M4 tenants and/or switch
+ * the app's balance authority. A plane's tenant is the owner's, so binding it binds
+ * every app of the owner. Used by scripts/clearinghouse-bind-app-tenant.ts; a tenant
+ * an owner first needs is otherwise made for them (owner-tenants.ts).
  */
 export async function setAppBalanceBinding(
   appId: string,
   change: { live?: string | null; sandbox?: string | null; authority?: BalanceAuthority },
 ): Promise<AppBalanceBinding> {
-  const set: Partial<typeof developerApps.$inferInsert> = { updatedAt: new Date().toISOString() };
-  if (change.live !== undefined) set.m4TenantIdLive = change.live?.trim() || null;
-  if (change.sandbox !== undefined) set.m4TenantIdSandbox = change.sandbox?.trim() || null;
-  if (change.authority !== undefined) set.balanceAuthority = change.authority;
-  await db.update(developerApps).set(set).where(eq(developerApps.id, appId));
-  cache.delete(appId);
+  const [app] = await db
+    .select({ ownerId: developerApps.ownerId })
+    .from(developerApps)
+    .where(eq(developerApps.id, appId))
+    .limit(1);
+  if (!app) throw new Error(`App not found: ${appId}`);
+  for (const [livemode, tenant] of [[true, change.live], [false, change.sandbox]] as const) {
+    if (tenant === undefined) continue;
+    const plane = and(
+      eq(ownerClearinghouseTenants.ownerId, app.ownerId),
+      eq(ownerClearinghouseTenants.livemode, livemode),
+    );
+    const tenantId = tenant?.trim() || null;
+    if (!tenantId) {
+      await db.delete(ownerClearinghouseTenants).where(plane);
+      continue;
+    }
+    await db
+      .insert(ownerClearinghouseTenants)
+      .values({ ownerId: app.ownerId, livemode, tenantId })
+      .onConflictDoUpdate({
+        target: [ownerClearinghouseTenants.ownerId, ownerClearinghouseTenants.livemode],
+        set: { tenantId, routerRegisteredAt: null, updatedAt: new Date() },
+      });
+  }
+  if (change.authority !== undefined) {
+    await db
+      .update(developerApps)
+      .set({ balanceAuthority: change.authority, updatedAt: new Date().toISOString() })
+      .where(eq(developerApps.id, appId));
+  }
+  forgetBalanceBindings();
   const binding = await loadAppBalanceBinding(appId);
   if (!binding) throw new Error(`App not found: ${appId}`);
   return binding;

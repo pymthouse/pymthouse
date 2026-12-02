@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
 
 import { db } from "@/db/index";
-import { clearinghousePaymentRoutes, clearinghousePrepaidReceipts } from "@/db/schema";
+import { clearinghousePaymentRoutes, clearinghousePrepaidReceipts, developerApps } from "@/db/schema";
 import { loadAppBalanceBinding, setAppBalanceBinding } from "@/lib/clearinghouse/authority";
 import { drizzlePaymentRoutes, PaymentRouteError } from "@/lib/clearinghouse/payment-routes";
 import { creditPrepaidPayment, defaultCreditDeps } from "@/lib/clearinghouse/prepaid-credit";
@@ -26,17 +26,32 @@ async function seededM4App(t: { after: (fn: () => Promise<void>) => void }) {
   return app;
 }
 
-test("schema refuses the m4 authority with no plane bound, and per-plane bindings round-trip", async (t) => {
-  const app = await seededM4App(t);
-  await assert.rejects(setAppBalanceBinding(app.clientId, { authority: "m4" }));
-  // One bound plane is enough for the m4 authority.
-  const bound = await setAppBalanceBinding(app.clientId, { sandbox: ACTOR.tenantId, authority: "m4" });
+test("an app takes the m4 authority before any tenant, and a plane bound for one app is its owner's for all", async (t) => {
+  const app = await seedDeveloperAppWithClient({ name: `Owner tenant ${randomUUID().slice(0, 8)}` });
+  const sibling = await seedDeveloperAppWithClient({ name: `Sibling ${randomUUID().slice(0, 8)}` });
+  // A second app of the same owner; each fixture keeps its own user so each cleans up alone.
+  const ownedBy = (ownerId: string) =>
+    db.update(developerApps).set({ ownerId }).where(eq(developerApps.id, sibling.clientId));
+  await ownedBy(app.userId);
+  t.after(async () => {
+    await ownedBy(sibling.userId);
+    await cleanupTestApp(sibling);
+    await cleanupTestApp(app);
+  });
+  const m4 = await setAppBalanceBinding(app.clientId, { authority: "m4" });
+  assert.deepEqual(m4.m4Tenants, { live: null, sandbox: null });
+
+  const bound = await setAppBalanceBinding(app.clientId, { sandbox: ACTOR.tenantId });
   assert.deepEqual(
     { authority: bound.authority, tenants: bound.m4Tenants, appId: bound.appId },
     { authority: "m4", tenants: { live: null, sandbox: ACTOR.tenantId }, appId: app.clientId },
   );
-  // Unbinding the last plane while on m4 is refused by the schema.
-  await assert.rejects(setAppBalanceBinding(app.clientId, { sandbox: null }));
+  assert.deepEqual((await loadAppBalanceBinding(sibling.clientId))?.m4Tenants, { live: null, sandbox: ACTOR.tenantId });
+  // One tenant funds one owner's plane: the live plane cannot take the sandbox tenant.
+  await assert.rejects(setAppBalanceBinding(app.clientId, { live: ACTOR.tenantId }));
+
+  await setAppBalanceBinding(app.clientId, { sandbox: null });
+  assert.deepEqual((await loadAppBalanceBinding(sibling.clientId))?.m4Tenants, { live: null, sandbox: null });
   assert.equal((await loadAppBalanceBinding(app.clientId))?.authority, "m4");
 });
 

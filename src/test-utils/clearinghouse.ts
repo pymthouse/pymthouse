@@ -4,7 +4,7 @@
  * that records every call and enforces M4's ref ledger (same ref + same body
  * replays; same ref + different body conflicts).
  */
-import type { M4Allocation, M4Failure, M4Port, M4Result } from "@/lib/clearinghouse/m4-client";
+import type { M4Allocation, M4Failure, M4OnboardedTenant, M4Port, M4Result } from "@/lib/clearinghouse/m4-client";
 import {
   ACTIVE_RECEIPT_STATES,
   type PrepaidPayment,
@@ -70,7 +70,12 @@ export function memoryReceiptStore(): ReceiptStore & { rows: Map<string, Prepaid
   };
 }
 
-export type M4Call = { op: "fundGrant" | "fundAllocation" | "getActor"; tenantId: string; ref?: string; body?: string };
+export type M4Call = {
+  op: "fundGrant" | "fundAllocation" | "getActor" | "onboardTenant" | "issueTenantAdminKey";
+  tenantId: string;
+  ref?: string;
+  body?: string;
+};
 type Scripted<T> = M4Result<T> | (() => M4Result<T> | Promise<M4Result<T>>);
 
 /** Fake M4. Script failures per op with `next`; defaults succeed. */
@@ -78,7 +83,13 @@ export function fakeM4(actor: M4Allocation) {
   const calls: M4Call[] = [];
   const ledger = new Map<string, string>();
   const applied: string[] = [];
-  const queue: Record<M4Call["op"], Scripted<unknown>[]> = { fundGrant: [], fundAllocation: [], getActor: [] };
+  const queue: Record<M4Call["op"], Scripted<unknown>[]> = {
+    fundGrant: [],
+    fundAllocation: [],
+    getActor: [],
+    onboardTenant: [],
+    issueTenantAdminKey: [],
+  };
   let delayMs = 0;
 
   async function run<T>(op: M4Call["op"], fallback: () => M4Result<T>): Promise<M4Result<T>> {
@@ -120,6 +131,20 @@ export function fakeM4(actor: M4Allocation) {
     getActor(tenantId) {
       calls.push({ op: "getActor", tenantId });
       return run("getActor", () => ({ kind: "applied", value: actor }));
+    },
+    onboardTenant(name, ref) {
+      calls.push({ op: "onboardTenant", tenantId: "", ref, body: name });
+      return run<M4OnboardedTenant>("onboardTenant", () => {
+        const refused = ledgerWrite("tenant", ref, name);
+        return refused ?? { kind: "applied", value: { tenantId: `tenant_of_${ref}`, adminKey: `lpk_first_${ref}` } };
+      });
+    },
+    issueTenantAdminKey(tenantId, ref) {
+      calls.push({ op: "issueTenantAdminKey", tenantId, ref });
+      return run<string>("issueTenantAdminKey", () => {
+        const refused = ledgerWrite("key", ref, tenantId);
+        return refused ?? { kind: "applied", value: `lpk_issued_${ref}` };
+      });
     },
   };
 
