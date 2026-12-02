@@ -8,8 +8,14 @@
  * (`external_user_id`) or, without one, for the app owner. The tenant is the app
  * owner's for the app's Stripe plane, derived here and never taken from the request.
  * The actor's allocation is allotted through the router first if it has none, so a
- * token always names an actor the router can pay for. A user's token needs the M2M
- * client to allow `sign:mint_user_token`, as the signer's user mint does.
+ * token always names an actor the router can pay for.
+ *
+ * Every check comes before anything is made, allotted or signed:
+ * - the owner's token (no `external_user_id`, or the owner's own id) needs `sign:job`
+ *   on the M2M client and the app's public client, as the owner's signer mint does;
+ * - a user's token needs `sign:mint_user_token` and an active user of this app
+ *   (`app_users`); an empty or unknown id is refused, never taken as the owner;
+ * - the app's Stripe plane must be set (`app_billing_config`), never assumed live.
  *
  * Claims: `sub` the actor (`owner-{users.id}` or `eu_{end_users.id}`), `tenant_id`,
  * `client_id` (the public `app_…` id), `external_user_id`, `billing_subject_key`, and
@@ -18,9 +24,12 @@
  * LPB_JWT_TENANT_CLAIM=tenant_id, and LPB_JWT_ATTRIBUTE_CLAIMS
  * `client_id=client_id,external_user_id=external_user_id,billing_subject=billing_subject_key`.
  */
+import { and, eq } from "drizzle-orm";
 import { SignJWT } from "jose";
 import { v4 as uuidv4 } from "uuid";
 
+import { db } from "@/db/index";
+import { appBillingConfig, appUsers } from "@/db/schema";
 import {
   loadAppBalanceBinding,
   type AppBalanceBinding,
@@ -30,9 +39,14 @@ import { ensureEndUserRoute, PaymentRouteError } from "@/lib/clearinghouse/payme
 import { validateClientSecret } from "@/lib/oidc/clients";
 import { getIssuer } from "@/lib/oidc/issuer-urls";
 import { ACCESS_TOKEN_JWT_TYP, ensureSigningKey } from "@/lib/oidc/jwks";
-import { loadM2mAllowedScopes, resolveLinkedM2mApp } from "@/lib/oidc/mint-user-signer-token";
+import {
+  assertM2mCanMintOwnerSignJob,
+  loadM2mAllowedScopes,
+  MintUserSignerTokenError,
+  resolveLinkedM2mApp,
+} from "@/lib/oidc/mint-user-signer-token";
 import { SIGN_MINT_USER_TOKEN_SCOPE } from "@/lib/oidc/scopes";
-import { appStripeLivemode, resolveOpenMeterBillingIdentity } from "@/lib/openmeter/billing-identity";
+import { resolveOpenMeterBillingIdentity } from "@/lib/openmeter/billing-identity";
 
 /** Everything builder-core lets a token's scopes grant (its GRANTABLE operations). */
 export const ROUTER_TOKEN_SCOPES = ["discover", "jobs.run", "jobs.read", "costs.read", "events.read"] as const;
@@ -76,7 +90,12 @@ export type RouterTokenDeps = {
   authenticate: (clientId: string, clientSecret: string) => Promise<boolean>;
   linkedApp: typeof resolveLinkedM2mApp;
   m2mScopes: (clientId: string) => Promise<Set<string>>;
+  /** Whether the M2M client may run paid work as the app owner (`sign:job`). */
+  ownerMayRun: (clientId: string) => Promise<boolean>;
+  /** Whether the id names an active user of the app. */
+  isAppUser: (appId: string, externalUserId: string) => Promise<boolean>;
   loadBinding: (appId: string) => Promise<AppBalanceBinding | null>;
+  /** The app's Stripe plane from its billing config (true: live), or null when it has none. */
   livemode: (appId: string) => Promise<boolean | null>;
   billingSubject: (publicClientId: string, externalUserId: string) => Promise<string>;
   ownerActor: (ownerId: string, livemode: boolean) => Promise<Actor>;
@@ -100,8 +119,32 @@ export const defaultRouterTokenDeps: RouterTokenDeps = {
   authenticate: validateClientSecret,
   linkedApp: resolveLinkedM2mApp,
   m2mScopes: loadM2mAllowedScopes,
+  ownerMayRun: async (clientId) => {
+    try {
+      await assertM2mCanMintOwnerSignJob(clientId);
+      return true;
+    } catch (err) {
+      if (err instanceof MintUserSignerTokenError) return false;
+      throw err;
+    }
+  },
+  isAppUser: async (appId, externalUserId) => {
+    const [row] = await db
+      .select({ status: appUsers.status })
+      .from(appUsers)
+      .where(and(eq(appUsers.clientId, appId), eq(appUsers.externalUserId, externalUserId)))
+      .limit(1);
+    return row?.status === "active";
+  },
   loadBinding: loadAppBalanceBinding,
-  livemode: appStripeLivemode,
+  livemode: async (appId) => {
+    const [row] = await db
+      .select({ livemode: appBillingConfig.stripeLivemode })
+      .from(appBillingConfig)
+      .where(eq(appBillingConfig.clientId, appId))
+      .limit(1);
+    return row ? row.livemode : null;
+  },
   billingSubject: async (clientId, externalUserId) =>
     (await resolveOpenMeterBillingIdentity({ clientId, externalUserId })).payerCustomerKey,
   ownerActor: (ownerId, livemode) => ensureOwnerAllocation(ownerId, livemode),
@@ -150,6 +193,32 @@ async function actorFor(
   }
 }
 
+/**
+ * Who the token is for, once the client may ask for them: null for the owner (no
+ * `external_user_id`, or the owner's own id), else an active user of the app.
+ */
+async function authorizedSubject(
+  input: { clientId: string; externalUserId: string | null },
+  app: { developerAppId: string; ownerId: string },
+  deps: RouterTokenDeps,
+): Promise<string | null> {
+  const named = input.externalUserId === null ? null : input.externalUserId.trim();
+  if (named === "") throw new RouterTokenError("invalid_request", "external_user_id is empty", 400);
+  if (named === null || named === app.ownerId) {
+    if (!(await deps.ownerMayRun(input.clientId))) {
+      throw new RouterTokenError("invalid_scope", "The owner's token needs sign:job on the M2M and public clients", 400);
+    }
+    return null;
+  }
+  if (!(await deps.m2mScopes(input.clientId)).has(SIGN_MINT_USER_TOKEN_SCOPE)) {
+    throw new RouterTokenError("invalid_scope", `M2M client lacks ${SIGN_MINT_USER_TOKEN_SCOPE}`, 400);
+  }
+  if (!(await deps.isAppUser(app.developerAppId, named))) {
+    throw new RouterTokenError("invalid_request", "external_user_id is not an active user of this app", 400);
+  }
+  return named;
+}
+
 /** The token response for a router token request (see the module comment). */
 export async function handleRouterTokenRequest(
   input: { clientId: string; clientSecret: string; externalUserId: string | null },
@@ -164,14 +233,14 @@ export async function handleRouterTokenRequest(
   if (binding?.authority !== "m4") {
     throw new RouterTokenError("invalid_target", "The app's balance is not on the M4 clearinghouse", 400);
   }
+  const externalUserId = await authorizedSubject(input, app, deps);
   const livemode = await deps.livemode(app.developerAppId);
-  if (livemode === null) throw new RouterTokenError("invalid_client", "Unknown app", 401);
-
-  // The owner, by naming no user or naming themselves.
-  const named = input.externalUserId?.trim() || null;
-  const externalUserId = named === app.ownerId ? null : named;
-  if (externalUserId !== null && !(await deps.m2mScopes(input.clientId)).has(SIGN_MINT_USER_TOKEN_SCOPE)) {
-    throw new RouterTokenError("invalid_scope", `M2M client lacks ${SIGN_MINT_USER_TOKEN_SCOPE}`, 400);
+  if (livemode === null) {
+    throw new RouterTokenError(
+      "invalid_request",
+      "The app has no billing configuration: set its Stripe plane before its first router token",
+      400,
+    );
   }
   const actor = await actorFor(binding, externalUserId, livemode, deps);
   const subject = externalUserId ?? app.ownerId;

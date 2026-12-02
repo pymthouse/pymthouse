@@ -44,6 +44,8 @@ function arrange(overrides: Partial<RouterTokenDeps> = {}) {
     authenticate: async (id, secret) => id === "m2m_1" && secret === "s",
     linkedApp: async (id) => (id === "m2m_1" ? APP : null),
     m2mScopes: async () => new Set([SIGN_MINT_USER_TOKEN_SCOPE]),
+    ownerMayRun: async () => true,
+    isAppUser: async (_app, externalUserId) => externalUserId === "u1",
     loadBinding: async () => BINDING,
     livemode: async () => false,
     billingSubject: async (_client, externalUserId) => `subject:${externalUserId}`,
@@ -95,7 +97,7 @@ test("a user's token names their actor and the owner's tenant, with the attribut
 });
 
 test("naming no user, or the owner, gives the owner's token", async () => {
-  for (const externalUserId of [null, "", "owner_1"]) {
+  for (const externalUserId of [null, "owner_1"]) {
     const { deps, signed } = arrange();
     await handleRouterTokenRequest({ clientId: "m2m_1", clientSecret: "s", externalUserId }, deps);
     assert.equal(signed[0].sub, "owner-owner_1");
@@ -149,4 +151,37 @@ test("the lifetime is configurable within a minute and an hour", (t) => {
   assert.equal(routerTokenTtlSeconds(), 60);
   withEnv(t, { ROUTER_TOKEN_TTL_SECONDS: "nope" });
   assert.equal(routerTokenTtlSeconds(), 900);
+});
+
+test("every refusal comes before any actor is made or any token signed", async () => {
+  let worked = 0;
+  const { deps, signed } = arrange({
+    ownerActor: async () => {
+      worked += 1;
+      return { tenantId: "t", actorId: "a" };
+    },
+    endUserActor: async () => {
+      worked += 1;
+      return { tenantId: "t", actorId: "a" };
+    },
+  });
+  const refusal = async (externalUserId: string | null, d: RouterTokenDeps) =>
+    handleRouterTokenRequest({ clientId: "m2m_1", clientSecret: "s", externalUserId }, d).then(
+      () => assert.fail("minted"),
+      (e: unknown) => e as RouterTokenError,
+    );
+  // The owner's token without sign:job
+  const noSignJob = await refusal(null, { ...deps, ownerMayRun: async () => false });
+  assert.deepEqual([noSignJob.code, noSignJob.status], ["invalid_scope", 400]);
+  assert.equal((await refusal("owner_1", { ...deps, ownerMayRun: async () => false })).code, "invalid_scope");
+  // An empty or unknown user is refused, never taken as the owner
+  for (const externalUserId of ["", "  ", "stranger"]) {
+    const err = await refusal(externalUserId, deps);
+    assert.deepEqual([err.code, err.status], ["invalid_request", 400]);
+  }
+  // An app with no billing configuration has no plane to assume
+  const noPlane = await refusal("u1", { ...deps, livemode: async () => null });
+  assert.match(noPlane.message, /billing configuration/);
+  assert.equal(worked, 0);
+  assert.equal(signed.length, 0);
 });
