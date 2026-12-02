@@ -119,7 +119,7 @@ function tokenRequest(m2m: { clientId: string }, secret: string, externalUserId?
     new NextRequest("http://localhost:3001/api/v1/oidc/token", {
       method: "POST",
       headers: {
-        authorization: `Basic ${Buffer.from(`${m2m.clientId}:${secret}`).toString("base64")}`,
+        authorization: `Basic ${Buffer.from([m2m.clientId, secret].join(":")).toString("base64")}`,
         "content-type": "application/x-www-form-urlencoded",
       },
       body: new URLSearchParams(form).toString(),

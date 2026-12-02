@@ -150,30 +150,6 @@ async function handleOIDC(request: NextRequest): Promise<NextResponse> {
       }
     }
 
-    if (isRouterTokenRequest(exchangeParams)) {
-      const { clientId, clientSecret } = clientCredentialsFromTokenRequest(request, exchangeParams);
-      try {
-        const result = await handleRouterTokenRequest({
-          clientId,
-          clientSecret,
-          externalUserId: exchangeParams.get("external_user_id"),
-        });
-        return NextResponse.json(result, { headers: { "Cache-Control": "no-store", Pragma: "no-cache" } });
-      } catch (err) {
-        if (err instanceof RouterTokenError) {
-          return NextResponse.json(
-            { error: err.code, error_description: err.message },
-            { status: err.status, headers: { "Cache-Control": "no-store" } },
-          );
-        }
-        console.error("[OIDC] router token error:", err);
-        return NextResponse.json(
-          { error: "server_error", error_description: "Internal error during router token mint" },
-          { status: 500 },
-        );
-      }
-    }
-
     if (isMintUserSignerTokenRequest(exchangeParams)) {
       const { clientId, clientSecret } = clientCredentialsFromTokenRequest(
         request,
@@ -583,8 +559,43 @@ export async function GET(request: NextRequest) {
   return handleOIDC(request);
 }
 
+/**
+ * Router tokens (mint-router-token.ts) are answered here, before the provider bridge,
+ * which they never reach. The body is read from a clone, so a request that is not one
+ * reaches the bridge unread.
+ */
+async function routerTokenResponse(request: NextRequest): Promise<NextResponse | null> {
+  const pathname = new URL(request.url).pathname;
+  const relative = pathname.startsWith(OIDC_MOUNT_PATH) ? pathname.slice(OIDC_MOUNT_PATH.length) || "/" : pathname;
+  const isForm = (request.headers.get("content-type") || "").includes("application/x-www-form-urlencoded");
+  if (normalizeProviderPath(relative) !== "/token" || !isForm) return null;
+  const params = new URLSearchParams(await request.clone().text());
+  if (!isRouterTokenRequest(params)) return null;
+  const { clientId, clientSecret } = clientCredentialsFromTokenRequest(request, params);
+  try {
+    const result = await handleRouterTokenRequest({
+      clientId,
+      clientSecret,
+      externalUserId: params.get("external_user_id"),
+    });
+    return NextResponse.json(result, { headers: { "Cache-Control": "no-store", Pragma: "no-cache" } });
+  } catch (err) {
+    if (err instanceof RouterTokenError) {
+      return NextResponse.json(
+        { error: err.code, error_description: err.message },
+        { status: err.status, headers: { "Cache-Control": "no-store" } },
+      );
+    }
+    console.error("[OIDC] router token error:", err);
+    return NextResponse.json(
+      { error: "server_error", error_description: "Internal error during router token mint" },
+      { status: 500 },
+    );
+  }
+}
+
 export async function POST(request: NextRequest) {
-  return handleOIDC(request);
+  return (await routerTokenResponse(request)) ?? handleOIDC(request);
 }
 
 export async function PUT(request: NextRequest) {
