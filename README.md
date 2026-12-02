@@ -211,9 +211,12 @@ States: `received → grant_applied → completed` (grant-only goes straight to 
 | M4 5xx / 408 / 429 / 409 in progress / network / missing config | `retry_due` (backoff 1m doubling to 6h) | 500, Stripe redelivers |
 | M4 other 4xx, 409 conflict, or a different allocation confirmed | `needs_operator` (logged at error) | 200 |
 | Owner tenancy denied, the payment's plane has no tenant, or it is pinned to a tenant the plane is no longer bound to | `held` | 200 `held: true` |
+| The app was deleted after the payment was created (a late Checkout, an off-session auto-top-up, a redelivery) | `held`, reason `app_deleted`, no app | 200 `held: true` |
 | Object that can never fund M4 (wrong plane/account, amount mismatch, carries `openmeter_invoice_id`, changed replay) | none | 400 |
 
-`needs_operator` and `held` receipts are never retried automatically. Once the cause is fixed, release one back to `retry_due` (due immediately; the next reconcile run replays it with the same refs): `npx tsx scripts/clearinghouse-release-receipt.ts --receipt <live|sbx>:<acct_…|platform>:<pi_…> --operator <who> --reason "<why>" --apply` (or `--pi/--plane/--account`). The operator and reason are prepended to `last_error`, which keeps the earlier error, and logged. Completed and in-flight receipts are refused, and so is a receipt pinned to a tenant its Stripe plane is no longer bound to. Otherwise refund the payment in Stripe.
+`needs_operator` and `held` receipts are never retried automatically. Once the cause is fixed, release one back to `retry_due` (due immediately; the next reconcile run replays it with the same refs): `npx tsx scripts/clearinghouse-release-receipt.ts --receipt <live|sbx>:<acct_…|platform>:<pi_…> --operator <who> --reason "<why>" --apply` (or `--pi/--plane/--account`). The operator and reason are prepended to `last_error`, which keeps the earlier error, and logged. Completed and in-flight receipts are refused, and so is a receipt pinned to a tenant its Stripe plane is no longer bound to, or one whose app was deleted (`app_deleted`). Otherwise refund the payment in Stripe.
+
+Deleting an app removes its payment routes and keeps its receipts as payment history, with `app_id` cleared. It is refused with 409 `unsettled_prepaid_payments` while any of the app's receipts has not completed.
 
 ### M4 connection
 

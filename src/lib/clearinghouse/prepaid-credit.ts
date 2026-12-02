@@ -17,6 +17,7 @@ import { m4Client, type M4Failure, type M4Port } from "@/lib/clearinghouse/m4-cl
 import { buildOperationRef, operationRefPlane, type OperationRefKind } from "@/lib/clearinghouse/operation-refs";
 import { PaymentConflict, RetryableCreditError } from "@/lib/clearinghouse/errors";
 import {
+  APP_DELETED_HOLD,
   drizzleReceiptStore,
   fenceOf,
   receiptKey,
@@ -50,7 +51,9 @@ export const defaultCreditDeps: CreditDeps = {
   m4: m4Client,
   now: () => new Date(),
   tenancyHold: async (receipt) =>
-    planeTenancyHold(await loadAppBalanceBinding(receipt.appId), receipt.livemode, receipt.tenantId),
+    receipt.appId
+      ? planeTenancyHold(await loadAppBalanceBinding(receipt.appId), receipt.livemode, receipt.tenantId)
+      : APP_DELETED_HOLD,
 };
 
 export type CreditOutcome = {

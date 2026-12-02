@@ -36,8 +36,15 @@ export type ReceiptKey = {
 };
 
 /** What a verified Stripe payment asks M4 to fund. Ids are pinned at payment creation. */
+/**
+ * Hold reason for a payment whose app no longer exists. It is recorded, never
+ * funded automatically, and an operator refunds it or funds it by hand.
+ */
+export const APP_DELETED_HOLD = "app_deleted";
+
 export type PrepaidPayment = ReceiptKey & {
-  appId: string;
+  /** `developer_apps.id`; null when the app no longer exists (see {@link APP_DELETED_HOLD}). */
+  appId: string | null;
   clientId: string;
   /** External user id, or `owner:<users.id>` for an owner wallet. */
   payerId: string;

@@ -327,7 +327,8 @@ export const clearinghousePrepaidReceipts = pgTable("clearinghouse_prepaid_recei
   /** Connected account (`acct_…`) that took the payment, or `platform`. */
   stripeAccountId: text("stripe_account_id").notNull(),
   paymentIntentId: text("payment_intent_id").notNull(),
-  appId: text("app_id").notNull().references(() => developerApps.id),
+  /** Null once the app is deleted, or when the payment arrived after it was. */
+  appId: text("app_id").references(() => developerApps.id, { onDelete: "set null" }),
   clientId: text("client_id").notNull(),
   payerId: text("payer_id").notNull(),
   purpose: text("purpose").notNull(),

@@ -21,7 +21,7 @@ import {
   type CreditDeps,
   type CreditOutcome,
 } from "@/lib/clearinghouse/prepaid-credit";
-import type { PrepaidPayment } from "@/lib/clearinghouse/receipts";
+import { APP_DELETED_HOLD, type PrepaidPayment } from "@/lib/clearinghouse/receipts";
 import { sanitizeForLog } from "@/lib/sanitize-for-log";
 import { parseM4Prepaid } from "@/lib/stripe/m4-prepaid-event";
 import { ownerTopUpTenancyDenial } from "@/lib/stripe/topup-ownership";
@@ -112,7 +112,11 @@ export async function handleClearinghousePrepaidEvent(
     const parsed = parseM4Prepaid(input.rawBody, input.livemode);
     if (!parsed) return null;
     const binding = await deps.loadBinding(parsed.payment.clientId);
-    if (!binding) throw new InvalidPayment("Unknown client_id");
+    if (!binding) {
+      // The app was deleted after this payment was created. The money is
+      // captured, so record it for an operator instead of dropping it.
+      return settled(await holdPrepaidPayment({ ...parsed.payment, appId: null }, APP_DELETED_HOLD, deps.credit));
+    }
     const payment: PrepaidPayment = { ...parsed.payment, appId: binding.appId };
     const holdReason = await checkTenancy(input, parsed, binding, deps);
     const outcome = holdReason
