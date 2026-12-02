@@ -1,8 +1,8 @@
-- description: Security-and-quality queries, including in-source alert suppressions
+- description: Security-and-quality queries plus in-source alert suppressions
+# Import the full suite first. A later `include` would be the first filter and
+# would keep only matching queries, dropping the imported set. `query` adds
+# js/alert-suppression without filtering the suite away.
 - from: codeql/javascript-queries
   import: codeql-suites/javascript-security-and-quality.qls
 - from: codeql/javascript-queries
-  queries: .
-- include:
-    id:
-      - js/alert-suppression
+  query: AlertSuppression.ql
