@@ -29,9 +29,9 @@ function memoryTenants(): OwnerTenantRepository & { rows: Map<string, OwnerTenan
       if (!rows.has(k)) rows.set(k, { ...row, routerRegisteredAt: null, ownerAllocationId: null });
       return { ...rows.get(k)! };
     },
-    async markRegistered(ownerId, livemode, at) {
-      const row = rows.get(key(ownerId, livemode));
-      if (row && !row.routerRegisteredAt) row.routerRegisteredAt = at;
+    async markRegistered(row, at) {
+      const held = rows.get(key(row.ownerId, row.livemode));
+      if (held?.tenantId === row.tenantId && !held.routerRegisteredAt) held.routerRegisteredAt = at;
     },
     async saveOwnerAllocation(row, allocationId) {
       const held = rows.get(key(row.ownerId, row.livemode));
@@ -170,4 +170,18 @@ test("the owner's allocation waits for the router: unregistered, unconfigured or
   const refused = arrange(failing.router);
   await assert.rejects(ensureOwnerAllocation("owner_1", true, refused.deps), OwnerTenantError);
   assert.equal(refused.repository.rows.get("owner_1|true")?.ownerAllocationId, null);
+});
+
+test("a registration that finishes after the plane was rebound does not mark the new tenant registered", async () => {
+  const fake = fakeRouter();
+  const { deps, repository } = arrange(fake.router);
+  await repository.insert({ ownerId: "owner_1", livemode: true, tenantId: "tenant_a" });
+  // An admin rebinds the plane to tenant_b while tenant_a's registration is in flight.
+  fake.router.register = async () => {
+    repository.rows.get("owner_1|true")!.tenantId = "tenant_b";
+    return { kind: "applied", value: undefined };
+  };
+  await ensureOwnerTenant("owner_1", true, deps);
+  assert.equal(repository.rows.get("owner_1|true")?.tenantId, "tenant_b");
+  assert.equal(repository.rows.get("owner_1|true")?.routerRegisteredAt, null);
 });

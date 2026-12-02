@@ -144,37 +144,41 @@ export async function setAppBalanceBinding(
   appId: string,
   change: { live?: string | null; sandbox?: string | null; authority?: BalanceAuthority },
 ): Promise<AppBalanceBinding> {
-  const [app] = await db
-    .select({ ownerId: developerApps.ownerId })
-    .from(developerApps)
-    .where(eq(developerApps.id, appId))
-    .limit(1);
-  if (!app) throw new Error(`App not found: ${appId}`);
-  for (const [livemode, tenant] of [[true, change.live], [false, change.sandbox]] as const) {
-    if (tenant === undefined) continue;
-    const plane = and(
-      eq(ownerClearinghouseTenants.ownerId, app.ownerId),
-      eq(ownerClearinghouseTenants.livemode, livemode),
-    );
-    const tenantId = tenant?.trim() || null;
-    if (!tenantId) {
-      await db.delete(ownerClearinghouseTenants).where(plane);
-      continue;
+  // Both planes and the authority change together, or none does: a plane's tenant binds every
+  // app of the owner, so a half-applied change would rebind siblings for a command that failed.
+  await db.transaction(async (tx) => {
+    const [app] = await tx
+      .select({ ownerId: developerApps.ownerId })
+      .from(developerApps)
+      .where(eq(developerApps.id, appId))
+      .limit(1);
+    if (!app) throw new Error(`App not found: ${appId}`);
+    for (const [livemode, tenant] of [[true, change.live], [false, change.sandbox]] as const) {
+      if (tenant === undefined) continue;
+      const plane = and(
+        eq(ownerClearinghouseTenants.ownerId, app.ownerId),
+        eq(ownerClearinghouseTenants.livemode, livemode),
+      );
+      const tenantId = tenant?.trim() || null;
+      if (!tenantId) {
+        await tx.delete(ownerClearinghouseTenants).where(plane);
+        continue;
+      }
+      await tx
+        .insert(ownerClearinghouseTenants)
+        .values({ ownerId: app.ownerId, livemode, tenantId })
+        .onConflictDoUpdate({
+          target: [ownerClearinghouseTenants.ownerId, ownerClearinghouseTenants.livemode],
+          set: { tenantId, routerRegisteredAt: null, ownerAllocationId: null, updatedAt: new Date() },
+        });
     }
-    await db
-      .insert(ownerClearinghouseTenants)
-      .values({ ownerId: app.ownerId, livemode, tenantId })
-      .onConflictDoUpdate({
-        target: [ownerClearinghouseTenants.ownerId, ownerClearinghouseTenants.livemode],
-        set: { tenantId, routerRegisteredAt: null, ownerAllocationId: null, updatedAt: new Date() },
-      });
-  }
-  if (change.authority !== undefined) {
-    await db
-      .update(developerApps)
-      .set({ balanceAuthority: change.authority, updatedAt: new Date().toISOString() })
-      .where(eq(developerApps.id, appId));
-  }
+    if (change.authority !== undefined) {
+      await tx
+        .update(developerApps)
+        .set({ balanceAuthority: change.authority, updatedAt: new Date().toISOString() })
+        .where(eq(developerApps.id, appId));
+    }
+  });
   cache.delete(appId);
   const binding = await loadAppBalanceBinding(appId);
   if (!binding) throw new Error(`App not found: ${appId}`);

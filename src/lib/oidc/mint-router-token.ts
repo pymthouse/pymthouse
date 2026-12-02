@@ -7,8 +7,9 @@
  * `resource=<ROUTER_TOKEN_AUDIENCE>` (RFC 8707), for one of its users
  * (`external_user_id`) or, without one, for the app owner. The tenant is the app
  * owner's for the app's Stripe plane, derived here and never taken from the request.
- * The actor's allocation is allotted through the router first if it has none, so a
- * token always names an actor the router can pay for.
+ * The actor's allocation is allotted through the router on every request (a repeat
+ * replays it), so a token always names an actor whose allocation key the router holds:
+ * never a payment route's actor, which an app's backend can register.
  *
  * Every check comes before anything is made, allotted or signed:
  * - the owner's token (no `external_user_id`, or the owner's own id) needs `sign:job`
@@ -34,8 +35,8 @@ import {
   loadAppBalanceBinding,
   type AppBalanceBinding,
 } from "@/lib/clearinghouse/authority";
+import { allotEndUser } from "@/lib/clearinghouse/end-user-allocations";
 import { ensureOwnerAllocation, OwnerTenantError } from "@/lib/clearinghouse/owner-tenants";
-import { ensureEndUserRoute, PaymentRouteError } from "@/lib/clearinghouse/payment-routes";
 import { validateClientSecret } from "@/lib/oidc/clients";
 import { getIssuer } from "@/lib/oidc/issuer-urls";
 import { ACCESS_TOKEN_JWT_TYP, ensureSigningKey } from "@/lib/oidc/jwks";
@@ -148,10 +149,10 @@ export const defaultRouterTokenDeps: RouterTokenDeps = {
   billingSubject: async (clientId, externalUserId) =>
     (await resolveOpenMeterBillingIdentity({ clientId, externalUserId })).payerCustomerKey,
   ownerActor: (ownerId, livemode) => ensureOwnerAllocation(ownerId, livemode),
-  endUserActor: async (binding, externalUserId, livemode) => {
-    const route = await ensureEndUserRoute(binding, externalUserId, livemode);
-    return { tenantId: route.tenantId, actorId: route.actorId! };
-  },
+  // The actor is always eu_{end_users.id}, allotted (or replayed) through the router, so the
+  // router holds its key. Never a payment route's actor: the app's backend can write routes.
+  endUserActor: (binding, externalUserId, livemode) =>
+    allotEndUser({ appId: binding.appId, ownerId: binding.ownerId, externalUserId, livemode }),
   sign: signRouterToken,
   now: () => new Date(),
 };
@@ -184,11 +185,7 @@ async function actorFor(
       ? await deps.ownerActor(binding.ownerId, livemode)
       : await deps.endUserActor(binding, externalUserId, livemode);
   } catch (err) {
-    const unavailable =
-      err instanceof OwnerTenantError ||
-      (err instanceof PaymentRouteError && err.code === "clearinghouse_unavailable");
-    if (unavailable) throw new RouterTokenError("temporarily_unavailable", err.message, 503);
-    if (err instanceof PaymentRouteError) throw new RouterTokenError("invalid_request", err.message, err.status);
+    if (err instanceof OwnerTenantError) throw new RouterTokenError("temporarily_unavailable", err.message, 503);
     throw err;
   }
 }

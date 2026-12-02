@@ -4,7 +4,6 @@ import test from "node:test";
 import type { AppBalanceBinding } from "@/lib/clearinghouse/authority";
 import { OwnerTenantError } from "@/lib/clearinghouse/owner-tenants";
 import { SIGN_MINT_USER_TOKEN_SCOPE } from "@/lib/oidc/scopes";
-import { PaymentRouteError } from "@/lib/clearinghouse/payment-routes";
 import {
   handleRouterTokenRequest,
   isRouterTokenRequest,
@@ -127,7 +126,7 @@ test("only an app's M2M client with its secret, on an M4 app, gets a token", asy
 test("an actor the router cannot allot yet answers 503 temporarily_unavailable", async () => {
   const { deps, signed } = arrange({
     endUserActor: async () => {
-      throw new PaymentRouteError("clearinghouse_unavailable", "not registered");
+      throw new OwnerTenantError("clearinghouse_unavailable", "not registered");
     },
     ownerActor: async () => {
       throw new OwnerTenantError("clearinghouse_unavailable", "not registered");

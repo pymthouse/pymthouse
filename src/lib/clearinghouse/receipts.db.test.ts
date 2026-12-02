@@ -49,6 +49,15 @@ test("an app takes the m4 authority before any tenant, and a plane bound for one
   assert.deepEqual((await loadAppBalanceBinding(sibling.clientId))?.m4Tenants, { live: null, sandbox: ACTOR.tenantId });
   // One tenant funds one owner's plane: the live plane cannot take the sandbox tenant.
   await assert.rejects(setAppBalanceBinding(app.clientId, { live: ACTOR.tenantId }));
+  // A change that fails part-way changes nothing: the live plane is not left bound.
+  await assert.rejects(
+    setAppBalanceBinding(app.clientId, { live: "tenant_fresh", sandbox: "tenant_fresh", authority: "openmeter" }),
+  );
+  const unchanged = await loadAppBalanceBinding(app.clientId);
+  assert.deepEqual(
+    { tenants: unchanged?.m4Tenants, authority: unchanged?.authority },
+    { tenants: { live: null, sandbox: ACTOR.tenantId }, authority: "m4" },
+  );
 
   await setAppBalanceBinding(app.clientId, { sandbox: null });
   assert.deepEqual((await loadAppBalanceBinding(sibling.clientId))?.m4Tenants, { live: null, sandbox: null });

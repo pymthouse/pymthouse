@@ -41,7 +41,8 @@ export type OwnerTenantRepository = {
   find(ownerId: string, livemode: boolean): Promise<OwnerTenant | null>;
   /** Insert, or return the row another caller inserted first. */
   insert(row: { ownerId: string; livemode: boolean; tenantId: string }): Promise<OwnerTenant>;
-  markRegistered(ownerId: string, livemode: boolean, at: Date): Promise<void>;
+  /** Mark the row registered, unless the plane was rebound to another tenant meanwhile. */
+  markRegistered(row: OwnerTenant, at: Date): Promise<void>;
   /** Record the owner's allocation, unless the plane was rebound to another tenant meanwhile. */
   saveOwnerAllocation(row: OwnerTenant, allocationId: string, at: Date): Promise<void>;
 };
@@ -80,11 +81,18 @@ export const drizzleOwnerTenants: OwnerTenantRepository = {
     if (!found) throw new Error("owner tenant insert conflicted with a tenant id another owner holds");
     return found;
   },
-  async markRegistered(ownerId, livemode, at) {
+  async markRegistered(row, at) {
     await db
       .update(tenants)
       .set({ routerRegisteredAt: at, updatedAt: at })
-      .where(and(eq(tenants.ownerId, ownerId), eq(tenants.livemode, livemode), isNull(tenants.routerRegisteredAt)));
+      .where(
+        and(
+          eq(tenants.ownerId, row.ownerId),
+          eq(tenants.livemode, row.livemode),
+          eq(tenants.tenantId, row.tenantId),
+          isNull(tenants.routerRegisteredAt),
+        ),
+      );
   },
   async saveOwnerAllocation(row, allocationId, at) {
     await db
@@ -169,7 +177,7 @@ async function registerWithRouter(
   const served = await router.served();
   if (served.kind === "applied" && served.value.some((t) => t.tenantId === row.tenantId)) {
     const at = deps.now();
-    await deps.repository.markRegistered(row.ownerId, row.livemode, at);
+    await deps.repository.markRegistered(row, at);
     return at;
   }
   let key = firstKey;
@@ -189,6 +197,6 @@ async function registerWithRouter(
     return null;
   }
   const at = deps.now();
-  await deps.repository.markRegistered(row.ownerId, row.livemode, at);
+  await deps.repository.markRegistered(row, at);
   return at;
 }
