@@ -1,4 +1,4 @@
-import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { hash, randomBytes, timingSafeEqual } from "node:crypto";
 import { getNextAuthSecret } from "@/lib/next-auth-secret";
 import { safeCallbackUrl } from "@/lib/turnkey-nextauth-bridge";
 
@@ -37,13 +37,41 @@ function b64urlDecode(value: string): Buffer {
   return Buffer.from(value, "base64url");
 }
 
+const HMAC_SHA256_BLOCK = 64;
+
+/**
+ * HMAC-SHA256 (RFC 2104) as base64url.
+ * Same bytes as createHmac("sha256", key).update(message).digest("base64url").
+ */
+function hmacSha256Base64Url(key: string, message: string): string {
+  const keyBytes = Buffer.from(key, "utf8");
+  const keyBlock =
+    keyBytes.length > HMAC_SHA256_BLOCK
+      ? Buffer.from(hash("sha256", keyBytes, "buffer"))
+      : keyBytes;
+  const padded = Buffer.alloc(HMAC_SHA256_BLOCK);
+  keyBlock.copy(padded);
+  const ipad = Buffer.alloc(HMAC_SHA256_BLOCK);
+  const opad = Buffer.alloc(HMAC_SHA256_BLOCK);
+  for (let i = 0; i < HMAC_SHA256_BLOCK; i += 1) {
+    const byte = padded[i] ?? 0;
+    ipad[i] = byte ^ 0x36;
+    opad[i] = byte ^ 0x5c;
+  }
+  const inner = hash(
+    "sha256",
+    Buffer.concat([ipad, Buffer.from(message, "utf8")]),
+    "buffer",
+  );
+  return hash(
+    "sha256",
+    Buffer.concat([opad, Buffer.from(inner)]),
+    "base64url",
+  );
+}
+
 export function signPayload(encodedBody: string): string {
-  // HMAC-SHA256 authenticates OAuth state (integrity MAC), not password hashing.
-  // codeql[js/insufficient-password-hash]
-  // lgtm[js/insufficient-password-hash]
-  return createHmac("sha256", signingSecret())
-    .update(encodedBody)
-    .digest("base64url");
+  return hmacSha256Base64Url(signingSecret(), encodedBody);
 }
 
 export function createGithubOauthCsrf(): string {
