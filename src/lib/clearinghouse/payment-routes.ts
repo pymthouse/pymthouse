@@ -271,8 +271,11 @@ async function writeVerifiedRoute(
   deps: RouteRegistrationDeps,
   { write, allottedIn }: RouteWrite,
 ): Promise<RegisteredRoute> {
-  const binding = requireTenant(await deps.loadBinding(input.app), input.livemode);
-  if (allottedIn !== undefined && allottedIn !== binding.tenantId) throw tenantRebound();
+  const loaded = await deps.loadBinding(input.app);
+  if (allottedIn !== undefined && loaded && allottedIn !== tenantForPlane(loaded, input.livemode)) {
+    throw tenantRebound();
+  }
+  const binding = requireTenant(loaded, input.livemode);
   const externalUserId = requireId("externalUserId", input.externalUserId);
   if (externalUserId.startsWith(OWNER_PAYER_PREFIX)) {
     throw new PaymentRouteError("invalid_request", "Owner wallets fund the grant only and take no allocation route");
