@@ -156,6 +156,13 @@ def main() -> None:
     # signer polls the same discovery service the clearinghouse reads. On Railway that is
     # a private address, which needs a destination grant (fc00::/7 covers its ULAs).
     discovery_url = os.environ.get("SIGNER_DISCOVERY_URL", "").strip()
+    funding_token = os.environ.get("SIGNER_FUNDING_TOKEN", "").strip()
+    funding_lines: list[str] = []
+    if funding_token:
+        if "\n" in funding_token or "\r" in funding_token:
+            sys.exit("SIGNER_FUNDING_TOKEN must be a single line")
+        write_secret(secrets / "funding-token", funding_token)
+        funding_lines = ['FundingTokenFile = "/run/secrets/funding-token"']
     discovery_lines: list[str] = []
     if discovery_url:
         http_url("SIGNER_DISCOVERY_URL", discovery_url)
@@ -184,6 +191,7 @@ def main() -> None:
                 f'MaxBatchEV = "{batch_ev}"',
                 'AuthWebhookFile = "/run/secrets/webhook-url"',
                 'AuthWebhookHeadersFile = "/run/secrets/webhook-headers"',
+                *funding_lines,
                 *discovery_lines,
                 "",
                 "[Kafka]",

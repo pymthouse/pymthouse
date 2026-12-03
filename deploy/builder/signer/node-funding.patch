@@ -1,0 +1,215 @@
+diff --git a/signer/app.go b/signer/app.go
+index 9212d66..cb934cf 100644
+--- a/signer/app.go
++++ b/signer/app.go
+@@ -64,6 +64,8 @@ type Params struct {
+ 	OrchestratorWebhookHeaders         Headers       `name:"orchestrator-webhook-headers" optional:"true" secret:"true"`
+ 	OrchestratorWebhookHeadersFile     string        `basepath:"source" name:"orchestrator-webhook-headers-file" secretfor:"OrchestratorWebhookHeaders"`
+ 	OrchestratorWebhookRefreshInterval time.Duration `name:"orchestrator-webhook-refresh-interval" default:"5m" descr:"Orchestrator webhook refresh interval; must be positive when enabled"`
++	FundingToken                       *string       `name:"funding-token" optional:"true" secret:"true" descr:"Bearer token for TicketBroker funding routes; unset disables them"`
++	FundingTokenFile                   string        `basepath:"source" name:"funding-token-file" secretfor:"FundingToken" descr:"Owner-only file containing the funding bearer token"`
+ }
+ 
+ func (p Params) payerPolicy() (pm.PayerPolicy, error) {
+@@ -205,6 +207,12 @@ func serve(parent context.Context, p Params) error {
+ 			return err
+ 		}
+ 	}
++	if p.FundingToken != nil && *p.FundingToken != "" {
++		if p.ChainID == nil || *p.ChainID == 0 {
++			return errors.New("ticket funding requires --chain-id (or LIVEPEER_SIGNER_CHAIN_ID)")
++		}
++		service.EnableTicketFunding(*p.FundingToken, chainTicketFunder{key: key, contracts: contracts, chainID: new(big.Int).SetUint64(*p.ChainID)})
++	}
+ 	if err := service.SetDiscoveryPolling(p.DiscoveryRefreshInterval, p.DiscoveryMaxFailedRefreshes); err != nil {
+ 		return err
+ 	}
+diff --git a/signer/service.go b/signer/service.go
+index 49bf650..ba926e5 100644
+--- a/signer/service.go
++++ b/signer/service.go
+@@ -62,6 +62,8 @@ type Service struct {
+ 	pricePolicy       *pricePolicy
+ 	events            signedTicketSink
+ 	slots             chan struct{}
++	fundingToken      string
++	funder            ticketFunder
+ }
+ 
+ func (s *Service) SetPaymentChain(chain pm.PayerChain) { s.paymentChain = chain }
+@@ -167,7 +169,11 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request) {
+ 	_, pattern := s.mux.Handler(r)
+ 	observability.Operation(r, pattern)
+-	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
++	timeout := 30 * time.Second
++	if r.Method == http.MethodPost && r.URL.Path == "/ticketbroker/fund" {
++		timeout = ticketFundingTimeout
++	}
++	ctx, cancel := context.WithTimeout(r.Context(), timeout)
+ 	defer cancel()
+ 	control := http.NewResponseController(w)
+ 	_ = control.SetReadDeadline(time.Now().Add(5 * time.Second))
+diff --git a/signer/funding.go b/signer/funding.go
+new file mode 100644
+--- /dev/null
++++ b/signer/funding.go
+@@ -0,0 +1,158 @@
++package signer
++
++import (
++	"context"
++	"crypto/subtle"
++	"encoding/json"
++	"errors"
++	"io"
++	"math/big"
++	"net/http"
++	"strings"
++	"time"
++
++	ethcommon "github.com/ethereum/go-ethereum/common"
++	"github.com/livepeer/node/eth"
++)
++
++const ticketFundingTimeout = 3 * time.Minute
++
++// ticketFunder submits TicketBroker.fundDepositAndReserve for the signer account.
++type ticketFunder interface {
++	FundDepositAndReserve(ctx context.Context, deposit, reserve *big.Int) (ethcommon.Hash, error)
++}
++
++type chainTicketFunder struct {
++	key       *eth.Key
++	contracts *eth.Contracts
++	chainID   *big.Int
++}
++
++func (f chainTicketFunder) FundDepositAndReserve(ctx context.Context, deposit, reserve *big.Int) (ethcommon.Hash, error) {
++	value := new(big.Int).Add(deposit, reserve)
++	if value.BitLen() > 256 {
++		return ethcommon.Hash{}, errors.New("deposit and reserve total exceeds uint256")
++	}
++	plan, err := f.contracts.PlanContract(ctx, f.key.Address(), "ticketBroker", "fundDepositAndReserve", value, deposit, reserve)
++	if err != nil {
++		return ethcommon.Hash{}, err
++	}
++	hash, err := f.contracts.Submit(ctx, plan, f.key, f.chainID)
++	if err != nil {
++		return ethcommon.Hash{}, err
++	}
++	if _, err := f.contracts.WaitReceipt(ctx, hash); err != nil {
++		return hash, err
++	}
++	return hash, nil
++}
++
++// EnableTicketFunding publishes the signer's TicketBroker read and fund routes.
++// The token is required on every request. An empty token leaves the routes unpublished.
++func (s *Service) EnableTicketFunding(token string, funder ticketFunder) {
++	if token == "" || funder == nil {
++		return
++	}
++	s.fundingToken = token
++	s.funder = funder
++	s.mux.HandleFunc("GET /account", s.fundingAccount)
++	s.mux.HandleFunc("GET /ticketbroker", s.fundingBalance)
++	s.mux.HandleFunc("POST /ticketbroker/fund", s.fundingDeposit)
++}
++
++func fundingAuthorized(w http.ResponseWriter, r *http.Request, token string) bool {
++	presented := ""
++	header := r.Header.Get("Authorization")
++	scheme, rest, ok := strings.Cut(header, " ")
++	if ok && strings.EqualFold(scheme, "Bearer") {
++		presented = strings.TrimSpace(rest)
++	}
++	if token == "" || presented == "" || subtle.ConstantTimeCompare([]byte(token), []byte(presented)) != 1 {
++		signerError(w, http.StatusUnauthorized, "unauthorized")
++		return false
++	}
++	return true
++}
++
++func (s *Service) fundingAccount(w http.ResponseWriter, r *http.Request) {
++	if !fundingAuthorized(w, r, s.fundingToken) {
++		return
++	}
++	writeFundingJSON(w, map[string]string{"address": s.key.Address().Hex()})
++}
++
++func (s *Service) fundingBalance(w http.ResponseWriter, r *http.Request) {
++	if !fundingAuthorized(w, r, s.fundingToken) {
++		return
++	}
++	if s.paymentChain == nil {
++		signerError(w, http.StatusServiceUnavailable, "ticket broker balance unavailable")
++		return
++	}
++	funds, err := s.paymentChain.PayerFunds(r.Context(), s.key.Address(), ethcommon.Address{})
++	if err != nil {
++		signerError(w, http.StatusBadGateway, "ticket broker balance unavailable")
++		return
++	}
++	writeFundingJSON(w, map[string]string{
++		"depositWei":    funds.Deposit.String(),
++		"reserveWei":    funds.Reserve.String(),
++		"withdrawRound": funds.WithdrawRound.String(),
++	})
++}
++
++func (s *Service) fundingDeposit(w http.ResponseWriter, r *http.Request) {
++	if !fundingAuthorized(w, r, s.fundingToken) {
++		return
++	}
++	if s.funder == nil {
++		signerError(w, http.StatusServiceUnavailable, "ticket funding unavailable")
++		return
++	}
++	body, err := io.ReadAll(io.LimitReader(r.Body, 4096))
++	if err != nil {
++		signerError(w, http.StatusBadRequest, "invalid funding body")
++		return
++	}
++	var input struct {
++		DepositWei string `json:"depositWei"`
++		ReserveWei string `json:"reserveWei"`
++	}
++	if err := json.Unmarshal(body, &input); err != nil {
++		signerError(w, http.StatusBadRequest, "invalid funding body")
++		return
++	}
++	deposit, err := parseFundingWei(input.DepositWei)
++	if err != nil {
++		signerError(w, http.StatusBadRequest, "invalid depositWei")
++		return
++	}
++	reserve, err := parseFundingWei(input.ReserveWei)
++	if err != nil {
++		signerError(w, http.StatusBadRequest, "invalid reserveWei")
++		return
++	}
++	if deposit.Sign() == 0 && reserve.Sign() == 0 {
++		signerError(w, http.StatusBadRequest, "deposit and reserve cannot both be zero")
++		return
++	}
++	hash, err := s.funder.FundDepositAndReserve(r.Context(), deposit, reserve)
++	if err != nil {
++		signerError(w, http.StatusBadGateway, err.Error())
++		return
++	}
++	writeFundingJSON(w, map[string]string{"transactionHash": hash.Hex()})
++}
++
++func parseFundingWei(raw string) (*big.Int, error) {
++	value, ok := new(big.Int).SetString(strings.TrimSpace(raw), 10)
++	if !ok || value.Sign() < 0 || value.BitLen() > 256 {
++		return nil, errors.New("invalid wei amount")
++	}
++	return value, nil
++}
++
++func writeFundingJSON(w http.ResponseWriter, body any) {
++	w.Header().Set("Content-Type", "application/json")
++	_ = json.NewEncoder(w).Encode(body)
++}
