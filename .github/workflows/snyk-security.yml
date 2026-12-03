@@ -112,6 +112,15 @@ jobs:
             --sarif-file-output=snyk-code.sarif
         continue-on-error: false
 
+      # Snyk puts a per-run timestamp (and, since CLI 1.1309, a project index)
+      # in automationDetails.id. upload-sarif does not replace an id that is
+      # already set, so `category` below is ignored and GitHub files each scan
+      # under a new category. Fixed findings then stay open. Rewrite the id to
+      # the stable category before upload.
+      - name: Stabilize Snyk Code SARIF category
+        if: always() && hashFiles('snyk-code.sarif') != ''
+        run: npx tsx scripts/stabilize-snyk-sarif.ts snyk-code.sarif
+
       - name: Upload Snyk Code SARIF
         if: always() && hashFiles('snyk-code.sarif') != ''
         uses: github/codeql-action/upload-sarif@v4.38.2
@@ -130,6 +139,10 @@ jobs:
             --all-projects \
             --severity-threshold="$SNYK_SEVERITY_THRESHOLD" \
             --sarif-file-output=snyk-oss.sarif
+
+      - name: Stabilize Snyk Open Source SARIF category
+        if: always() && hashFiles('snyk-oss.sarif') != ''
+        run: npx tsx scripts/stabilize-snyk-sarif.ts snyk-oss.sarif
 
       - name: Upload Snyk Open Source SARIF
         if: always() && hashFiles('snyk-oss.sarif') != ''
