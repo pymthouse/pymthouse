@@ -29,10 +29,10 @@ export type SnykSarifLog = {
 
 export function stableSnykAutomationId(id: string): string {
   const parts = id.split("/");
-  const last = parts[parts.length - 1];
+  const last = parts.at(-1);
   if (last === undefined || !RUN_TIMESTAMP.test(last)) return id;
   parts.pop();
-  const projectIndex = parts[parts.length - 1];
+  const projectIndex = parts.at(-1);
   if (projectIndex !== undefined && /^\d+$/.test(projectIndex)) {
     parts.pop();
   }
