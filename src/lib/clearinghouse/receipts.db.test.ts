@@ -97,6 +97,11 @@ test("route adoption writes only where the payer has no current route, and answe
   await drizzlePaymentRoutes.upsert({ ...route, allocationId: "backend" });
   assert.equal((await drizzlePaymentRoutes.adopt({ ...route, allocationId: "auto2" }))?.allocationId, "backend");
   assert.equal((await drizzlePaymentRoutes.find(app.clientId, "user_1", false))?.allocationId, "backend");
+  // An allocation that already routes another payer is refused, as it is for upsert
+  await assert.rejects(
+    drizzlePaymentRoutes.adopt({ ...route, payerId: "user_2", allocationId: "backend" }),
+    (err) => err instanceof PaymentRouteError && err.code === "allocation_in_use",
+  );
   // Once the owner is rebound, the route in the old tenant is stale: replaced
   await setAppBalanceBinding(app.clientId, { sandbox: t2 });
   const moved = await drizzlePaymentRoutes.adopt({ ...route, tenantId: t2, allocationId: "auto3" });
