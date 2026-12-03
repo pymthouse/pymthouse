@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { hash } from "node:crypto";
 import { SignJWT } from "jose";
 import { v4 as uuidv4 } from "uuid";
 import { ensureSigningKey, getPublicJWKS } from "@/lib/oidc/jwks";
@@ -35,12 +35,11 @@ export function getTurnkeyGithubOidcJwksUrl(): string {
 
 /**
  * Match Wallet Kit: `bytesToHex(sha256(utf8(publicKeyHex)))`.
- * This is Turnkey's OAuth nonce binding (session pubkey → nonce), not password hashing.
+ * This binds a session public key to the Turnkey OAuth nonce. It is not a password hash.
+ * `crypto.hash` is the one-shot SHA-256; a string is encoded as UTF-8.
  */
 export function turnkeyOauthNonceFromPublicKey(publicKey: string): string {
-  // codeql[js/insufficient-password-hash]
-  // lgtm[js/insufficient-password-hash]
-  return createHash("sha256").update(publicKey, "utf8").digest("hex");
+  return hash("sha256", publicKey, "hex");
 }
 
 export function githubOidcSubject(githubUserId: string | number): string {

@@ -38,12 +38,11 @@ function b64urlDecode(value: string): Buffer {
 }
 
 export function signPayload(encodedBody: string): string {
-  // HMAC-SHA256 authenticates OAuth state (integrity MAC), not password hashing.
-  // codeql[js/insufficient-password-hash]
-  // lgtm[js/insufficient-password-hash]
-  return createHmac("sha256", signingSecret())
-    .update(encodedBody)
-    .digest("base64url");
+  // HMAC-SHA256 authenticates the sealed payload. It is an integrity MAC, not a password hash.
+  const mac = createHmac("sha256", signingSecret());
+  // codeql[js/insufficient-password-hash] — integrity MAC of the sealed payload, not a password hash
+  mac.update(encodedBody);
+  return mac.digest("base64url");
 }
 
 export function createGithubOauthCsrf(): string {
