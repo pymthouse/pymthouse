@@ -12,10 +12,13 @@
  * never a payment route's actor, which an app's backend can register.
  *
  * Every check comes before anything is made, allotted or signed:
- * - the owner's token (no `external_user_id`, or the owner's own id) needs `sign:job`
- *   on the M2M client and the app's public client, as the owner's signer mint does;
+ * - the owner's token (no `external_user_id`) needs `sign:job` on the M2M client and
+ *   the app's public client, as the owner's signer mint does;
  * - a user's token needs `sign:mint_user_token` and an active user of this app
- *   (`app_users`); an empty or unknown id is refused, never taken as the owner;
+ *   (`app_users`); an empty or unknown id is refused, never taken as the owner. The
+ *   owner's own id is a user like any other: whoever signed in to the app is the payer,
+ *   so their token spends the allocation their checkout funds (`eu_…`), not the
+ *   owner's wallet;
  * - the app's Stripe plane must be set (`app_billing_config`), never assumed live.
  *
  * Claims: `sub` the actor (`owner-{users.id}` or `eu_{end_users.id}`), `tenant_id`,
@@ -219,7 +222,7 @@ async function adoptRouteOrWarn(
 
 /**
  * Who the token is for, once the client may ask for them: null for the owner (no
- * `external_user_id`, or the owner's own id), else an active user of the app.
+ * `external_user_id`), else an active user of the app, the owner signed in included.
  */
 async function authorizedSubject(
   input: { clientId: string; externalUserId: string | null },
@@ -228,7 +231,7 @@ async function authorizedSubject(
 ): Promise<string | null> {
   const named = input.externalUserId === null ? null : input.externalUserId.trim();
   if (named === "") throw new RouterTokenError("invalid_request", "external_user_id is empty", 400);
-  if (named === null || named === app.ownerId) {
+  if (named === null) {
     try {
       await deps.assertOwnerSignJob(input.clientId);
     } catch (err) {
