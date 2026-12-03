@@ -48,6 +48,24 @@ export function tenantForPlane(binding: AppBalanceBinding, livemode: boolean): s
   return livemode ? binding.m4Tenants.live : binding.m4Tenants.sandbox;
 }
 
+type BindingTx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+/**
+ * The tenant the app owner's plane is bound to now, or null when it is unbound, read
+ * under a share lock on the binding row: a rebind (setAppBalanceBinding) waits until
+ * `tx` ends, so a write made in `tx` against this tenant cannot interleave with one.
+ */
+export async function lockPlaneTenant(tx: BindingTx, appId: string, livemode: boolean): Promise<string | null> {
+  const [row] = await tx
+    .select({ tenantId: ownerClearinghouseTenants.tenantId })
+    .from(ownerClearinghouseTenants)
+    .innerJoin(developerApps, eq(developerApps.ownerId, ownerClearinghouseTenants.ownerId))
+    .where(and(eq(developerApps.id, appId), eq(ownerClearinghouseTenants.livemode, livemode)))
+    .limit(1)
+    .for("share", { of: ownerClearinghouseTenants });
+  return row?.tenantId ?? null;
+}
+
 /** Caches the authority only: tenants are always read from the database (loadAppBalanceBinding). */
 const cache = createAsyncTtlCache<AppBalanceBinding | null>({
   ttlSeconds: resolveCacheTtlSeconds("CLEARINGHOUSE_AUTHORITY_CACHE_TTL_SECONDS", 30),

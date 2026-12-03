@@ -14,12 +14,13 @@
  * Re-registering replaces the route; payments already created keep the ids
  * their Stripe metadata pinned.
  */
-import { and, eq } from "drizzle-orm";
+import { and, eq, isNull, ne, or } from "drizzle-orm";
 
 import { db } from "@/db/index";
 import { clearinghousePaymentRoutes as routes } from "@/db/schema";
 import {
   loadAppBalanceBinding,
+  lockPlaneTenant,
   tenantForPlane,
   type AppBalanceBinding,
 } from "@/lib/clearinghouse/authority";
@@ -52,6 +53,7 @@ export type PaymentRouteErrorCode =
   | "actor_mismatch"
   | "actor_revoked"
   | "allocation_in_use"
+  | "tenant_rebound"
   | "clearinghouse_unavailable";
 
 const STATUS: Record<PaymentRouteErrorCode, number> = {
@@ -61,6 +63,7 @@ const STATUS: Record<PaymentRouteErrorCode, number> = {
   actor_mismatch: 422,
   actor_revoked: 422,
   allocation_in_use: 409,
+  tenant_rebound: 409,
   clearinghouse_unavailable: 503,
 };
 
@@ -83,7 +86,16 @@ export function ownerPayerId(ownerUserId: string): string {
 
 export type PaymentRouteRepository = {
   find(appId: string, payerId: string, livemode: boolean): Promise<PaymentRoute | null>;
+  /** Write the route, replacing the payer's route on the plane: an explicit registration. */
   upsert(route: PaymentRoute): Promise<PaymentRoute>;
+  /**
+   * Write the route unless the payer already has a current one on the plane (an
+   * allocation in the plane's tenant), and answer the route stored afterwards: this one,
+   * or the one another writer registered first. Null, writing nothing, when the plane is
+   * no longer bound to `route.tenantId` (the owner was rebound since it was allotted).
+   * The check and the write hold the binding, so a rebind cannot fall between them.
+   */
+  adopt(route: PaymentRoute): Promise<PaymentRoute | null>;
 };
 
 function isUniqueViolation(err: unknown): boolean {
@@ -119,6 +131,45 @@ export const drizzlePaymentRoutes: PaymentRouteRepository = {
         })
         .returning();
       return row;
+    } catch (err) {
+      if (isUniqueViolation(err)) {
+        throw new PaymentRouteError("allocation_in_use", "That allocation already routes another payer on this plane");
+      }
+      throw err;
+    }
+  },
+
+  async adopt(route) {
+    const now = new Date();
+    try {
+      return await db.transaction(async (tx) => {
+        // Held until commit: the plane stays bound to this tenant while the route is written.
+        if ((await lockPlaneTenant(tx, route.appId, route.livemode)) !== route.tenantId) return null;
+        const [written] = await tx
+          .insert(routes)
+          .values({ ...route, createdAt: now, updatedAt: now })
+          .onConflictDoUpdate({
+            target: [routes.appId, routes.payerId, routes.livemode],
+            set: {
+              tenantId: route.tenantId,
+              actorId: route.actorId,
+              allocationId: route.allocationId,
+              updatedAt: now,
+            },
+            // Only a route that is not current is replaced: no allocation, or a tenant other
+            // than the one the plane is bound to (route.tenantId, checked and held above).
+            setWhere: or(isNull(routes.actorId), isNull(routes.allocationId), ne(routes.tenantId, route.tenantId)),
+          })
+          .returning();
+        if (written) return written;
+        const [current] = await tx
+          .select()
+          .from(routes)
+          .where(and(eq(routes.appId, route.appId), eq(routes.payerId, route.payerId), eq(routes.livemode, route.livemode)))
+          .limit(1);
+        if (!current) throw new Error("payment route adopt found neither its row nor the one it yielded to");
+        return current;
+      });
     } catch (err) {
       if (isUniqueViolation(err)) {
         throw new PaymentRouteError("allocation_in_use", "That allocation already routes another payer on this plane");
@@ -180,20 +231,51 @@ export type RegisteredRoute = {
  * Register (or replace) an end user's route after M4 confirms the actor
  * holds `allocationId` in the app's tenant and it is not revoked.
  */
+type RouteRegistration = {
+  /** Developer app id or public client id. */
+  app: string;
+  /** Public client id, for the OpenMeter customer lookup. */
+  publicClientId: string;
+  externalUserId: string;
+  livemode: boolean;
+  actorId: string;
+  allocationId: string;
+};
+
 export async function registerEndUserRoute(
-  input: {
-    /** Developer app id or public client id. */
-    app: string;
-    /** Public client id, for the OpenMeter customer lookup. */
-    publicClientId: string;
-    externalUserId: string;
-    livemode: boolean;
-    actorId: string;
-    allocationId: string;
-  },
+  input: RouteRegistration,
   deps: RouteRegistrationDeps = defaultRouteDeps,
 ): Promise<RegisteredRoute> {
-  const binding = requireTenant(await deps.loadBinding(input.app), input.livemode);
+  return writeVerifiedRoute(input, deps, { write: (route) => deps.repository.upsert(route) });
+}
+
+/** How a verified route is stored. */
+type RouteWrite = {
+  /** Store the route and answer the one stored; null when the plane was rebound off its tenant. */
+  write: (route: PaymentRoute) => Promise<PaymentRoute | null>;
+  /** The tenant the allocation was allotted in, when it was allotted for this write. */
+  allottedIn?: string;
+};
+
+function tenantRebound(): PaymentRouteError {
+  return new PaymentRouteError("tenant_rebound", "The app owner's tenant for this plane changed; retry");
+}
+
+/**
+ * Verify at M4 that the actor holds the allocation in the app's tenant, store the route,
+ * and stamp the stored route's grant on the payer's OpenMeter customer. 409
+ * `tenant_rebound` when the plane is rebound off the allocation's tenant meanwhile.
+ */
+async function writeVerifiedRoute(
+  input: RouteRegistration,
+  deps: RouteRegistrationDeps,
+  { write, allottedIn }: RouteWrite,
+): Promise<RegisteredRoute> {
+  const loaded = await deps.loadBinding(input.app);
+  if (allottedIn !== undefined && loaded && allottedIn !== tenantForPlane(loaded, input.livemode)) {
+    throw tenantRebound();
+  }
+  const binding = requireTenant(loaded, input.livemode);
   const externalUserId = requireId("externalUserId", input.externalUserId);
   if (externalUserId.startsWith(OWNER_PAYER_PREFIX)) {
     throw new PaymentRouteError("invalid_request", "Owner wallets fund the grant only and take no allocation route");
@@ -219,7 +301,7 @@ export async function registerEndUserRoute(
     throw new PaymentRouteError("actor_revoked", "The actor's allocation is revoked");
   }
 
-  const route = await deps.repository.upsert({
+  const route = await write({
     appId: binding.appId,
     payerId: externalUserId,
     livemode: input.livemode,
@@ -227,13 +309,14 @@ export async function registerEndUserRoute(
     actorId,
     allocationId,
   });
+  if (!route) throw tenantRebound();
   // Best-effort: "skipped" when the payer has no OpenMeter customer yet (or
   // OpenMeter is down); re-registering the same route stamps it later.
   const openMeterStamp = await deps.stampGrant({
     publicClientId: input.publicClientId,
     externalUserId,
     livemode: input.livemode,
-    grantId: binding.tenantId,
+    grantId: route.tenantId,
   });
   return { route, openMeterStamp };
 }
@@ -251,7 +334,10 @@ export const defaultEndUserRouteDeps: EndUserRouteDeps = {
  * The end user's route on the plane, in the app owner's tenant: the one registered, or
  * a new allocation allotted through the router and registered (verified at M4 and
  * stamped on OpenMeter as `registerEndUserRoute` does). 503 while the router cannot
- * allot; 409 `tenant_unbound` never, since the owner's tenant is made as needed.
+ * allot; 409 `tenant_unbound` never, since the owner's tenant is made as needed. When
+ * the owner is rebound while the user is allotted, it starts once more under the new
+ * binding, so a route the backend registered in the new tenant is found; a second
+ * rebind is 409 `tenant_rebound`.
  */
 export async function ensureEndUserRoute(
   binding: AppBalanceBinding,
@@ -263,6 +349,22 @@ export async function ensureEndUserRoute(
   if (payerId.startsWith(OWNER_PAYER_PREFIX)) {
     throw new PaymentRouteError("invalid_request", "Owner wallets fund the grant only and take no allocation route");
   }
+  try {
+    return await routeOnPlane(binding, payerId, livemode, deps);
+  } catch (err) {
+    if (!(err instanceof PaymentRouteError && err.code === "tenant_rebound")) throw err;
+    const rebound = await deps.loadBinding(binding.appId);
+    if (!rebound) throw new PaymentRouteError("app_not_found", "App not found");
+    return routeOnPlane(rebound, payerId, livemode, deps);
+  }
+}
+
+async function routeOnPlane(
+  binding: AppBalanceBinding,
+  payerId: string,
+  livemode: boolean,
+  deps: EndUserRouteDeps,
+): Promise<PaymentRoute> {
   const existing = await currentRoute(binding.appId, payerId, livemode, tenantForPlane(binding, livemode), deps);
   if (existing) return existing;
   let allocation: EndUserAllocation;
@@ -294,7 +396,10 @@ async function routeAllotted(
   allocation: EndUserAllocation,
   deps: RouteRegistrationDeps,
 ): Promise<PaymentRoute> {
-  const { route } = await registerEndUserRoute(
+  // Adopted, never replaced: a route the app's backend registers while this one is being
+  // allotted or verified wins, and is the route answered. Written only while the plane is
+  // still bound to the tenant the allocation was allotted in (else 409 `tenant_rebound`).
+  const { route } = await writeVerifiedRoute(
     {
       app: appId,
       publicClientId: appId, // an app's id is its public client id
@@ -304,6 +409,7 @@ async function routeAllotted(
       allocationId: allocation.allocationId,
     },
     deps,
+    { write: (candidate) => deps.repository.adopt(candidate), allottedIn: allocation.tenantId },
   );
   return route;
 }
@@ -311,7 +417,8 @@ async function routeAllotted(
 /**
  * Make a router-allotted allocation the user's route on the plane, unless they already
  * have a current one (an app may register its own). Registered as `registerEndUserRoute`
- * does: verified at M4 and stamped on OpenMeter.
+ * does: verified at M4 and stamped on OpenMeter. 409 `tenant_rebound`, writing nothing,
+ * when the plane was rebound off the allocation's tenant.
  */
 export async function adoptAllottedRoute(
   appId: string,

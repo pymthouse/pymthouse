@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import type { AppBalanceBinding } from "@/lib/clearinghouse/authority";
+import { tenantForPlane, type AppBalanceBinding } from "@/lib/clearinghouse/authority";
 import {
+  adoptAllottedRoute,
   ensureEndUserRoute,
   PaymentRouteError,
   prepaidPaymentMetadata,
@@ -24,7 +25,10 @@ const m4App: AppBalanceBinding = {
   m4Tenants: { live: ACTOR.tenantId, sandbox: SANDBOX_TENANT },
 };
 
-function memoryRoutes(): PaymentRouteRepository & { rows: Map<string, PaymentRoute> } {
+/** Routes in memory; `planeTenant` is the plane's binding as adoption sees it when it writes. */
+function memoryRoutes(
+  planeTenant: (livemode: boolean) => string | null,
+): PaymentRouteRepository & { rows: Map<string, PaymentRoute> } {
   const rows = new Map<string, PaymentRoute>();
   const key = (appId: string, payerId: string, livemode: boolean) => `${appId}|${payerId}|${livemode}`;
   return {
@@ -36,15 +40,23 @@ function memoryRoutes(): PaymentRouteRepository & { rows: Map<string, PaymentRou
       rows.set(key(route.appId, route.payerId, route.livemode), { ...route });
       return { ...route };
     },
+    async adopt(route) {
+      if (planeTenant(route.livemode) !== route.tenantId) return null;
+      const k = key(route.appId, route.payerId, route.livemode);
+      const held = rows.get(k);
+      const current = held?.actorId && held.allocationId && held.tenantId === route.tenantId;
+      if (!current) rows.set(k, { ...route });
+      return { ...rows.get(k)! };
+    },
   };
 }
 
 function deps(initial: AppBalanceBinding | null = m4App) {
-  const repository = memoryRoutes();
-  const m4 = fakeM4(ACTOR);
-  const stamped: unknown[] = [];
   // The binding is read again on each load, as the real one is once a tenant is made.
   const state = { binding: initial && { ...initial, m4Tenants: { ...initial.m4Tenants } } };
+  const repository = memoryRoutes((livemode) => state.binding && tenantForPlane(state.binding, livemode));
+  const m4 = fakeM4(ACTOR);
+  const stamped: unknown[] = [];
   const d: RouteRegistrationDeps = {
     loadBinding: async () => state.binding,
     repository,
@@ -298,4 +310,122 @@ test("an owner tenant the clearinghouse cannot make refuses the top-up as unavai
   ).catch((e) => e);
   assert.ok(err instanceof PaymentRouteError && err.code === "clearinghouse_unavailable" && err.status === 503);
   assert.equal(unbound.repository.rows.size, 0);
+});
+
+test("a route the backend registers while a user is being allotted wins, and checkout pins it", async () => {
+  const arranged = deps();
+  const backendRoute = { ...request, allocationId: "alloc_backend" };
+  const checkout = checkoutOf(arranged);
+  const racing: CheckoutRouteDeps = {
+    ...checkout,
+    endUserRoute: (binding, externalUserId, livemode) =>
+      ensureEndUserRoute(binding, externalUserId, livemode, {
+        ...arranged.d,
+        allot: async () => {
+          // The app's backend registers its own allocation for this user meanwhile.
+          arranged.m4.next("getActor", { kind: "applied", value: { ...ACTOR, allocationId: "alloc_backend" } });
+          await registerEndUserRoute(backendRoute, arranged.d);
+          return { tenantId: ACTOR.tenantId, actorId: ACTOR.actorId, allocationId: ACTOR.allocationId };
+        },
+      }),
+  };
+  const meta = await prepaidPaymentMetadata(
+    { app: "app_public", payer: { externalUserId: "user_1" }, livemode: true },
+    racing,
+  );
+  assert.equal(meta.m4_allocation_id, "alloc_backend");
+  assert.equal([...arranged.repository.rows.values()][0].allocationId, "alloc_backend");
+});
+
+test("a rebind while the automatic route is verified does not overwrite the backend's route in the new tenant", async () => {
+  const arranged = deps();
+  const checkout = checkoutOf(arranged);
+  const backendRoute: PaymentRoute = {
+    appId: m4App.appId,
+    payerId: "user_1",
+    livemode: true,
+    tenantId: "tenant_rebound",
+    actorId: ACTOR.actorId,
+    allocationId: "alloc_backend",
+  };
+  const racing: CheckoutRouteDeps = {
+    ...checkout,
+    endUserRoute: (binding, externalUserId, livemode) =>
+      ensureEndUserRoute(binding, externalUserId, livemode, {
+        ...arranged.d,
+        allot: async () => {
+          // While M4 verifies the allocation in the old tenant, the owner is rebound and the
+          // app's backend registers its own route in the new tenant.
+          arranged.m4.next("getActor", async () => {
+            arranged.state.binding!.m4Tenants.live = "tenant_rebound";
+            await arranged.repository.upsert(backendRoute);
+            return { kind: "applied", value: ACTOR };
+          });
+          return { tenantId: ACTOR.tenantId, actorId: ACTOR.actorId, allocationId: ACTOR.allocationId };
+        },
+      }),
+  };
+  const meta = await prepaidPaymentMetadata(
+    { app: "app_public", payer: { externalUserId: "user_1" }, livemode: true },
+    racing,
+  );
+  // Checkout starts again under the new binding and pins the backend's route.
+  assert.deepEqual([meta.m4_tenant_id, meta.m4_allocation_id], ["tenant_rebound", "alloc_backend"]);
+  assert.deepEqual([...arranged.repository.rows.values()], [backendRoute]);
+  assert.deepEqual(arranged.stamped, []);
+});
+
+/** Checkout whose allotments go through `allot`, over `arranged`'s routes and M4. */
+function checkoutAllotting(arranged: Arranged, allot: EndUserRouteDeps["allot"]): CheckoutRouteDeps {
+  return {
+    ...checkoutOf(arranged),
+    endUserRoute: (binding, externalUserId, livemode) =>
+      ensureEndUserRoute(binding, externalUserId, livemode, { ...arranged.d, allot }),
+  };
+}
+
+const userCheckout = { app: "app_public", payer: { externalUserId: "user_1" }, livemode: true };
+
+test("a rebind between allotment and registration allots again in the new tenant", async () => {
+  const arranged = deps();
+  const allotted: string[] = [];
+  const checkout = checkoutAllotting(arranged, async ({ livemode }) => {
+    const tenantId = tenantForPlane(arranged.state.binding!, livemode)!;
+    allotted.push(tenantId);
+    if (tenantId === ACTOR.tenantId) {
+      // The owner is rebound just as the first allotment returns.
+      arranged.state.binding!.m4Tenants.live = "tenant_rebound";
+    } else {
+      arranged.m4.next("getActor", { kind: "applied", value: { ...ACTOR, tenantId } });
+    }
+    return { tenantId, actorId: ACTOR.actorId, allocationId: ACTOR.allocationId };
+  });
+  const meta = await prepaidPaymentMetadata(userCheckout, checkout);
+  assert.equal(meta.m4_tenant_id, "tenant_rebound");
+  assert.deepEqual(allotted, [ACTOR.tenantId, "tenant_rebound"]);
+  // The allocation in the old tenant is never verified or stored.
+  assert.deepEqual(arranged.m4.calls, [{ op: "getActor", tenantId: "tenant_rebound" }]);
+  assert.equal([...arranged.repository.rows.values()][0].tenantId, "tenant_rebound");
+});
+
+test("an owner rebound again while checkout starts over is refused as a conflict (409)", async () => {
+  const arranged = deps();
+  let rebinds = 0;
+  const checkout = checkoutAllotting(arranged, async ({ livemode }) => {
+    const tenantId = tenantForPlane(arranged.state.binding!, livemode)!;
+    arranged.state.binding!.m4Tenants.live = `tenant_rebound_${++rebinds}`;
+    return { tenantId, actorId: ACTOR.actorId, allocationId: ACTOR.allocationId };
+  });
+  const err = await prepaidPaymentMetadata(userCheckout, checkout).catch((e) => e);
+  assert.ok(err instanceof PaymentRouteError && err.code === "tenant_rebound" && err.status === 409);
+  assert.equal(rebinds, 2);
+  assert.equal(arranged.repository.rows.size, 0);
+});
+
+test("an allotted route is not adopted once the plane is rebound off its tenant", async () => {
+  const arranged = deps({ ...m4App, m4Tenants: { live: "tenant_rebound", sandbox: SANDBOX_TENANT } });
+  const allocation = { tenantId: ACTOR.tenantId, actorId: ACTOR.actorId, allocationId: ACTOR.allocationId };
+  await rejectsWith(adoptAllottedRoute(m4App.appId, "user_1", true, allocation, arranged.d), "tenant_rebound");
+  assert.equal(arranged.repository.rows.size, 0);
+  assert.deepEqual(arranged.m4.calls, []);
 });
