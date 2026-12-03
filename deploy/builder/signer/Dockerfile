@@ -16,11 +16,15 @@ ARG NODE_REF=eee09c41f46d64a34bfd9ed3c9cb649536490f13
 ENV CGO_ENABLED=0 GOTOOLCHAIN=local GOENV=off GOWORK=off \
     GOFLAGS=-mod=readonly GOAMD64=v1 GOARM64=v8.0
 WORKDIR /src
+# TicketBroker funding routes, until NODE_REF contains them. Drop this patch
+# when the pin moves to a node commit that already has signer/funding.go.
+COPY deploy/builder/signer/node-funding.patch /tmp/node-funding.patch
 RUN git init \
     && git remote add origin "$NODE_REPO" \
     && git fetch --depth 1 origin "$NODE_REF" \
     && git checkout --detach FETCH_HEAD \
-    && test "$(git rev-parse HEAD)" = "$NODE_REF"
+    && test "$(git rev-parse HEAD)" = "$NODE_REF" \
+    && git apply /tmp/node-funding.patch
 RUN sha256sum go.mod go.sum > /tmp/modules.sha256 \
     && test "$(go env GOVERSION)" = go1.27.4 \
     && go mod download && go mod verify \

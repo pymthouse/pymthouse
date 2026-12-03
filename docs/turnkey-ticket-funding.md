@@ -2,8 +2,10 @@
 
 When ETH lands in the signer wallet on Arbitrum, Turnkey sends `balances:finalized`
 webhooks to `POST /webhooks/turnkey-balance`. Pymthouse verifies the signature,
-checks the deposit against configured thresholds, and calls the protected signer
-CLI route `fundDepositAndReserve` to credit the Livepeer TicketBroker deposit.
+checks the deposit against configured thresholds, and calls the livepeer/node
+signer `POST /ticketbroker/fund` to credit the Livepeer TicketBroker deposit.
+That route runs `fundDepositAndReserve` with the signer's own key and waits for
+the receipt. It is published only when the signer has `SIGNER_FUNDING_TOKEN`.
 
 Register the webhook:
 
@@ -83,8 +85,9 @@ TICKET_FUNDING_GAS_BUFFER_WEI=100000000000000
 TICKET_FUNDING_MIN_WEI=1000000000000000
 RESERVE_AMOUNT=250000000000000000
 
-# Signer CLI (required for funding)
-SIGNER_CLI_URL=https://<railway-signer>/__signer_cli
+# livepeer/node signer origin (no /__signer_cli prefix) and its bearer
+SIGNER_FUNDING_URL=https://<livepeer-signer>
+SIGNER_FUNDING_TOKEN=<same value as the signer's SIGNER_FUNDING_TOKEN>
 ```
 
 Also required for webhook registration: `TURNKEY_ORG_ID`, `TURNKEY_API_PUBLIC_KEY`,
@@ -124,7 +127,7 @@ later `decision: fund` / `funded successfully` line and confirm
 
 ## Verification checklist
 
-1. Deploy pymthouse with `SIGNER_CLI_URL` pointing at `/__signer_cli` on Railway.
+1. Deploy pymthouse with `SIGNER_FUNDING_URL` pointing at the livepeer/node signer, and the same `SIGNER_FUNDING_TOKEN` the signer was started with.
 2. Run `npm run db:migrate` against the target Neon branch (Preview vs production
    use different branches — see `scripts/db-migrate.ts` journal notes).
 3. Register the webhook: `npm run turnkey:create-webhook`.

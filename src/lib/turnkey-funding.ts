@@ -6,7 +6,7 @@ import {
   fundDepositAndReserve,
   getEthAddr,
   getSenderInfo,
-} from "@/lib/signer-cli";
+} from "@/lib/signer-funding";
 
 const DEFAULT_TURNKEY_FUNDING_CAIP2 = "eip155:42161";
 const DEFAULT_GAS_BUFFER_WEI = 100_000_000_000_000n; // 0.0001 ETH
