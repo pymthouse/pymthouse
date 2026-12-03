@@ -107,13 +107,19 @@ test("a user's token names their actor and the owner's tenant, with the attribut
   ]);
 });
 
-test("naming no user, or the owner, gives the owner's token", async () => {
-  for (const externalUserId of [null, "owner_1"]) {
-    const { deps, signed } = arrange();
-    await handleRouterTokenRequest({ clientId: "m2m_1", clientSecret: "s", externalUserId }, deps);
-    assert.equal(signed[0].sub, "owner-owner_1");
-    assert.equal(signed[0].external_user_id, "owner_1");
-  }
+test("naming no user gives the owner's token", async () => {
+  const { deps, signed } = arrange();
+  await handleRouterTokenRequest({ clientId: "m2m_1", clientSecret: "s", externalUserId: null }, deps);
+  assert.equal(signed[0].sub, "owner-owner_1");
+  assert.equal(signed[0].external_user_id, "owner_1");
+});
+
+test("the owner signed in to their own app is a user like any other: their token spends what their checkout funds", async () => {
+  const { deps, signed } = arrange();
+  const asUser = { ...deps, isAppUser: async (_app: string, externalUserId: string) => externalUserId === "owner_1" };
+  await handleRouterTokenRequest({ clientId: "m2m_1", clientSecret: "s", externalUserId: "owner_1" }, asUser);
+  assert.equal(signed[0].sub, "eu_of_owner_1");
+  assert.equal(signed[0].external_user_id, "owner_1");
 });
 
 test("only an app's M2M client with its secret, on an M4 app, gets a token", async () => {
@@ -184,7 +190,6 @@ test("every refusal comes before any actor is made or any token signed", async (
   // The owner's token without sign:job
   const noSignJob = await refusal(null, { ...deps, assertOwnerSignJob: refuseSignJob });
   assert.deepEqual([noSignJob.code, noSignJob.status], ["invalid_scope", 400]);
-  assert.equal((await refusal("owner_1", { ...deps, assertOwnerSignJob: refuseSignJob })).code, "invalid_scope");
   // An empty or unknown user is refused, never taken as the owner
   for (const externalUserId of ["", "  ", "stranger"]) {
     const err = await refusal(externalUserId, deps);
