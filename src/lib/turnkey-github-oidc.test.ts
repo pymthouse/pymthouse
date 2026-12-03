@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { describe, it, before, after } from "node:test";
 import * as jose from "jose";
 import {
@@ -10,6 +10,7 @@ import {
   githubSessionHandoffCookieOptions,
   openGithubOauthState,
   sealGithubOauthState,
+  signPayload,
 } from "@/lib/turnkey-github-cookies";
 import {
   buildTurnkeyGithubOpenIdConfiguration,
@@ -56,6 +57,22 @@ describe("GitHub OAuth state cookies", () => {
     else process.env.NEXTAUTH_SECRET = prevSecret;
     if (prevNextAuthUrl === undefined) delete process.env.NEXTAUTH_URL;
     else process.env.NEXTAUTH_URL = prevNextAuthUrl;
+  });
+
+  it("signPayload matches HMAC-SHA256 for short and long secrets", () => {
+    const previous = process.env.NEXTAUTH_SECRET;
+    try {
+      for (const secret of ["short-secret", "k".repeat(80)]) {
+        process.env.NEXTAUTH_SECRET = secret;
+        const body = "sealed-oauth-body";
+        const expected = createHmac("sha256", secret)
+          .update(body)
+          .digest("base64url");
+        assert.equal(signPayload(body), expected);
+      }
+    } finally {
+      process.env.NEXTAUTH_SECRET = previous;
+    }
   });
 
   it("round-trips sealed state and rejects tampering", () => {
