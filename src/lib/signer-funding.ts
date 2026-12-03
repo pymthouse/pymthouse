@@ -8,8 +8,6 @@
 
 import { getSignerCliUrl, type SenderInfo } from "@/lib/signer-cli";
 
-export type { SenderInfo };
-
 function fundingBaseUrl(): string {
   const dedicated = process.env.SIGNER_FUNDING_URL?.trim();
   const raw = (dedicated || getSignerCliUrl()).replace(/\/$/, "");
