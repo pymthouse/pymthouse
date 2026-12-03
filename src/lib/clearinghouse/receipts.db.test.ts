@@ -1,10 +1,15 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 
-import { eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 
 import { db } from "@/db/index";
-import { clearinghousePaymentRoutes, clearinghousePrepaidReceipts, developerApps } from "@/db/schema";
+import {
+  clearinghousePaymentRoutes,
+  clearinghousePrepaidReceipts,
+  developerApps,
+  ownerClearinghouseTenants,
+} from "@/db/schema";
 import { loadAppBalanceBinding, setAppBalanceBinding } from "@/lib/clearinghouse/authority";
 import { drizzlePaymentRoutes, PaymentRouteError } from "@/lib/clearinghouse/payment-routes";
 import { creditPrepaidPayment, defaultCreditDeps } from "@/lib/clearinghouse/prepaid-credit";
@@ -83,16 +88,70 @@ test("route repository upserts per payer and plane and enforces route shapes", a
 
 test("route adoption writes only where the payer has no current route, and answers the winner", async (t) => {
   const app = await seededM4App(t);
-  const route = { appId: app.clientId, payerId: "user_1", livemode: false, tenantId: "t", actorId: "a", allocationId: "auto" };
+  const [t1, t2] = [`tenant_${randomUUID()}`, `tenant_${randomUUID()}`];
+  await setAppBalanceBinding(app.clientId, { sandbox: t1 });
+  const route = { appId: app.clientId, payerId: "user_1", livemode: false, tenantId: t1, actorId: "a", allocationId: "auto" };
   // No route yet: adopted
-  assert.equal((await drizzlePaymentRoutes.adopt(route)).allocationId, "auto");
-  // A current route (same tenant, with an allocation) is kept and answered
+  assert.equal((await drizzlePaymentRoutes.adopt(route))?.allocationId, "auto");
+  // A current route (the plane's tenant, with an allocation) is kept and answered
   await drizzlePaymentRoutes.upsert({ ...route, allocationId: "backend" });
-  assert.equal((await drizzlePaymentRoutes.adopt({ ...route, allocationId: "auto2" })).allocationId, "backend");
+  assert.equal((await drizzlePaymentRoutes.adopt({ ...route, allocationId: "auto2" }))?.allocationId, "backend");
   assert.equal((await drizzlePaymentRoutes.find(app.clientId, "user_1", false))?.allocationId, "backend");
-  // A route in a tenant the owner was rebound from is stale: replaced
-  const moved = await drizzlePaymentRoutes.adopt({ ...route, tenantId: "t2", allocationId: "auto3" });
-  assert.deepEqual([moved.tenantId, moved.allocationId], ["t2", "auto3"]);
+  // Once the owner is rebound, the route in the old tenant is stale: replaced
+  await setAppBalanceBinding(app.clientId, { sandbox: t2 });
+  const moved = await drizzlePaymentRoutes.adopt({ ...route, tenantId: t2, allocationId: "auto3" });
+  assert.deepEqual([moved?.tenantId, moved?.allocationId], [t2, "auto3"]);
+});
+
+test("route adoption in a tenant the plane was rebound from writes nothing over the new tenant's route", async (t) => {
+  const app = await seededM4App(t);
+  const [t1, t2] = [`tenant_${randomUUID()}`, `tenant_${randomUUID()}`];
+  await setAppBalanceBinding(app.clientId, { sandbox: t2 });
+  const backend = { appId: app.clientId, payerId: "user_1", livemode: false, tenantId: t2, actorId: "a", allocationId: "backend" };
+  await drizzlePaymentRoutes.upsert(backend);
+  assert.equal(await drizzlePaymentRoutes.adopt({ ...backend, tenantId: t1, allocationId: "auto" }), null);
+  assert.equal(await drizzlePaymentRoutes.adopt({ ...backend, payerId: "user_2", tenantId: t1, allocationId: "auto" }), null);
+  assert.equal((await drizzlePaymentRoutes.find(app.clientId, "user_1", false))?.allocationId, "backend");
+  assert.equal(await drizzlePaymentRoutes.find(app.clientId, "user_2", false), null);
+});
+
+test("route adoption waits for a rebind in flight and then writes nothing in the old tenant", async (t) => {
+  const app = await seededM4App(t);
+  const [t1, t2] = [`tenant_${randomUUID()}`, `tenant_${randomUUID()}`];
+  await setAppBalanceBinding(app.clientId, { sandbox: t1 });
+  const route = { appId: app.clientId, payerId: "user_1", livemode: false, tenantId: t1, actorId: "a", allocationId: "auto" };
+
+  let commit!: () => void;
+  const committing = new Promise<void>((resolve) => (commit = resolve));
+  let updated!: () => void;
+  const rebindUpdated = new Promise<void>((resolve) => (updated = resolve));
+  const rebind = db.transaction(async (tx) => {
+    await tx
+      .update(ownerClearinghouseTenants)
+      .set({ tenantId: t2 })
+      .where(and(eq(ownerClearinghouseTenants.ownerId, app.userId), eq(ownerClearinghouseTenants.livemode, false)));
+    updated();
+    await committing;
+  });
+  await rebindUpdated;
+  // The binding row is the rebind's until it commits; adoption must wait on it.
+  const adopting = drizzlePaymentRoutes.adopt(route);
+  try {
+    for (let waited = 0; ; waited += 20) {
+      const [{ blocked }] = await db.execute<{ blocked: number }>(sql`
+        select count(*)::int as blocked from pg_stat_activity
+        where wait_event_type = 'Lock' and query ilike '%owner_clearinghouse_tenants%for share%'`);
+      if (blocked > 0) break;
+      assert.ok(waited < 5000, "adoption never waited on the rebind");
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+  } finally {
+    // Released on failure too, so the fixture cleanup is not left waiting on the rebind.
+    commit();
+    await rebind;
+  }
+  assert.equal(await adopting, null);
+  assert.equal(await drizzlePaymentRoutes.find(app.clientId, "user_1", false), null);
 });
 
 test("saga on Postgres: crash after the grant leg, then reconcile completes with no second grant", async (t) => {
