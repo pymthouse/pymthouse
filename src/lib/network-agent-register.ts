@@ -55,6 +55,13 @@ const RATE_WINDOW_MS = 60_000;
 const CHALLENGE_LIMIT_PER_IP = 20;
 const CHALLENGE_LIMIT_PER_FINGERPRINT = 5;
 const REGISTER_LIMIT_PER_IP = 10;
+/**
+ * Registrations per IP per day. Each registration creates an agent with its own
+ * trial credit, so this bounds the trial credit one source can collect: the
+ * per-minute limit alone still allows thousands a day.
+ */
+const REGISTER_DAILY_LIMIT_PER_IP = 3;
+const REGISTER_DAILY_WINDOW_MS = 24 * 60 * 60 * 1000;
 const REGISTER_LIMIT_PER_FINGERPRINT = 5;
 const RATE_BUCKET_PURGE_BATCH = 64;
 
@@ -91,10 +98,14 @@ async function purgeExpiredRateBuckets(nowMs = Date.now()): Promise<void> {
   `);
 }
 
-async function assertRateLimit(key: string, limit: number): Promise<void> {
+async function assertRateLimit(
+  key: string,
+  limit: number,
+  windowMs: number = RATE_WINDOW_MS,
+): Promise<void> {
   const nowMs = Date.now();
   await purgeExpiredRateBuckets(nowMs);
-  const resetAtMs = nowMs + RATE_WINDOW_MS;
+  const resetAtMs = nowMs + windowMs;
 
   const rows = await db
     .insert(networkAgentRateBuckets)
@@ -116,7 +127,7 @@ async function assertRateLimit(key: string, limit: number): Promise<void> {
   if (count > limit) {
     throw new NetworkAgentRegisterError(
       "rate_limited",
-      "Too many requests. Try again shortly.",
+      "Too many requests. Try again later.",
       429,
     );
   }
@@ -397,6 +408,11 @@ export async function registerNetworkAgent(input: {
 
   if (ip !== "unknown") {
     await assertRateLimit(`register:ip:${ip}`, REGISTER_LIMIT_PER_IP);
+    await assertRateLimit(
+      `register:ip-day:${ip}`,
+      REGISTER_DAILY_LIMIT_PER_IP,
+      REGISTER_DAILY_WINDOW_MS,
+    );
   }
   await assertRateLimit(
     `register:fp:${fingerprint}`,
