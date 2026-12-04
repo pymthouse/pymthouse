@@ -1,0 +1,25 @@
+/**
+ * The platform worker: PymtHouse's own work engine, serving every owner's tenant, where
+ * an app's jobs run unless its owner runs their own worker. Configured by environment:
+ *
+ * - ROUTER_ADMIN_URL: the worker's http(s) origin, without credentials;
+ * - ROUTER_ADMIN_TOKEN: its admin API key (`lpb bootstrap-admin` on the worker);
+ * - ROUTER_TOKEN_AUDIENCE: its LPB_JWT_AUDIENCE, the `aud` of the tokens it accepts.
+ *
+ * Without all three there is no platform worker: owners' tenants are still made, and
+ * registered with it once it is configured (deploy/builder/README.md).
+ */
+import { servedTenantsAdmin } from "@/lib/workers/adapters/served-tenants-admin";
+import type { Worker } from "@/lib/workers/types";
+
+export function platformWorker(): Worker | null {
+  const url = process.env.ROUTER_ADMIN_URL?.trim();
+  const token = process.env.ROUTER_ADMIN_TOKEN?.trim();
+  const audience = process.env.ROUTER_TOKEN_AUDIENCE?.trim();
+  if (!url || !token || !audience) return null;
+  const parsed = new URL(url);
+  if (!["http:", "https:"].includes(parsed.protocol) || parsed.username || parsed.password) {
+    throw new Error("ROUTER_ADMIN_URL must be an http(s) origin without credentials");
+  }
+  return { kind: "platform", audience, admin: servedTenantsAdmin({ origin: parsed.origin, token }) };
+}

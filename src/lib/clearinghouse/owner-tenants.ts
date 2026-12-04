@@ -2,20 +2,22 @@
  * The M4 tenant (= grant) of an app owner, per Stripe plane (docs/adr-owner-tenants.md).
  *
  * `ensureOwnerTenant` returns the owner's tenant for a plane, onboarding it with a $0
- * grant the first time, and registers it with the router so the router pays for the
- * owner's users. The steps are durable and repeatable:
+ * grant the first time, and registers it with the worker that runs the owner's jobs
+ * (src/lib/workers), so that worker pays for the owner's users. The steps are durable
+ * and repeatable:
  *
  * 1. Onboard at the clearinghouse under a reference fixed by owner and plane, so a
  *    repeat after a crash answers the same tenant.
  * 2. Record the tenant before anything else, so it is never onboarded twice.
- * 3. Register it with the router. The first admin key comes only with the first
+ * 3. Register it with the worker. The first admin key comes only with the first
  *    onboarding answer; when that was lost, a new tenant admin key is issued. A
- *    tenant the router already serves (its own, or one registered before) needs none.
+ *    tenant the worker already serves (its own, or one registered before) needs none.
  *
- * A router that cannot be reached leaves the tenant unregistered and is tried again
- * on the next call: payments into the tenant still work, and only jobs wait.
+ * A worker that cannot be reached, or none at all, leaves the tenant unregistered and
+ * is tried again on the next call: payments into the tenant still work, and only jobs
+ * wait.
  *
- * `ensureOwnerAllocation` then allots the owner's own actor through the router, once
+ * `ensureOwnerAllocation` then allots the owner's own actor through the worker, once
  * per tenant, and records the allocation.
  */
 import { randomUUID } from "node:crypto";
@@ -26,8 +28,9 @@ import { db } from "@/db/index";
 import { ownerClearinghouseTenants as tenants } from "@/db/schema";
 import { allotmentRef, ownerActorId } from "@/lib/clearinghouse/actors";
 import { m4Client, type M4Port } from "@/lib/clearinghouse/m4-client";
-import { routerAdmin, routerAdminConfigured, type RouterAdminPort } from "@/lib/clearinghouse/router-admin";
 import { sanitizeForLog } from "@/lib/sanitize-for-log";
+import { resolveWorker } from "@/lib/workers/resolve-worker";
+import type { WorkerAdminPort, WorkerResolver } from "@/lib/workers/types";
 
 export type OwnerTenant = {
   ownerId: string;
@@ -50,7 +53,8 @@ export type OwnerTenantRepository = {
 export type OwnerTenantDeps = {
   repository: OwnerTenantRepository;
   m4: Pick<M4Port, "onboardTenant" | "issueTenantAdminKey">;
-  router: RouterAdminPort | null;
+  /** The worker that runs the owner's jobs on the plane: it allots their payers. */
+  worker: WorkerResolver;
   newRef: () => string;
   now: () => Date;
 };
@@ -108,7 +112,7 @@ export function defaultOwnerTenantDeps(): OwnerTenantDeps {
   return {
     repository: drizzleOwnerTenants,
     m4: m4Client,
-    router: routerAdminConfigured() ? routerAdmin : null,
+    worker: resolveWorker,
     newRef: randomUUID,
     now: () => new Date(),
   };
@@ -118,7 +122,7 @@ function plane(livemode: boolean): "live" | "sandbox" {
   return livemode ? "live" : "sandbox";
 }
 
-/** The owner's tenant for the plane, onboarded and registered with the router as needed. */
+/** The owner's tenant for the plane, onboarded and registered with its worker as needed. */
 export async function ensureOwnerTenant(
   ownerId: string,
   livemode: boolean,
@@ -137,17 +141,17 @@ export async function ensureOwnerTenant(
     row = await deps.repository.insert({ ownerId, livemode, tenantId: onboarded.value.tenantId });
     firstKey = onboarded.value.adminKey;
   }
-  if (!row.routerRegisteredAt && deps.router) {
-    const at = await registerWithRouter(row, firstKey, deps.router, deps);
-    row = { ...row, routerRegisteredAt: at };
+  if (!row.routerRegisteredAt) {
+    const worker = await deps.worker(ownerId, livemode);
+    if (worker) row = { ...row, routerRegisteredAt: await registerWithWorker(row, firstKey, worker.admin, deps) };
   }
   return row;
 }
 
 /**
- * The owner's own allocation in their tenant for the plane, allotted ($0) through the
- * router the first time. Refuses as unavailable while the router cannot allot: no
- * router configured, the tenant not registered with it yet, or the router failing.
+ * The owner's own allocation in their tenant for the plane, allotted ($0) through their
+ * worker the first time. Refuses as unavailable while the worker cannot allot: no
+ * worker, the tenant not registered with it yet, or the worker failing.
  */
 export async function ensureOwnerAllocation(
   ownerId: string,
@@ -157,27 +161,37 @@ export async function ensureOwnerAllocation(
   const row = await ensureOwnerTenant(ownerId, livemode, deps);
   const actorId = ownerActorId(ownerId);
   if (row.ownerAllocationId) return { tenantId: row.tenantId, actorId, allocationId: row.ownerAllocationId };
-  if (!deps.router || !row.routerRegisteredAt) {
-    throw new OwnerTenantError("clearinghouse_unavailable", "The owner's tenant is not registered with the router yet");
-  }
-  const allotted = await deps.router.allot(row.tenantId, actorId, `owner ${ownerId}`, allotmentRef(row.tenantId, actorId));
+  const admin = await registeredWorkerAdmin(row, deps);
+  const allotted = await admin.allot(row.tenantId, actorId, `owner ${ownerId}`, allotmentRef(row.tenantId, actorId));
   if (allotted.kind !== "applied") {
-    throw new OwnerTenantError("clearinghouse_unavailable", `The router did not allot the owner: ${allotted.detail}`);
+    throw new OwnerTenantError("clearinghouse_unavailable", `The worker did not allot the owner: ${allotted.detail}`);
   }
   await deps.repository.saveOwnerAllocation(row, allotted.value.allocationId, deps.now());
   return { tenantId: row.tenantId, actorId, allocationId: allotted.value.allocationId };
 }
 
-async function registerWithRouter(
+/**
+ * The admin port of the worker that serves the tenant. Refuses as unavailable (503)
+ * while there is no worker, or the tenant is not registered with it yet.
+ */
+export async function registeredWorkerAdmin(row: OwnerTenant, deps: OwnerTenantDeps): Promise<WorkerAdminPort> {
+  const worker = await deps.worker(row.ownerId, row.livemode);
+  if (!worker || !row.routerRegisteredAt) {
+    throw new OwnerTenantError("clearinghouse_unavailable", "The owner's tenant is not registered with a worker yet");
+  }
+  return worker.admin;
+}
+
+async function registerWithWorker(
   row: OwnerTenant,
   firstKey: string | null,
-  router: RouterAdminPort,
+  worker: WorkerAdminPort,
   deps: OwnerTenantDeps,
 ): Promise<Date | null> {
-  const served = await router.served();
+  const served = await worker.served();
   if (served.kind !== "applied") {
-    // Unknown whether the router serves it: issue no key until a lookup says it does not.
-    console.warn(`[owner-tenants] the router's served tenants are unreadable: ${sanitizeForLog(served.detail)}`);
+    // Unknown whether the worker serves it: issue no key until a lookup says it does not.
+    console.warn(`[owner-tenants] the worker's served tenants are unreadable: ${sanitizeForLog(served.detail)}`);
     return null;
   }
   if (served.value.some((t) => t.tenantId === row.tenantId)) {
@@ -194,10 +208,10 @@ async function registerWithRouter(
     }
     key = issued.value;
   }
-  const registered = await router.register(row.tenantId, key);
+  const registered = await worker.register(row.tenantId, key);
   if (registered.kind !== "applied") {
     console.warn(
-      `[owner-tenants] the router did not register tenant ${sanitizeForLog(row.tenantId)}: ${sanitizeForLog(registered.detail)}`,
+      `[owner-tenants] the worker did not register tenant ${sanitizeForLog(row.tenantId)}: ${sanitizeForLog(registered.detail)}`,
     );
     return null;
   }

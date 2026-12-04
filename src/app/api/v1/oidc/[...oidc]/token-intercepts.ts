@@ -104,6 +104,7 @@ async function routerTokenResponse(form: TokenForm): Promise<NextResponse> {
         clientId: form.clientId,
         clientSecret: form.clientSecret,
         externalUserId: form.params.get("external_user_id"),
+        resource: form.params.getAll("resource"),
       }),
     );
   } catch (err) {
