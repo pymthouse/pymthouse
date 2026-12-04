@@ -42,17 +42,23 @@
       "kind": "builder",
       "manifest": "deploy/builder/engine/railway.json",
       "description": "builder-core, LPB_ROLE=clearinghouse. Public listener clearing.pymthouse.com (8080), private admin listener 8081."
+    },
+    "engine": {
+      "kind": "builder",
+      "manifest": "deploy/builder/engine/railway.json",
+      "description": "builder-core, LPB_ROLE=work: the platform worker, PymtHouse's default job execution API at worker.pymthouse.com (worker-test in preview). It serves every app owner's tenant (served tenants, D89) and reaches the clearinghouse and signer on the private network. Builders can run their own worker instead."
     }
   },
   "builderCore": {
     "repo": "pymthouse/livepeer-builder-core",
     "ref": "22866131c34792bddfe53f249fb493a66077d466",
-    "note": "bridge/m4-integration plus feat/multi-tenant-work (D89, proposed); builder-core migrations 0017-0019. Built for the clearinghouse role."
+    "note": "bridge/m4-integration plus feat/multi-tenant-work (D89, proposed): router tokens and served tenants for the work role; builder-core migrations 0017-0019. One ref for clearinghouse and engine."
   },
   "builderDeployOrder": [
     "batteries",
     "signer",
     "discovery",
-    "clearinghouse"
+    "clearinghouse",
+    "engine"
   ]
 }
