@@ -12,7 +12,7 @@ import {
   redirectUrisForOidcClient,
 } from "@/lib/oidc/customer-service-id";
 import { loadExistingGrant } from "@/lib/oidc/load-existing-grant";
-import { resolveOidcProviderTtls } from "@/lib/oidc/ttl";
+import { OIDC_ID_TOKEN_TTL_SECONDS, resolveOidcProviderTtls } from "@/lib/oidc/ttl";
 import { PostgresOidcAdapter } from "./adapter";
 import { findAccount } from "./account";
 import { getIssuer } from "./issuer-urls";
@@ -20,15 +20,12 @@ import { hashClientSecret } from "./clients";
 import { toProviderScopeMetadata } from "./scopes";
 import { parseGrantTypes } from "./grants";
 import { getTrustedLoginHosts, normalizeDomain } from "./custom-domains";
-import { ensureSigningKey } from "./jwks";
+import { getTrustedSigningJwks, getTrustedSigningKeyIds } from "./jwks";
 import { initiateLoginUriAcceptedByOidcProvider } from "./third-party-initiate-login";
 import { db } from "@/db/index";
-import { oidcSigningKeys, oidcClients, appAllowedDomains, developerApps } from "@/db/schema";
-import { desc, eq, or } from "drizzle-orm";
+import { oidcClients, appAllowedDomains, developerApps } from "@/db/schema";
+import { eq, or } from "drizzle-orm";
 import { timingSafeEqual } from "node:crypto";
-import * as jose from "jose";
-
-const KEY_ALGORITHM = "RS256";
 
 /**
  * Grants that depend on a registered redirect_uri (RFC 6749 §3.1.2). All other
@@ -36,41 +33,6 @@ const KEY_ALGORITHM = "RS256";
  * Credentials — never use a redirect_uri.
  */
 const REDIRECT_DEPENDENT_GRANTS = new Set(["authorization_code", "implicit"]);
-
-/**
- * Load JWKS from the `oidc_signing_keys` table.
- *
- * Ensures at least one active signing key exists so node-oidc-provider can
- * populate `idTokenSigningAlgValues` from the keystore. An empty JWKS leaves
- * that list empty and every client fails validation with
- * `id_token_signed_response_alg must not be provided (no values are allowed)`.
- */
-async function loadJWKS(): Promise<{ keys: jose.JWK[] }> {
-  await ensureSigningKey();
-
-  const keys = await db
-    .select()
-    .from(oidcSigningKeys)
-    .orderBy(desc(oidcSigningKeys.createdAt))
-    .limit(5);
-
-  const jwks: jose.JWK[] = [];
-
-  for (const key of keys) {
-    const privateKey = await jose.importPKCS8(key.privateKeyPem, KEY_ALGORITHM, {
-      extractable: true,
-    });
-    const jwk = await jose.exportJWK(privateKey);
-    jwks.push({
-      ...jwk,
-      kid: key.kid,
-      alg: KEY_ALGORITHM,
-      use: "sig",
-    });
-  }
-
-  return { keys: jwks };
-}
 
 /**
  * Load clients from the `oidc_clients` table and convert to the
@@ -227,6 +189,15 @@ function buildInteractionPolicy() {
 
 let _provider: Provider | null = null;
 let _providerPromise: Promise<Provider> | null = null;
+/** Kids the cached provider was built with, and when that was last checked against the database. */
+let _providerKeyIds: string | null = null;
+let _providerKeyIdsCheckedAt = 0;
+/**
+ * How often a warm instance checks whether the trusted signing keys changed. A
+ * rotation or revocation reaches every instance within this time, without a
+ * redeploy.
+ */
+const SIGNING_KEY_CHECK_INTERVAL_MS = 60_000;
 let _cleanupInterval: ReturnType<typeof setInterval> | null = null;
 
 // TTL-cached CORS snapshot (refreshes every 60s)
@@ -291,16 +262,30 @@ async function buildCorsSnapshot(): Promise<{
  * each build their own provider, multiplying the init queries.
  */
 export async function getProvider(): Promise<Provider> {
-  if (_provider) return _provider;
+  if (_provider && !(await signingKeysChanged())) return _provider;
   _providerPromise ??= buildProvider().finally(() => {
     _providerPromise = null;
   });
   return _providerPromise;
 }
 
+/**
+ * True (and the cached provider dropped) when the trusted signing keys differ
+ * from those the provider was built with. Checked at most once a minute.
+ */
+async function signingKeysChanged(): Promise<boolean> {
+  const now = Date.now();
+  if (now - _providerKeyIdsCheckedAt < SIGNING_KEY_CHECK_INTERVAL_MS) return false;
+  _providerKeyIdsCheckedAt = now;
+  const current = (await getTrustedSigningKeyIds()).join(",");
+  if (current === _providerKeyIds) return false;
+  resetProvider();
+  return true;
+}
+
 async function buildProvider(): Promise<Provider> {
   const issuer = getIssuer();
-  const [jwks, clients] = await Promise.all([loadJWKS(), loadClients()]);
+  const [jwks, clients] = await Promise.all([getTrustedSigningJwks(), loadClients()]);
   const oidcTtls = resolveOidcProviderTtls();
 
   const configuration: Configuration = {
@@ -469,7 +454,7 @@ async function buildProvider(): Promise<Provider> {
       AccessToken: oidcTtls.accessToken,
       AuthorizationCode: 600,     // 10 minutes
       DeviceCode: 600,            // 10 minutes
-      IdToken: 3600,              // 1 hour
+      IdToken: OIDC_ID_TOKEN_TTL_SECONDS,
       RefreshToken: oidcTtls.refreshToken,
       Interaction: 1800,          // 30 minutes — gives users time to complete login without timing out
       Session: oidcTtls.session,
@@ -528,6 +513,8 @@ async function buildProvider(): Promise<Provider> {
   };
 
   _provider = new Provider(issuer, configuration);
+  _providerKeyIds = jwks.keys.map((key) => key.kid).join(",");
+  _providerKeyIdsCheckedAt = Date.now();
   patchHashedClientSecretComparison(_provider);
   _provider.on("server_error", (ctx, err) => {
     const clientId = (ctx as { oidc?: { client?: { clientId?: string } } })
@@ -570,4 +557,5 @@ export function resetProvider(): void {
   _corsCacheExpiry = 0;
   _provider = null;
   _providerPromise = null;
+  _providerKeyIds = null;
 }
