@@ -173,7 +173,8 @@ export async function revokeSigningKey(
 
 export async function getActiveSigningKey(): Promise<SigningKeyPair | null> {
   const [key] = await loadTrustedSigningKeys();
-  if (!key || key.active !== 1) return null;
+  if (!key) return null;
+  if (key.active !== 1) return null;
 
   const publicKey = await jose.importSPKI(key.publicKeyPem, KEY_ALGORITHM);
   const privateKey = await jose.importPKCS8(key.privateKeyPem, KEY_ALGORITHM);
