@@ -43,22 +43,24 @@
       "manifest": "deploy/builder/engine/railway.json",
       "description": "builder-core, LPB_ROLE=clearinghouse. Public listener clearing.pymthouse.com (8080), private admin listener 8081."
     },
-    "engine": {
+    "worker": {
       "kind": "builder",
       "manifest": "deploy/builder/engine/railway.json",
-      "description": "builder-core, LPB_ROLE=work: the platform worker, PymtHouse's default job execution API at worker.pymthouse.com (worker-test in preview). It serves every app owner's tenant (served tenants, D89) and reaches the clearinghouse and signer on the private network. Builders can run their own worker instead."
+      "description": "builder-core, LPB_ROLE=work: the platform worker, PymtHouse's default job execution API at worker.pymthouse.com. It serves every app owner's tenant (served tenants, D89). It runs in its own project, builder-worker, and reaches the clearinghouse and signer at their public addresses, as a builder's own worker does. Production only: the project has no preview environment yet.",
+      "projectId": "ff3445b0-aaf7-4794-894c-aebcef4d8b5c",
+      "projectName": "builder-worker"
     }
   },
   "builderCore": {
     "repo": "pymthouse/livepeer-builder-core",
     "ref": "22866131c34792bddfe53f249fb493a66077d466",
-    "note": "bridge/m4-integration plus feat/multi-tenant-work (D89, proposed): router tokens and served tenants for the work role; builder-core migrations 0017-0019. One ref for clearinghouse and engine."
+    "note": "bridge/m4-integration plus feat/multi-tenant-work (D89, proposed): router tokens and served tenants for the work role; builder-core migrations 0017-0019. One ref for clearinghouse and worker."
   },
   "builderDeployOrder": [
     "batteries",
     "signer",
     "discovery",
     "clearinghouse",
-    "engine"
+    "worker"
   ]
 }
