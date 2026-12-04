@@ -10,7 +10,8 @@ import {
   type OwnerTenantDeps,
   type OwnerTenantRepository,
 } from "@/lib/clearinghouse/owner-tenants";
-import type { RouterAdminPort, ServedTenant } from "@/lib/clearinghouse/router-admin";
+import type { ServedTenant, WorkerAdminPort } from "@/lib/workers/types";
+import { workerOf } from "@/test-utils/workers";
 import { ACTOR, fakeM4 } from "@/test-utils/clearinghouse";
 
 const AT = new Date("2026-12-02T00:00:00Z");
@@ -40,12 +41,12 @@ function memoryTenants(): OwnerTenantRepository & { rows: Map<string, OwnerTenan
   };
 }
 
-function fakeRouter(served: ServedTenant[] = [{ tenantId: "home", home: true }]) {
+function fakeWorker(served: ServedTenant[] = [{ tenantId: "home", home: true }]) {
   const registered: { tenantId: string; key: string }[] = [];
   const answers: M4Result[] = [];
   const allotted: { tenantId: string; actorId: string; ref: string }[] = [];
   const allotAnswers: M4Result<{ allocationId: string }>[] = [];
-  const router: RouterAdminPort = {
+  const worker: WorkerAdminPort = {
     async served() {
       return { kind: "applied", value: [...served, ...registered.map((r) => ({ tenantId: r.tenantId, home: false }))] };
     },
@@ -59,20 +60,20 @@ function fakeRouter(served: ServedTenant[] = [{ tenantId: "home", home: true }])
       return allotAnswers.shift() ?? { kind: "applied", value: { allocationId: `alloc_${actorId}` } };
     },
   };
-  return { router, registered, answers, allotted, allotAnswers };
+  return { worker, registered, answers, allotted, allotAnswers };
 }
 
-function arrange(router: RouterAdminPort | null = fakeRouter().router) {
+function arrange(worker: WorkerAdminPort | null = fakeWorker().worker) {
   const repository = memoryTenants();
   const m4 = fakeM4(ACTOR);
   let n = 0;
-  const deps: OwnerTenantDeps = { repository, m4: m4.port, router, newRef: () => `ref${++n}`, now: () => AT };
+  const deps: OwnerTenantDeps = { repository, m4: m4.port, worker: workerOf(worker), newRef: () => `ref${++n}`, now: () => AT };
   return { deps, repository, m4 };
 }
 
 test("an owner's first need onboards a tenant per plane under a fixed reference and registers its first key", async () => {
-  const fake = fakeRouter();
-  const { deps, repository, m4 } = arrange(fake.router);
+  const fake = fakeWorker();
+  const { deps, repository, m4 } = arrange(fake.worker);
   const sandbox = (await ensureOwnerTenant("owner_1", false, deps)).tenantId;
   assert.equal(sandbox, "tenant_of_owner-tenant:v1:sandbox:owner_1");
   assert.deepEqual(fake.registered, [{ tenantId: sandbox, key: "lpk_first_owner-tenant:v1:sandbox:owner_1" }]);
@@ -105,10 +106,10 @@ test("a clearinghouse that cannot onboard refuses as unavailable and records not
   );
 });
 
-test("an unreachable router leaves the tenant usable and unregistered, and a later call issues a key and registers it", async () => {
-  const fake = fakeRouter();
-  const { deps, repository, m4 } = arrange(fake.router);
-  fake.answers.push({ kind: "transient", detail: "router answered HTTP 503" });
+test("an unreachable worker leaves the tenant usable and unregistered, and a later call issues a key and registers it", async () => {
+  const fake = fakeWorker();
+  const { deps, repository, m4 } = arrange(fake.worker);
+  fake.answers.push({ kind: "transient", detail: "worker answered HTTP 503" });
   const tenant = (await ensureOwnerTenant("owner_1", true, deps)).tenantId;
   assert.equal(repository.rows.get("owner_1|true")?.routerRegisteredAt, null);
 
@@ -119,9 +120,9 @@ test("an unreachable router leaves the tenant usable and unregistered, and a lat
   assert.equal(repository.rows.get("owner_1|true")?.routerRegisteredAt, AT);
 });
 
-test("a tenant the router already serves is marked registered without a key", async () => {
-  const fake = fakeRouter([{ tenantId: "bound_by_admin", home: false }]);
-  const { deps, repository, m4 } = arrange(fake.router);
+test("a tenant the worker already serves is marked registered without a key", async () => {
+  const fake = fakeWorker([{ tenantId: "bound_by_admin", home: false }]);
+  const { deps, repository, m4 } = arrange(fake.worker);
   await repository.insert({ ownerId: "owner_1", livemode: true, tenantId: "bound_by_admin" });
   assert.equal((await ensureOwnerTenant("owner_1", true, deps)).tenantId, "bound_by_admin");
   assert.equal(m4.calls.length, 0);
@@ -137,15 +138,15 @@ test("a key the clearinghouse will not issue leaves the tenant unregistered", as
   assert.equal(repository.rows.get("owner_1|true")?.routerRegisteredAt, null);
 });
 
-test("with no router configured the tenant is made and left for registration later", async () => {
+test("with no worker configured the tenant is made and left for registration later", async () => {
   const { deps, repository } = arrange(null);
   await ensureOwnerTenant("owner_1", false, deps);
   assert.equal(repository.rows.get("owner_1|false")?.routerRegisteredAt, null);
 });
 
-test("the owner's own allocation is allotted through the router once per tenant, under a fixed reference", async () => {
-  const fake = fakeRouter();
-  const { deps, repository } = arrange(fake.router);
+test("the owner's own allocation is allotted through the worker once per tenant, under a fixed reference", async () => {
+  const fake = fakeWorker();
+  const { deps, repository } = arrange(fake.worker);
   const first = await ensureOwnerAllocation("owner_1", true, deps);
   const tenantId = repository.rows.get("owner_1|true")!.tenantId;
   assert.deepEqual(first, { tenantId, actorId: "owner-owner_1", allocationId: "alloc_owner-owner_1" });
@@ -156,28 +157,28 @@ test("the owner's own allocation is allotted through the router once per tenant,
   assert.equal(fake.allotted.length, 1, "a recorded allocation is not allotted again");
 });
 
-test("the owner's allocation waits for the router: unregistered, unconfigured or failing refuses as unavailable", async () => {
-  const fake = fakeRouter();
-  fake.answers.push({ kind: "transient", detail: "router answered HTTP 503" });
-  const unregistered = arrange(fake.router);
+test("the owner's allocation waits for the worker: unregistered, unconfigured or failing refuses as unavailable", async () => {
+  const fake = fakeWorker();
+  fake.answers.push({ kind: "transient", detail: "worker answered HTTP 503" });
+  const unregistered = arrange(fake.worker);
   await assert.rejects(ensureOwnerAllocation("owner_1", true, unregistered.deps), OwnerTenantError);
   assert.equal(fake.allotted.length, 0);
 
   await assert.rejects(ensureOwnerAllocation("owner_1", true, arrange(null).deps), OwnerTenantError);
 
-  const failing = fakeRouter();
+  const failing = fakeWorker();
   failing.allotAnswers.push({ kind: "permanent", status: 402, detail: "no admin key of tenant" });
-  const refused = arrange(failing.router);
+  const refused = arrange(failing.worker);
   await assert.rejects(ensureOwnerAllocation("owner_1", true, refused.deps), OwnerTenantError);
   assert.equal(refused.repository.rows.get("owner_1|true")?.ownerAllocationId, null);
 });
 
 test("a registration that finishes after the plane was rebound does not mark the new tenant registered", async () => {
-  const fake = fakeRouter();
-  const { deps, repository } = arrange(fake.router);
+  const fake = fakeWorker();
+  const { deps, repository } = arrange(fake.worker);
   await repository.insert({ ownerId: "owner_1", livemode: true, tenantId: "tenant_a" });
   // An admin rebinds the plane to tenant_b while tenant_a's registration is in flight.
-  fake.router.register = async () => {
+  fake.worker.register = async () => {
     repository.rows.get("owner_1|true")!.tenantId = "tenant_b";
     return { kind: "applied", value: undefined };
   };
@@ -187,10 +188,10 @@ test("a registration that finishes after the plane was rebound does not mark the
 });
 
 test("a failed served-tenant lookup issues no key and leaves the tenant unregistered", async () => {
-  const fake = fakeRouter();
-  const { deps, repository, m4 } = arrange(fake.router);
+  const fake = fakeWorker();
+  const { deps, repository, m4 } = arrange(fake.worker);
   await repository.insert({ ownerId: "owner_1", livemode: true, tenantId: "t1" });
-  fake.router.served = async () => ({ kind: "transient", detail: "router answered HTTP 503" });
+  fake.worker.served = async () => ({ kind: "transient", detail: "worker answered HTTP 503" });
   await ensureOwnerTenant("owner_1", true, deps);
   await ensureOwnerTenant("owner_1", true, deps);
   assert.deepEqual(m4.calls, [], "no admin key is issued while the lookup fails");

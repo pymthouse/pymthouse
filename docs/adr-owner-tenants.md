@@ -53,8 +53,9 @@ Credit out never exceeds money in.
    registers their payment route; the owner's actor on their first router token. A deterministic
    `operation_ref` per tenant and actor (`actor-allot:v1:{tenant}:{actor}`), so asking again answers the same
    allocation. Moves no money.
-3. **Router tokens.** `client_credentials` with `resource=<ROUTER_TOKEN_AUDIENCE>` from an `m4` app's M2M client,
-   for a user (`external_user_id`) or the owner. The actor is allotted first if it has none. Moves no money.
+3. **Router tokens.** `client_credentials` with `resource=<the worker's audience>` from an `m4` app's M2M client,
+   for a user (`external_user_id`) or the owner. The worker is the one that runs the owner's jobs
+   (`src/lib/workers`): today the platform worker, configured by `ROUTER_*`. The actor is allotted first if it has none. Moves no money.
 4. **Funding.** Net-based owner credit, the merchant conversion and application fee, the rollup budget, and
    the sandbox allowance.
 5. **Displayed balances.**

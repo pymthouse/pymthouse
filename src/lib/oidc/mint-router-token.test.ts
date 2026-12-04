@@ -13,6 +13,7 @@ import {
   type RouterTokenClaims,
   type RouterTokenDeps,
 } from "@/lib/oidc/mint-router-token";
+import type { Worker, WorkerAdminPort } from "@/lib/workers/types";
 
 const AUDIENCE = "https://router.example.test";
 const NOW = new Date("2026-12-02T00:00:00Z");
@@ -38,12 +39,20 @@ function withEnv(t: test.TestContext, values: Record<string, string | undefined>
   });
 }
 
+const UNUSED_ADMIN: WorkerAdminPort = {
+  served: async () => assert.fail("the token mint reads no served tenants"),
+  register: async () => assert.fail("the token mint registers no tenant"),
+  allot: async () => assert.fail("the token mint allots through ownerActor and endUserActor"),
+};
+const WORKER: Worker = { kind: "platform", audience: AUDIENCE, admin: UNUSED_ADMIN };
+
 async function refuseSignJob(): Promise<never> {
   throw new MintUserSignerTokenError("invalid_scope", "M2M client lacks sign:job");
 }
 
 function arrange(overrides: Partial<RouterTokenDeps> = {}) {
   const signed: RouterTokenClaims[] = [];
+  const audiences: string[] = [];
   const deps: RouterTokenDeps = {
     authenticate: async (id, secret) => id === "m2m_1" && secret === "s",
     linkedApp: async (id) => (id === "m2m_1" ? APP : null),
@@ -52,6 +61,7 @@ function arrange(overrides: Partial<RouterTokenDeps> = {}) {
     isAppUser: async (_app, externalUserId) => externalUserId === "u1",
     loadBinding: async () => BINDING,
     livemode: async () => false,
+    worker: async () => WORKER,
     billingIdentity: async ({ externalUserId, stripeLivemode }) => ({
       payerCustomerKey: `subject:${externalUserId}${stripeLivemode ? ":live" : ""}`,
     }),
@@ -62,18 +72,19 @@ function arrange(overrides: Partial<RouterTokenDeps> = {}) {
       actorId: `eu_of_${externalUserId}`,
       allocationId: `alloc_of_${externalUserId}`,
     }),
-    sign: async (claims) => {
+    sign: async (claims, audience) => {
       signed.push(claims);
+      audiences.push(audience);
       return "token";
     },
     now: () => NOW,
     ...overrides,
   };
-  return { deps, signed };
+  return { deps, signed, audiences };
 }
 
-test("a router token request is client_credentials with the router as its resource", (t) => {
-  withEnv(t, { ROUTER_TOKEN_AUDIENCE: AUDIENCE });
+test("a router token request is client_credentials with a worker as its resource", (t) => {
+  withEnv(t, { ROUTER_TOKEN_AUDIENCE: AUDIENCE, ROUTER_ADMIN_URL: "https://worker.example.test", ROUTER_ADMIN_TOKEN: "k" });
   const params = (extra: string) => new URLSearchParams(`grant_type=client_credentials&${extra}`);
   assert.equal(isRouterTokenRequest(params(`resource=${encodeURIComponent(AUDIENCE)}`)), true);
   assert.equal(isRouterTokenRequest(params("resource=https://other.example.test")), false);
@@ -84,8 +95,8 @@ test("a router token request is client_credentials with the router as its resour
 
 test("a user's token names their actor and the owner's tenant, with the attribute claims and work scopes", async (t) => {
   withEnv(t, { ROUTER_TOKEN_TTL_SECONDS: undefined });
-  const { deps, signed } = arrange();
-  const answer = await handleRouterTokenRequest({ clientId: "m2m_1", clientSecret: "s", externalUserId: " u1 " }, deps);
+  const { deps, signed, audiences } = arrange();
+  const answer = await handleRouterTokenRequest({ clientId: "m2m_1", clientSecret: "s", resource: [AUDIENCE], externalUserId: " u1 " }, deps);
   assert.deepEqual(answer, {
     access_token: "token",
     token_type: "Bearer",
@@ -105,11 +116,12 @@ test("a user's token names their actor and the owner's tenant, with the attribut
       exp: iat + 900,
     },
   ]);
+  assert.deepEqual(audiences, [AUDIENCE], "signed for the worker that runs the owner's jobs");
 });
 
 test("naming no user gives the owner's token", async () => {
   const { deps, signed } = arrange();
-  await handleRouterTokenRequest({ clientId: "m2m_1", clientSecret: "s", externalUserId: null }, deps);
+  await handleRouterTokenRequest({ clientId: "m2m_1", clientSecret: "s", resource: [AUDIENCE], externalUserId: null }, deps);
   assert.equal(signed[0].sub, "owner-owner_1");
   assert.equal(signed[0].external_user_id, "owner_1");
 });
@@ -117,7 +129,7 @@ test("naming no user gives the owner's token", async () => {
 test("the owner signed in to their own app is a user like any other: their token spends what their checkout funds", async () => {
   const { deps, signed } = arrange();
   const asUser = { ...deps, isAppUser: async (_app: string, externalUserId: string) => externalUserId === "owner_1" };
-  await handleRouterTokenRequest({ clientId: "m2m_1", clientSecret: "s", externalUserId: "owner_1" }, asUser);
+  await handleRouterTokenRequest({ clientId: "m2m_1", clientSecret: "s", resource: [AUDIENCE], externalUserId: "owner_1" }, asUser);
   assert.equal(signed[0].sub, "eu_of_owner_1");
   assert.equal(signed[0].external_user_id, "owner_1");
 });
@@ -125,7 +137,7 @@ test("the owner signed in to their own app is a user like any other: their token
 test("only an app's M2M client with its secret, on an M4 app, gets a token", async () => {
   const { deps } = arrange();
   const refused = (input: { clientId: string; clientSecret: string }, d = deps) =>
-    handleRouterTokenRequest({ ...input, externalUserId: "u1" }, d).then(
+    handleRouterTokenRequest({ ...input, resource: [AUDIENCE], externalUserId: "u1" }, d).then(
       () => assert.fail("minted"),
       (e: unknown) => e as RouterTokenError,
     );
@@ -138,7 +150,7 @@ test("only an app's M2M client with its secret, on an M4 app, gets a token", asy
   // A user's token needs sign:mint_user_token on the M2M client; the owner's does not.
   const unscoped = { ...deps, m2mScopes: async () => new Set<string>() };
   assert.equal((await refused({ clientId: "m2m_1", clientSecret: "s" }, unscoped)).code, "invalid_scope");
-  await handleRouterTokenRequest({ clientId: "m2m_1", clientSecret: "s", externalUserId: null }, unscoped);
+  await handleRouterTokenRequest({ clientId: "m2m_1", clientSecret: "s", resource: [AUDIENCE], externalUserId: null }, unscoped);
 });
 
 test("an actor the router cannot allot yet answers 503 temporarily_unavailable", async () => {
@@ -151,7 +163,7 @@ test("an actor the router cannot allot yet answers 503 temporarily_unavailable",
     },
   });
   for (const externalUserId of ["u1", null]) {
-    const err = await handleRouterTokenRequest({ clientId: "m2m_1", clientSecret: "s", externalUserId }, deps).then(
+    const err = await handleRouterTokenRequest({ clientId: "m2m_1", clientSecret: "s", resource: [AUDIENCE], externalUserId }, deps).then(
       () => assert.fail("minted"),
       (e: unknown) => e as RouterTokenError,
     );
@@ -183,7 +195,7 @@ test("every refusal comes before any actor is made or any token signed", async (
     },
   });
   const refusal = async (externalUserId: string | null, d: RouterTokenDeps) =>
-    handleRouterTokenRequest({ clientId: "m2m_1", clientSecret: "s", externalUserId }, d).then(
+    handleRouterTokenRequest({ clientId: "m2m_1", clientSecret: "s", resource: [AUDIENCE], externalUserId }, d).then(
       () => assert.fail("minted"),
       (e: unknown) => e as RouterTokenError,
     );
@@ -204,6 +216,28 @@ test("every refusal comes before any actor is made or any token signed", async (
 
 test("the billing subject is read on the plane the tenant was chosen for", async () => {
   const live = arrange({ livemode: async () => true });
-  await handleRouterTokenRequest({ clientId: "m2m_1", clientSecret: "s", externalUserId: "u1" }, live.deps);
+  await handleRouterTokenRequest({ clientId: "m2m_1", clientSecret: "s", resource: [AUDIENCE], externalUserId: "u1" }, live.deps);
   assert.equal(live.signed[0].billing_subject_key, "subject:u1:live");
+});
+
+test("the token is for the worker that runs the owner's jobs: none, or another one, is refused before any actor is made", async () => {
+  let worked = 0;
+  const { deps, signed } = arrange({
+    endUserActor: async () => {
+      worked += 1;
+      return { tenantId: "t", actorId: "a", allocationId: "x" };
+    },
+  });
+  const ask = (resource: string[], d: RouterTokenDeps) =>
+    handleRouterTokenRequest({ clientId: "m2m_1", clientSecret: "s", resource, externalUserId: "u1" }, d).then(
+      () => assert.fail("minted"),
+      (e: unknown) => e as RouterTokenError,
+    );
+  const none = await ask([AUDIENCE], { ...deps, worker: async () => null });
+  assert.deepEqual([none.code, none.status], ["temporarily_unavailable", 503]);
+  const other = await ask(["https://other-worker.example.test"], deps);
+  assert.deepEqual([other.code, other.status], ["invalid_target", 400]);
+  assert.match(other.message, /router\.example\.test/);
+  assert.equal(worked, 0);
+  assert.equal(signed.length, 0);
 });
