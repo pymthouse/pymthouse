@@ -8,6 +8,9 @@
 export const OIDC_ACCESS_TOKEN_TTL_ENV = "OIDC_ACCESS_TOKEN_TTL_SECONDS";
 export const OIDC_REFRESH_TOKEN_TTL_ENV = "OIDC_REFRESH_TOKEN_TTL_SECONDS";
 
+/** ID token lifetime (node-oidc-provider `ttl.IdToken`). */
+export const OIDC_ID_TOKEN_TTL_SECONDS = 3600;
+
 /** Access JWT default: 1 hour. Keep short; clients refresh. */
 export const DEFAULT_OIDC_ACCESS_TOKEN_TTL_SECONDS = 3600;
 
