@@ -53,8 +53,8 @@
   },
   "builderCore": {
     "repo": "pymthouse/livepeer-builder-core",
-    "ref": "ad8fa3771fa0f2c3ebcc6c0a303d5f2168768f87",
-    "note": "bridge/m4-integration: upstream releases/m4 + #204 + the conditional top-up and the work role's allot route"
+    "ref": "22866131c34792bddfe53f249fb493a66077d466",
+    "note": "bridge/m4-integration plus feat/multi-tenant-work (D89, proposed): router tokens for the work role; builder-core migrations 0017-0019. One ref for clearinghouse and engine."
   },
   "builderDeployOrder": [
     "batteries",
