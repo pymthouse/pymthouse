@@ -1,9 +1,10 @@
 # builder-core stack on Railway
 
 PymtHouse hosts its own Livepeer payment clearinghouse in the **PymtHouse** Railway project, next
-to the existing services and settlement. The enterprise job router (the work engine) runs in its
-own project, **pymthouse-gateway**, so it scales apart from the clearinghouse and reaches it only at
-its public addresses, exactly as a builder's own worker does. This directory holds their images. The files started as
+to the existing services. The **platform worker**, a builder-core work engine that serves every app
+owner's tenant and is where apps run jobs by default, runs in its own project, **builder-worker**,
+and reaches the clearinghouse and signer at their public addresses, as a builder's own worker does.
+Settlement runs in its own project, **pymthouse-settlement**. This directory holds the images. The files started as
 copies of the `deploy/railway` stack in the builder-core deployments repository.
 
 | Railway service | Built from | Role | Public address (production; preview uses the `-test` names) |
@@ -12,11 +13,12 @@ copies of the `deploy/railway` stack in the builder-core deployments repository.
 | `signer` | `signer/` (livepeer/node v1.0.7) | Remote signer. Its key comes from the Turnkey wallet. | `signer.pymthouse.com` (port 8937) |
 | `discovery` | `discovery/` | On-chain orchestrator discovery for the clearinghouse | none |
 | `clearinghouse` | builder-core, `LPB_ROLE=clearinghouse` | M4 clearinghouse: tenants, grants, allocations. Public listener on 8080, private admin listener on 8081. | `clearing.pymthouse.com` (8080), `clearing-admin.pymthouse.com` (8081, admin key required) |
-| `engine` (project pymthouse-gateway) | builder-core, `LPB_ROLE=work` | Enterprise job execution API, and the default PymtHouse app for builders | `router.pymthouse.com` (8080) |
-| `clearinghouse-postgres`, `engine-postgres` | Railway Postgres | One database per engine, in its engine's project | none |
-| `settlement-producer`, `settlement-worker`, `settlement-kafka`, `settlement-redis` | the [settlement](https://github.com/pymthouse/settlement) repository, deployed from there | Stripe and OpenMeter webhooks in, invoice settlement and M4 grant refills out (`SETTLEMENT_PAYMENT_BRIDGE=m4`) | `settlement.pymthouse.com` (the producer; `settlement-staging.pymthouse.com` in preview) |
+| `worker` (project builder-worker) | builder-core, `LPB_ROLE=work` | The platform worker: job execution for every owner's tenant (served tenants, D89) | `router.pymthouse.com`, `router-test.pymthouse.com` in preview (8080) |
+| `clearinghouse-postgres`, and `Postgres` in builder-worker | Railway Postgres | One database per engine, in its engine's project | none |
+| `settlement-producer`, `settlement-worker`, `settlement-kafka`, `settlement-redis` | the [settlement](https://github.com/pymthouse/settlement) repository, deployed from there (preview in this project, production in pymthouse-settlement) | Stripe and OpenMeter webhooks in, invoice settlement and M4 grant refills out (`SETTLEMENT_PAYMENT_BRIDGE=m4`) | `settlement.pymthouse.com` (the producer; `settlement-staging.pymthouse.com` in preview) |
 
-Builders can also run their own work engine against the hosted clearinghouse.
+Builders can also run their own work engine against the hosted clearinghouse. PymtHouse's identity,
+payments and clearing are the same whichever worker runs an app's jobs.
 
 ## Deploy
 
@@ -25,11 +27,20 @@ bash scripts/railway-deploy-builder.sh <service> <preview|production>
 ```
 
 - `batteries`, `signer` and `discovery` upload this repository.
-- `clearinghouse` and `engine` check out `builderCore.repo` at `builderCore.ref` from
+- `clearinghouse` and `worker` check out `builderCore.repo` at `builderCore.ref` from
   `config/railway/stack.json`, and add `deploy/builder/engine`. Set `BUILDER_CORE_REF` to deploy
   another ref.
-- Deploy in this order: batteries, signer, discovery, clearinghouse, engine. The engine needs its
-  tenant credentials first (see below).
+- Deploy in this order: batteries, signer, discovery, clearinghouse, worker. The worker needs its
+  home tenant's credentials first (see below). In builder-worker, preview's database is `Postgres-SwSo`.
+- A service's first instance in an environment does not take its build settings from the uploaded
+  `railway.json`. Set them on the instance first, as preview has them:
+  - the Dockerfile path, `deploy/builder/<service>/Dockerfile` (`deploy/builder/engine/Dockerfile` for
+    `clearinghouse` and `worker`);
+  - the health check, `/readyz` (`/livez` for `clearinghouse` and `worker`);
+  - for `clearinghouse` and `worker`, the pre-deploy command
+    `python3 -u /usr/local/bin/entrypoint.py migrate`.
+
+  Without them Railway builds the repository root as a Node app, which fails.
 
 ## Variables
 
@@ -41,14 +52,14 @@ Services refer to each other's variables, so each token is set once on `batterie
 | `signer` | `SIGNER_DISCOVERY_URL=http://discovery.railway.internal:8939` and `SIGNER_DISCOVERY_GRANTS=fc00::/7,10.0.0.0/8` (serves `GET /discover-orchestrators` for SDK clients), `BATTERIES_PRIVATE_HOST=batteries.railway.internal`, `WEBHOOK_TOKEN` and `KAFKA_PRODUCER_TOKEN` (references to `batteries`), `SIGNER_RPC_URL`, `TURNKEY_ORG_ID`, `TURNKEY_API_PUBLIC_KEY`, `TURNKEY_API_PRIVATE_KEY`, `TURNKEY_WALLET_NAME`, optional `TURNKEY_API_HOST` and `SIGNER_ETH_ADDR`, `PORT=8937` |
 | `discovery` | `LIVEPEER_ONCHAIN_DISCOVERY_RPC_URL`, `PORT=8939` |
 | `clearinghouse` | `LPB_ROLE=clearinghouse`, `LPB_ENGINE_ID=pymthouse-clearinghouse`, `LPB_HTTP_PORT=8080`, `LPB_HTTP_PRIVATE_PORT=8081`, `LPB_HTTP_PRIVATE_HOST=::` (the default is loopback, which the admin domain and settlement cannot reach), `LPB_BATTERIES_URL`, `LPB_BATTERIES_TOKEN` (references `ENGINE_TOKEN`), `LPB_BATTERIES_GRANTS_TOKEN` (references `OPERATOR_TOKEN`), `LPB_DATABASE_URL` (references `clearinghouse-postgres`), `LPB_DISCOVERY_URL`, `LPB_SIGNER_URL`. The image sets `LPB_AUTO_MIGRATE=false` and `LPB_HTTP_HOST=0.0.0.0` |
-| `engine` | `LPB_ROLE=work`, `LPB_ENGINE_ID=pymthouse-router`, `LPB_AUTH` (`api_keys` today), `LPB_CLEARINGHOUSE_URL` (the clearinghouse's public address, e.g. `https://clearing.pymthouse.com`), `LPB_SIGNER_URL` (the signer's public address), no `LPB_DISCOVERY_URL` (it reads the clearinghouse's runner list), `LPB_CLEARINGHOUSE_TOKEN` and `LPB_CLEARINGHOUSE_TENANT_ID` (from onboarding), `LPB_SECRET_KEY`, `LPB_DATABASE_URL` (references `engine-postgres`). The image sets `LPB_AUTO_MIGRATE=false` and `LPB_HTTP_HOST=0.0.0.0`. The two engines keep distinct `LPB_ENGINE_ID`s: each namespaces its idempotency keys |
+| `worker` | `LPB_ROLE=work`, `LPB_ENGINE_ID` (its own; it namespaces the engine's idempotency keys), `PORT=8080`, `LPB_AUTH=jwt,api_keys` (PymtHouse router tokens for jobs; an API key for PymtHouse's admin calls), `LPB_JWT_ISSUER` (PymtHouse's issuer), `LPB_JWT_AUDIENCE` (pymthouse's `ROUTER_TOKEN_AUDIENCE`), `LPB_JWT_TENANT_CLAIM=tenant_id` (not `LPB_JWT_TENANT_ID`: each token names its owner's tenant), `LPB_JWT_ATTRIBUTE_CLAIMS` (below), `LPB_CLEARINGHOUSE_URL=https://clearing.pymthouse.com`, `LPB_SIGNER_URL=https://signer.pymthouse.com`, no `LPB_DISCOVERY_URL` (it reads the clearinghouse's runner list), `LPB_CLEARINGHOUSE_TOKEN` and `LPB_CLEARINGHOUSE_TENANT_ID` (its home tenant, from onboarding), `LPB_SECRET_KEY` (it encrypts every served user's allocation key: keep a copy), `LPB_DATABASE_URL` (references its `Postgres`). The image sets `LPB_AUTO_MIGRATE=false` and `LPB_HTTP_HOST=0.0.0.0` |
 | `settlement-producer` | `SETTLEMENT_HTTP_ADDR`, `SETTLEMENT_KAFKA_BROKERS` and `SETTLEMENT_KAFKA_REQUIRED_ACKS` (`settlement-kafka`), `SETTLEMENT_STRIPE_SECRET_KEY`, `SETTLEMENT_STRIPE_SANDBOX_WEBHOOK_SECRETS`, `SETTLEMENT_OPENMETER_WEBHOOK_SECRETS`, `SETTLEMENT_COLLECT_REQUEST_SECRETS` |
-| `settlement-worker` | `SETTLEMENT_KAFKA_BROKERS`, `SETTLEMENT_KAFKA_REQUIRED_ACKS`, `SETTLEMENT_START_OFFSET`, `SETTLEMENT_REDIS_URL` (`settlement-redis`), `SETTLEMENT_STRIPE_SECRET_KEY` and `SETTLEMENT_STRIPE_SANDBOX_SECRET_KEY` (the sandbox key on preview), `SETTLEMENT_STRIPE_CHARGE_MODEL`, `SETTLEMENT_APPLICATION_FEE_BPS`, `SETTLEMENT_OPENMETER_URL`, `SETTLEMENT_OPENMETER_API_KEY`, the `SETTLEMENT_OPENMETER_*_STATUSES` lists, `SETTLEMENT_ON_RETRY_EXHAUSTED`, `SETTLEMENT_METRICS_ADDR`, `SETTLEMENT_ADMIN_TOKEN`, `SETTLEMENT_PAYMENT_BRIDGE=m4`, `M4_PRIVATE_URL=http://clearinghouse.railway.internal:8081`, `M4_ADMIN_TOKEN` (the clearinghouse admin key) |
+| `settlement-worker` | `SETTLEMENT_KAFKA_BROKERS`, `SETTLEMENT_KAFKA_REQUIRED_ACKS`, `SETTLEMENT_START_OFFSET`, `SETTLEMENT_REDIS_URL` (`settlement-redis`), `SETTLEMENT_STRIPE_SECRET_KEY` and `SETTLEMENT_STRIPE_SANDBOX_SECRET_KEY` (the sandbox key on preview), `SETTLEMENT_STRIPE_CHARGE_MODEL`, `SETTLEMENT_APPLICATION_FEE_BPS`, `SETTLEMENT_OPENMETER_URL`, `SETTLEMENT_OPENMETER_API_KEY`, the `SETTLEMENT_OPENMETER_*_STATUSES` lists, `SETTLEMENT_ON_RETRY_EXHAUSTED`, `SETTLEMENT_METRICS_ADDR`, `SETTLEMENT_ADMIN_TOKEN`, `SETTLEMENT_PAYMENT_BRIDGE=m4`, `M4_PRIVATE_URL` (`http://clearinghouse.railway.internal:8081` in preview; `https://clearing-admin.pymthouse.com` in production, which runs in another project), `M4_ADMIN_TOKEN` (the clearinghouse admin key) |
 
 **Job events to OpenMeter.** A work engine built from a builder-core ref that has job events
 (`pymthouse/livepeer-builder-core` `feat/usage-events`, not yet in `builderCore.ref`) sends a
 `livepeer.job.delivered` and a `livepeer.job.cost` CloudEvent per job, and a cost correction's difference
-as another `livepeer.job.cost`. On `engine`:
+as another `livepeer.job.cost`. On the work engine:
 
 | Variable | Value |
 |---|---|
@@ -73,10 +84,17 @@ OpenMeter (v1.0.0-beta.232); Konnect's ingest route has not been tried with them
 **First start of a clearinghouse.**
 1. Issue the admin key once, inside the container. Run `lpb bootstrap-admin` with
    `LPB_DATABASE_URL` rewritten the way `engine/entrypoint.py` does.
-2. Onboard the PymtHouse tenant on the private listener: `POST :8081/v1/clearinghouse/tenants`.
-3. Set the returned tenant id and `admin_key.token` on `engine` as `LPB_CLEARINGHOUSE_TENANT_ID` and
-   `LPB_CLEARINGHOUSE_TOKEN`, then deploy the engine.
-4. The admin key is pymthouse's and settlement's `M4_ADMIN_TOKEN`.
+2. The admin key is pymthouse's and settlement's `M4_ADMIN_TOKEN`. PymtHouse creates each owner's
+   tenant on the private listener itself.
+
+**First start of the platform worker.**
+1. Onboard its home tenant on the clearinghouse's private listener:
+   `POST :8081/v1/clearinghouse/tenants`. Set the returned tenant id and `admin_key.token` on `worker`
+   as `LPB_CLEARINGHOUSE_TENANT_ID` and `LPB_CLEARINGHOUSE_TOKEN`, then deploy it.
+2. Issue its admin key once, inside the container, with `lpb bootstrap-admin`.
+3. On pymthouse, set `ROUTER_ADMIN_URL` (the worker's public origin), `ROUTER_ADMIN_TOKEN` (that admin
+   key) and `ROUTER_TOKEN_AUDIENCE` (the worker's `LPB_JWT_AUDIENCE`). PymtHouse then registers each
+   owner's tenant with the worker (`PUT /v1/served-tenants/{tenant}`) the next time it needs it.
 
 ## Discovery
 
@@ -91,6 +109,6 @@ One discovery service, on the clearinghouse side.
 - **The signer** answers `GET /discover-orchestrators` only when it is configured with sources.
   - PymtHouse SDK clients (`livepeer_gateway.discover_orchestrators` with a signer URL) use that
     route, so the signer polls the same discovery service.
-- **Workers**, ours in pymthouse-gateway and builders' own, need no discovery service. Every runner
+- **Workers**, the platform worker and builders' own, need no discovery service. Every runner
   list comes from one place, and a worker sees the runners the clearinghouse will pay for.
 
