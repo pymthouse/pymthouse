@@ -13,7 +13,10 @@ ServerSignature Off
 ErrorLog /dev/stderr
 LogLevel warn auth_jwt:${APACHE_AUTH_JWT_LOG_LEVEL}
 
-LogFormat "%h %l %u %t \"%r\" %>s %b \"%{Referer}i\" \"%{User-Agent}i\"" signer_combined
+# %h is the platform's edge proxy (on Railway, 100.64.0.0/10), not the client. Log the client address the
+# proxy reports: X-Real-IP, and X-Forwarded-For whose last entry is the proxy's view (earlier entries are
+# client-supplied and can be forged).
+LogFormat "%h real_ip=\"%{X-Real-IP}i\" xff=\"%{X-Forwarded-For}i\" %l %u %t \"%r\" %>s %b \"%{Referer}i\" \"%{User-Agent}i\"" signer_combined
 CustomLog /dev/stdout signer_combined
 
 # Scope in logs: mod_authnz_jwt does not expose arbitrary JWT claims to LogFormat; use mod_lua or a sidecar. Never log the Authorization header.
