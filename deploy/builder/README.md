@@ -13,7 +13,7 @@ copies of the `deploy/railway` stack in the builder-core deployments repository.
 | `signer` | `signer/` (livepeer/node v1.0.7) | Remote signer. Its key comes from the Turnkey wallet. | `signer.pymthouse.com` (port 8937) |
 | `discovery` | `discovery/` | On-chain orchestrator discovery for the clearinghouse | none |
 | `clearinghouse` | builder-core, `LPB_ROLE=clearinghouse` | M4 clearinghouse: tenants, grants, allocations. Public listener on 8080, private admin listener on 8081. | `clearing.pymthouse.com` (8080), `clearing-admin.pymthouse.com` (8081, admin key required) |
-| `worker` (project builder-worker, production only) | builder-core, `LPB_ROLE=work` | The platform worker: job execution for every owner's tenant (served tenants, D89) | `router.pymthouse.com` (8080) |
+| `worker` (project builder-worker) | builder-core, `LPB_ROLE=work` | The platform worker: job execution for every owner's tenant (served tenants, D89) | `router.pymthouse.com`, `router-test.pymthouse.com` in preview (8080) |
 | `clearinghouse-postgres`, and `Postgres` in builder-worker | Railway Postgres | One database per engine, in its engine's project | none |
 | `settlement-producer`, `settlement-worker`, `settlement-kafka`, `settlement-redis` | the [settlement](https://github.com/pymthouse/settlement) repository, deployed from there (preview in this project, production in pymthouse-settlement) | Stripe and OpenMeter webhooks in, invoice settlement and M4 grant refills out (`SETTLEMENT_PAYMENT_BRIDGE=m4`) | `settlement.pymthouse.com` (the producer; `settlement-staging.pymthouse.com` in preview) |
 
@@ -31,7 +31,7 @@ bash scripts/railway-deploy-builder.sh <service> <preview|production>
   `config/railway/stack.json`, and add `deploy/builder/engine`. Set `BUILDER_CORE_REF` to deploy
   another ref.
 - Deploy in this order: batteries, signer, discovery, clearinghouse, worker. The worker needs its
-  home tenant's credentials first (see below). Its project has no preview environment yet.
+  home tenant's credentials first (see below). In builder-worker, preview's database is `Postgres-SwSo`.
 - A service's first instance in an environment does not take its build settings from the uploaded
   `railway.json`. Set them on the instance first, as preview has them:
   - the Dockerfile path, `deploy/builder/<service>/Dockerfile` (`deploy/builder/engine/Dockerfile` for
