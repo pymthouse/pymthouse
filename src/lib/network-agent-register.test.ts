@@ -218,3 +218,36 @@ test("registerNetworkAgent creates app_users + key, no users row; duplicate 409"
     );
   });
 });
+
+test("one IP registers at most three agents a day", async (t) => {
+  await resetNetworkAgentRegisterStateForTests();
+  const app = await seedTemporaryDefault(t);
+  const clientIp = "10.0.0.4";
+
+  await withTemporaryPlatformDefault(app.clientId, async () => {
+    async function register(): Promise<void> {
+      const { publicKeyHex, privateKey } = generateAgentKeyPair();
+      t.after(async () => {
+        await cleanupAgent(agentExternalUserId(publicKeyHex));
+      });
+      const challenge = await createRegisterChallenge({ publicKey: publicKeyHex, clientIp });
+      await registerNetworkAgent({
+        publicKey: publicKeyHex,
+        challengeId: challenge.challengeId,
+        signature: signNonce(privateKey, challenge.nonce),
+        clientIp,
+      });
+    }
+
+    await register();
+    await register();
+    await register();
+    await assert.rejects(
+      register,
+      (err: unknown) =>
+        err instanceof NetworkAgentRegisterError &&
+        err.code === "rate_limited" &&
+        err.status === 429,
+    );
+  });
+});
