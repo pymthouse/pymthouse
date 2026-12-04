@@ -1,16 +1,15 @@
 #!/usr/bin/env bash
 # Deploy one builder-core stack service to the PymtHouse Railway project.
 #
-#   bash scripts/railway-deploy-builder.sh <batteries|signer|discovery|clearinghouse|engine> <preview|production>
+#   bash scripts/railway-deploy-builder.sh <batteries|signer|discovery|clearinghouse> <preview|production>
 #
 # batteries, signer and discovery build from this repository (deploy/builder/<service>).
-# clearinghouse and engine build livepeer-builder-core at stack.json builderCore.ref (override
-# with BUILDER_CORE_REF), with deploy/builder/engine copied in; LPB_ROLE on the service picks
-# the role. Variables are set on the services, not here (deploy/builder/README.md).
+# clearinghouse builds livepeer-builder-core at stack.json builderCore.ref (override with
+# BUILDER_CORE_REF), with deploy/builder/engine copied in; LPB_ROLE on the service picks the role. Variables are set on the services, not here (deploy/builder/README.md).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-SERVICE="${1:?service required: batteries, signer, discovery, clearinghouse or engine}"
+SERVICE="${1:?service required: batteries, signer, discovery or clearinghouse}"
 ENV="${2:?environment required: preview or production}"
 
 # shellcheck source=lib/railway-auth.sh
@@ -23,15 +22,9 @@ case "$SERVICE" in
   batteries|signer|discovery)
     exec bash "$ROOT/scripts/railway-deploy-from-manifest.sh" "$SERVICE" "$ENV" "deploy/builder/$SERVICE"
     ;;
-  clearinghouse|engine) ;;
+  clearinghouse) ;;
   *) echo "unknown builder service: $SERVICE" >&2; exit 1 ;;
 esac
-
-# A service may live in another Railway project (the work engine runs in pymthouse-gateway).
-SERVICE_PROJECT="$(jq -r --arg s "$SERVICE" '.services[$s].projectId // empty' "$STACK")"
-if [[ -n "$SERVICE_PROJECT" ]]; then
-  PE_FLAGS="-p $SERVICE_PROJECT -e $ENV"
-fi
 
 REPO="$(jq -r '.builderCore.repo' "$STACK")"
 REF="${BUILDER_CORE_REF:-$(jq -r '.builderCore.ref' "$STACK")}"
