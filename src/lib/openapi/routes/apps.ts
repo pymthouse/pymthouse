@@ -285,7 +285,8 @@ defineRouteMetadata("get", builderAppPath("/usage/balance"), {
   summary: "Usage balance",
   description:
     "M2M Basic only. Requires `externalUserId`. `remainingUsdMicros` is the " +
-    "plan included-usage discount. `spendableUsdMicros` adds prepaid credits.",
+    "plan included-usage discount. `spendableUsdMicros` adds prepaid credits. " +
+    "`source` says where the money is held. For an app whose balance authority is `m4`, `source` is `clearinghouse` and the figures are the payer's allocation: `balanceUsdMicros`, `remainingUsdMicros` and `spendableUsdMicros` are what is available (floored), `lifetimeGrantedUsdMicros` and `consumedUsdMicros` what was granted and spent (null when unknown), with `asOf` and `allocationStatus`. 503 `balance_unavailable` when the clearinghouse cannot be read: unknown, never zero.",
   security: m2mSecurity,
   request: {
     params: z.object({ clientId }),

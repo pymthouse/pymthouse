@@ -2,7 +2,16 @@ import { NextRequest, NextResponse } from "next/server";
 
 import { authenticateAppClient } from "@/lib/auth";
 import { requireOpenMeterForUsageReads } from "@/lib/openmeter/constants";
-import { getUsageBalanceAllowance } from "@/lib/openmeter/spendable-allowance";
+import {
+  balanceUnavailableResponse,
+  clearinghouseUsageBalanceBody,
+  openMeterNotConfiguredResponse,
+} from "@/lib/balance/payer-balance-responses";
+import { readPayerBalance } from "@/lib/balance/read-payer-balance";
+import {
+  getUsageBalanceAllowance,
+  type UsageBalanceAllowance,
+} from "@/lib/openmeter/spendable-allowance";
 import { getAuthorizedProviderApp, getProviderApp } from "@/lib/provider-apps";
 import {
   buildAppUsageResponse,
@@ -60,27 +69,24 @@ export async function handleAppUsageGet(input: {
   return NextResponse.json(response);
 }
 
-export async function handleAppUsageBalanceGet(input: {
-  app: AppUsageApp;
-  externalUserId: string;
-}): Promise<NextResponse> {
+/** A payer's balance from where the app's money is held (`readPayerBalance`). */
+export async function handleAppUsageBalanceGet(
+  input: { app: AppUsageApp; externalUserId: string },
+  read: typeof readPayerBalance<UsageBalanceAllowance> = readPayerBalance,
+): Promise<NextResponse> {
   const externalUserId = input.externalUserId.trim();
   if (!externalUserId) {
     return NextResponse.json({ error: "externalUserId is required" }, { status: 400 });
   }
 
-  const balance = await getUsageBalanceAllowance({
-    clientId: input.app.id,
-    externalUserId,
-  });
-  if (!balance) {
-    return NextResponse.json({ error: "OpenMeter not configured" }, { status: 503 });
+  const result = await read({ appOrClientId: input.app.id, externalUserId }, getUsageBalanceAllowance);
+  if (result.kind === "not_configured") return openMeterNotConfiguredResponse();
+  if (result.kind === "unavailable") return balanceUnavailableResponse(result.detail);
+  const { balance } = result;
+  if (balance.source === "clearinghouse") {
+    return NextResponse.json(clearinghouseUsageBalanceBody(externalUserId, balance));
   }
-
-  return NextResponse.json({
-    externalUserId,
-    ...balance,
-  });
+  return NextResponse.json({ externalUserId, source: balance.source, ...balance.view });
 }
 
 /** Authorize Builder/legacy app usage. Prefer m2mOnly for Builder contract paths. */

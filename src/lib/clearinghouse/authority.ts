@@ -11,6 +11,7 @@ import { and, eq, or } from "drizzle-orm";
 
 import { db } from "@/db/index";
 import {
+  appBillingConfig,
   developerApps,
   oidcClients,
   ownerClearinghouseTenants,
@@ -41,6 +42,19 @@ export function planeTenancyHold(binding: AppBalanceBinding | null, livemode: bo
   const planeTenant = binding ? tenantForPlane(binding, livemode) : null;
   if (!planeTenant) return "tenant_unbound_for_plane";
   return planeTenant === pinnedTenant ? null : "tenant_rebound";
+}
+
+/**
+ * The Stripe plane an app bills on (`app_billing_config.stripe_livemode`), which picks the owner's tenant
+ * for its payers; null when the app has no billing configuration yet.
+ */
+export async function loadAppLivemode(appId: string): Promise<boolean | null> {
+  const [row] = await db
+    .select({ livemode: appBillingConfig.stripeLivemode })
+    .from(appBillingConfig)
+    .where(eq(appBillingConfig.clientId, appId))
+    .limit(1);
+  return row ? row.livemode : null;
 }
 
 /** The tenant a payment on this plane funds, or null when the plane is unbound. */

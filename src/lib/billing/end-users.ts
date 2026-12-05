@@ -7,12 +7,13 @@ import {
 import { and, eq } from "drizzle-orm";
 import { v4 as uuidv4 } from "uuid";
 
-export async function findOrCreateAppEndUser(
+/** The app's end user for an integrator id, or null when it has none yet. Never creates one. */
+export async function findAppEndUser(
   appId: string,
   externalUserId: string,
-): Promise<{ id: string; isNew: boolean }> {
-  const existingRows = await db
-    .select()
+): Promise<{ id: string } | null> {
+  const [row] = await db
+    .select({ id: endUsers.id })
     .from(endUsers)
     .where(
       and(
@@ -21,8 +22,14 @@ export async function findOrCreateAppEndUser(
       ),
     )
     .limit(1);
-  const existing = existingRows[0];
+  return row ?? null;
+}
 
+export async function findOrCreateAppEndUser(
+  appId: string,
+  externalUserId: string,
+): Promise<{ id: string; isNew: boolean }> {
+  const existing = await findAppEndUser(appId, externalUserId);
   if (existing) {
     return { id: existing.id, isNew: false };
   }
@@ -47,17 +54,8 @@ export async function findOrCreateAppEndUser(
       code === "23505" ||
       code === 23505;
     if (isUniqueViolation) {
-      const retryRows = await db
-        .select()
-        .from(endUsers)
-        .where(
-          and(
-            eq(endUsers.appId, appId),
-            eq(endUsers.externalUserId, externalUserId),
-          ),
-        )
-        .limit(1);
-      if (retryRows[0]) return { id: retryRows[0].id, isNew: false };
+      const raced = await findAppEndUser(appId, externalUserId);
+      if (raced) return { id: raced.id, isNew: false };
     }
     throw err;
   }

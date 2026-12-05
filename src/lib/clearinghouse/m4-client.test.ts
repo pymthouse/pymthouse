@@ -6,6 +6,7 @@ import {
   fundGrant,
   formatUsdMicros,
   getActor,
+  getGrant,
   issueTenantAdminKey,
   onboardTenant,
 } from "@/lib/clearinghouse/m4-client";
@@ -83,8 +84,88 @@ test("getActor reads the admin named-tenant allocation", async (t) => {
   assert.equal(seen[0].url.pathname, "/v1/clearinghouse/tenants/tenant_1/actors/actor%201/allocation");
   assert.deepEqual(result, {
     kind: "applied",
-    value: { tenantId: "tenant_1", actorId: "actor_1", allocationId: "alloc_1", status: "active", currency: "USD" },
+    value: {
+      tenantId: "tenant_1",
+      actorId: "actor_1",
+      allocationId: "alloc_1",
+      status: "active",
+      currency: "USD",
+      allowance: null,
+    },
   });
+});
+
+test("getActor reads the allowance exactly: available floored, granted and spent rounded half up", async (t) => {
+  // The staging answer of 5 December 2026: $5 granted, three short paid chats spent.
+  withM4(t, () =>
+    Response.json({
+      ...allocation,
+      allowance: {
+        allocation_id: "alloc_1",
+        status: "active",
+        granted: { amount: "5", currency: "USD" },
+        spent: { amount: "0.000032916612135703", currency: "USD" },
+        available: { amount: "4.999967083387864297", currency: "USD" },
+      },
+    }),
+  );
+  const result = await getActor("tenant_1", "actor_1");
+  assert.equal(result.kind, "applied");
+  assert.deepEqual(result.kind === "applied" && result.value.allowance, {
+    status: "active",
+    grantedUsdMicros: 5_000_000n,
+    spentUsdMicros: 33n,
+    availableUsdMicros: 4_999_967n,
+  });
+});
+
+test("an allowance the provider could not read is unknown, and the allocation is still read", async (t) => {
+  let allowance: unknown = null;
+  withM4(t, () => Response.json({ ...allocation, allowance }));
+  const unknown = await getActor("tenant_1", "actor_1");
+  assert.equal(unknown.kind === "applied" && unknown.value.allowance, null);
+  allowance = { status: "active", granted: { amount: "5", currency: "EUR" }, spent: null, available: { amount: "1e3", currency: "USD" } };
+  const odd = await getActor("tenant_1", "actor_1");
+  assert.deepEqual(odd.kind === "applied" && odd.value.allowance, {
+    status: "active",
+    grantedUsdMicros: null,
+    spentUsdMicros: null,
+    availableUsdMicros: null,
+  });
+});
+
+test("getGrant reads the tenant's grant", async (t) => {
+  const seen = withM4(t, () =>
+    Response.json({
+      tenant_id: "tenant_1",
+      name: "PymtHouse",
+      status: "active",
+      total: { amount: "95", currency: "USD" },
+      unallocated: { amount: "0", currency: "USD" },
+      spent: { amount: "0.044331895446087872", currency: "USD" },
+      allocated_unspent: { amount: "94.955668104553912128", currency: "USD" },
+    }),
+  );
+  assert.deepEqual(await getGrant("tenant_1"), {
+    kind: "applied",
+    value: {
+      tenantId: "tenant_1",
+      status: "active",
+      totalUsdMicros: 95_000_000n,
+      unallocatedUsdMicros: 0n,
+      spentUsdMicros: 44_332n,
+      allocatedUnspentUsdMicros: 94_955_668n,
+    },
+  });
+  assert.equal(seen[0].url.pathname, "/v1/clearinghouse/tenants/tenant_1/grant");
+  assert.equal(seen[0].init.method, "GET");
+});
+
+test("a grant answer without its amounts is unreadable, and a bad tenant id is never sent", async (t) => {
+  const seen = withM4(t, () => Response.json({ tenant_id: "tenant_1", status: "active" }));
+  assert.equal((await getGrant("tenant_1")).kind, "transient");
+  assert.equal((await getGrant("a/b")).kind, "permanent");
+  assert.equal(seen.length, 1);
 });
 
 test("onboardTenant creates a $0 grant under the reference and returns the first admin key once", async (t) => {

@@ -34,9 +34,10 @@ import { SignJWT } from "jose";
 import { v4 as uuidv4 } from "uuid";
 
 import { db } from "@/db/index";
-import { appBillingConfig, appUsers } from "@/db/schema";
+import { appUsers } from "@/db/schema";
 import {
   loadAppBalanceBinding,
+  loadAppLivemode,
   type AppBalanceBinding,
 } from "@/lib/clearinghouse/authority";
 import { allotEndUser } from "@/lib/clearinghouse/end-user-allocations";
@@ -148,14 +149,7 @@ export const defaultRouterTokenDeps: RouterTokenDeps = {
     return row?.status === "active";
   },
   loadBinding: loadAppBalanceBinding,
-  livemode: async (appId) => {
-    const [row] = await db
-      .select({ livemode: appBillingConfig.stripeLivemode })
-      .from(appBillingConfig)
-      .where(eq(appBillingConfig.clientId, appId))
-      .limit(1);
-    return row ? row.livemode : null;
-  },
+  livemode: loadAppLivemode,
   billingIdentity: resolveOpenMeterBillingIdentity,
   worker: resolveWorker,
   ownerActor: ensureOwnerAllocation,

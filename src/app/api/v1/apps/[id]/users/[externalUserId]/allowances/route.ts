@@ -1,5 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { authorizeAppForBilling } from "@/lib/billing/app-auth";
+import {
+  balanceUnavailableResponse,
+  clearinghouseCreditBalanceBody,
+  openMeterNotConfiguredResponse,
+} from "@/lib/balance/payer-balance-responses";
+import { readPayerBalance } from "@/lib/balance/read-payer-balance";
 import { readAppUserCreditBalance } from "@/lib/openmeter/entitlements";
 
 export async function GET(
@@ -18,24 +24,29 @@ export async function GET(
     .get("filter[feature_key][eq]")
     ?.trim();
 
-  const balance = await readAppUserCreditBalance({
-    clientId: access.app.id,
-    externalUserId,
-    currency: currency || undefined,
-    featureKey: featureKey || undefined,
-  });
-  if (!balance) {
-    return NextResponse.json({ error: "OpenMeter not configured" }, { status: 503 });
+  const result = await readPayerBalance({ appOrClientId: access.app.id, externalUserId }, (payer) =>
+    readAppUserCreditBalance({
+      ...payer,
+      currency: currency || undefined,
+      featureKey: featureKey || undefined,
+    }),
+  );
+  if (result.kind === "not_configured") return openMeterNotConfiguredResponse();
+  if (result.kind === "unavailable") return balanceUnavailableResponse(result.detail);
+  const { balance } = result;
+  if (balance.source === "clearinghouse") {
+    return NextResponse.json(clearinghouseCreditBalanceBody(externalUserId, balance));
   }
-
+  const credit = balance.view;
   return NextResponse.json({
-    externalUserId: balance.externalUserId,
-    customerId: balance.customerId,
-    currency: balance.currency,
-    live: balance.live,
-    pending: balance.pending,
-    settled: balance.settled,
-    retrievedAt: balance.retrievedAt,
+    externalUserId: credit.externalUserId,
+    source: balance.source,
+    customerId: credit.customerId,
+    currency: credit.currency,
+    live: credit.live,
+    pending: credit.pending,
+    settled: credit.settled,
+    retrievedAt: credit.retrievedAt,
   });
 }
 

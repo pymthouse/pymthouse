@@ -539,6 +539,15 @@ Same OpenMeter usage shape as `GET /api/v1/builder/apps/{clientId}/usage`, alway
 
 Plan included-usage allowance for the Bearer subject (`balanceUsdMicros` / `remainingUsdMicros` = remaining plan discount, `lifetimeGrantedUsdMicros` = included total for the cycle, `consumedUsdMicros` = granted − remaining, `hasAccess` from spendable). Prepaid credits settle invoices/charges and are not the meter source. Builder M2M equivalent: `GET /api/v1/builder/apps/{clientId}/usage/balance?externalUserId=...` (legacy `/api/v1/apps/.../usage/balance` alias is M2M-only too).
 
+Every balance answer has `source`, which says where the money is held:
+
+| `source` | App's balance authority | Figures |
+|---|---|---|
+| `openmeter` | `openmeter` | As above: plan included usage and prepaid credits. |
+| `clearinghouse` | `m4` | The payer's allocation at the clearinghouse. `balanceUsdMicros`, `remainingUsdMicros` and `spendableUsdMicros` are all what is available, floored to micros; it can be negative when a job overshot. `lifetimeGrantedUsdMicros` is what was granted to the allocation and `consumedUsdMicros` what it spent (half-up; `null` when the provider did not report it). `asOf` is when it was read, `allocationStatus` the provider's status (`null` before the payer's first allocation, when every amount is 0). `hasAccess` needs an `active` allocation with money available. |
+
+When the clearinghouse or its payment provider cannot be read, the answer is `503` with `code: "balance_unavailable"` and `Retry-After`: the balance is unknown, never 0.
+
 **Endpoint:** `GET /api/v1/user/usage/requests` (or `GET /api/v1/apps/{clientId}/me/usage/requests`)
 
 Lists signed-ticket CloudEvents for the **token subject only** — newest first. Supports `groupBy=session|request`, `manifestId`, and `gatewayRequestId` (same session/request semantics as `/api/v1/me/usage/requests`).
@@ -580,6 +589,8 @@ curl -sS \
 ```
 
 Optional Konnect filters: `filter[currency][eq]=USD` (default USD) and `filter[feature_key][eq]=input_tokens` (unrestricted credits plus credits restricted to that feature). `GET .../usage/balance` remains plan **included** remaining — it is not this credits ledger.
+
+The answer has `source`. For an `m4` app it is `clearinghouse`: `live` and `settled` are both what the payer's allocation has available, in dollars with six places; `pending` and `customerId` are `null`; `availableUsdMicros`, `grantedUsdMicros`, `spentUsdMicros` and `allocationStatus` give the allocation in micros. The Konnect filters do not apply. A clearinghouse that cannot be read is `503 balance_unavailable`.
 
 **Endpoint:** `GET /api/v1/builder/apps/{clientId}/usage` (legacy alias: `GET /api/v1/apps/{clientId}/usage`)
 
