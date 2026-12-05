@@ -141,3 +141,25 @@ meters:
       client_id: $.attributes.client_id
       external_user_id: $.attributes.external_user_id
       app: $.app
+
+  - slug: livepeer_job_input_tokens
+    description: Input tokens a delivered token-priced job was metered for; a job without them is skipped
+    eventType: livepeer.job.delivered
+    aggregation: SUM
+    valueProperty: $.usage.input_tokens
+    groupBy:
+      client_id: $.attributes.client_id
+      external_user_id: $.attributes.external_user_id
+      app: $.app
+      model: $.model
+
+  - slug: livepeer_job_output_tokens
+    description: Output tokens a delivered token-priced job was metered for; a job without them is skipped
+    eventType: livepeer.job.delivered
+    aggregation: SUM
+    valueProperty: $.usage.output_tokens
+    groupBy:
+      client_id: $.attributes.client_id
+      external_user_id: $.attributes.external_user_id
+      app: $.app
+      model: $.model

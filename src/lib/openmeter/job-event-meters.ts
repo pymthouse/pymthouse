@@ -2,7 +2,8 @@
  * OpenMeter meters for builder-core job events: what a work engine sends when `LPB_USAGE_EVENTS_URL`
  * points at OpenMeter (builder-core docs/contracts/engine.md#job-events).
  *
- * - `livepeer.job.delivered`, once per job that succeeded.
+ * - `livepeer.job.delivered`, once per job that succeeded, with the job's measured usage under `$.usage`
+ *   when it was reported by then: `input_tokens` and `output_tokens` for a token-priced job (D88).
  * - `livepeer.job.cost`, when the job's cost is observed, then once per correction with only the
  *   difference, so a SUM over a job's cost events is its cost.
  *
@@ -21,6 +22,8 @@ export const LIVEPEER_JOB_DELIVERIES_METER = "livepeer_job_deliveries";
 export const LIVEPEER_JOB_DELIVERED_MS_METER = "livepeer_job_delivered_ms";
 export const LIVEPEER_JOB_WHOLESALE_USD_METER = "livepeer_job_wholesale_usd";
 export const LIVEPEER_JOB_NETWORK_ETH_METER = "livepeer_job_network_eth";
+export const LIVEPEER_JOB_INPUT_TOKENS_METER = "livepeer_job_input_tokens";
+export const LIVEPEER_JOB_OUTPUT_TOKENS_METER = "livepeer_job_output_tokens";
 
 export type JobEventMeter = {
   slug: string;
@@ -72,6 +75,24 @@ export const JOB_EVENT_METERS: readonly JobEventMeter[] = [
     aggregation: "SUM",
     valueProperty: "$.fees.fee_eth",
     groupBy: { ...CALLER, app: "$.app" },
+  },
+  {
+    slug: LIVEPEER_JOB_INPUT_TOKENS_METER,
+    name: "Livepeer job input tokens",
+    description: "Input tokens a delivered token-priced job was metered for; a job without them is skipped",
+    eventType: JOB_DELIVERED_EVENT_TYPE,
+    aggregation: "SUM",
+    valueProperty: "$.usage.input_tokens",
+    groupBy: { ...CALLER, app: "$.app", model: "$.model" },
+  },
+  {
+    slug: LIVEPEER_JOB_OUTPUT_TOKENS_METER,
+    name: "Livepeer job output tokens",
+    description: "Output tokens a delivered token-priced job was metered for; a job without them is skipped",
+    eventType: JOB_DELIVERED_EVENT_TYPE,
+    aggregation: "SUM",
+    valueProperty: "$.usage.output_tokens",
+    groupBy: { ...CALLER, app: "$.app", model: "$.model" },
   },
 ];
 

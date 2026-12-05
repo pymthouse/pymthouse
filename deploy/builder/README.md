@@ -69,7 +69,8 @@ as another `livepeer.job.cost`. On the work engine:
 | `LPB_JWT_ATTRIBUTE_CLAIMS` | `client_id=client_id,external_user_id=external_user_id,billing_subject=billing_subject_key`, with `LPB_AUTH` including `jwt` and PymtHouse's issuer as `LPB_JWT_ISSUER`. PymtHouse tokens carry `client_id` (the app's public client) and `external_user_id` as claims, and no `azp`. Signer tokens leave out `billing_subject_key` for an owner or an Explorer, so the router's tokens must carry it for every payer, the owner's bare id included, or those events take the token's `sub` as their subject |
 
 The meters that read these events are `livepeer_job_deliveries`, `livepeer_job_delivered_ms`,
-`livepeer_job_wholesale_usd` and `livepeer_job_network_eth`, defined once in
+`livepeer_job_wholesale_usd`, `livepeer_job_network_eth`, and the token-priced jobs' `livepeer_job_input_tokens`
+and `livepeer_job_output_tokens` (from the delivered event's `$.usage`), defined once in
 `src/lib/openmeter/job-event-meters.ts` (the Konnect catalog bootstrap and both
 `docker/openmeter/config*.yaml` take them from there). They were tried against the self-hosted
 OpenMeter (v1.0.0-beta.232); Konnect's ingest route has not been tried with them yet.
