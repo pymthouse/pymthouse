@@ -14,6 +14,8 @@
  *              receipt replays)
  */
 
+import { microsToUsdDecimal, moneyUsdMicros } from "@/lib/clearinghouse/money";
+
 export type M4Failure =
   | { kind: "conflict"; detail: string }
   | { kind: "permanent"; status: number; detail: string }
@@ -28,6 +30,34 @@ export type M4Allocation = {
   currency: string;
 };
 
+/**
+ * An allocation's amounts as the payment provider reports them when it is read (builder-core
+ * `Allowance`, #168). `available` can be negative: the cap can overshoot, funds are not reserved.
+ * Each amount is null when the provider did not give it; null means unknown, never zero.
+ */
+export type M4Allowance = {
+  status: string;
+  grantedUsdMicros: bigint | null;
+  spentUsdMicros: bigint | null;
+  availableUsdMicros: bigint | null;
+};
+
+/** An actor's allocation read back: the record, and its allowance, null when the provider could not be read. */
+export type M4AllocationRead = M4Allocation & { allowance: M4Allowance | null };
+
+/**
+ * A tenant's grant (builder-core `TenantGrant`): its total, what is not yet allotted to an actor, what its
+ * allocations spent, and what they still hold.
+ */
+export type M4Grant = {
+  tenantId: string;
+  status: string;
+  totalUsdMicros: bigint;
+  unallocatedUsdMicros: bigint;
+  spentUsdMicros: bigint;
+  allocatedUnspentUsdMicros: bigint;
+};
+
 /** A tenant onboarded for an owner; its first admin key, when this call was the first. */
 export type M4OnboardedTenant = { tenantId: string; adminKey: string | null };
 
@@ -40,7 +70,8 @@ export type M4Port = {
     amountUsdMicros: bigint,
     ref: string,
   ): Promise<M4Result<M4Allocation>>;
-  getActor(tenantId: string, actorId: string): Promise<M4Result<M4Allocation>>;
+  getActor(tenantId: string, actorId: string): Promise<M4Result<M4AllocationRead>>;
+  getGrant(tenantId: string): Promise<M4Result<M4Grant>>;
   onboardTenant(name: string, ref: string): Promise<M4Result<M4OnboardedTenant>>;
   issueTenantAdminKey(tenantId: string, ref: string): Promise<M4Result<string>>;
 };
@@ -96,11 +127,12 @@ function segment(id: string): string | null {
   return encodeURIComponent(id);
 }
 
+/** A top-up amount as M4 takes it: dollars with six places, never negative. */
 export function formatUsdMicros(micros: bigint): string {
   if (micros < 0n) {
     throw new RangeError("amount must not be negative");
   }
-  return `${micros / 1_000_000n}.${(micros % 1_000_000n).toString().padStart(6, "0")}`;
+  return microsToUsdDecimal(micros);
 }
 
 async function readDetail(response: Response): Promise<{ detail: string; code?: string }> {
@@ -186,12 +218,52 @@ function parseAllocation(value: unknown): M4Allocation | null {
   };
 }
 
-async function allocationAnswer(response: Response): Promise<M4Allocation | null> {
+/**
+ * Amounts are rounded once, so a balance is never shown higher than it is: what is available is
+ * floored, what was granted or spent is rounded half up. A malformed allowance is unknown, not an
+ * unreadable allocation: the record is still the allocation.
+ */
+function parseAllowance(value: unknown): M4Allowance | null {
+  if (!value || typeof value !== "object") return null;
+  const v = value as Record<string, unknown>;
+  if (typeof v.status !== "string") return null;
+  return {
+    status: v.status,
+    grantedUsdMicros: moneyUsdMicros(v.granted, "half_up"),
+    spentUsdMicros: moneyUsdMicros(v.spent, "half_up"),
+    availableUsdMicros: moneyUsdMicros(v.available, "floor"),
+  };
+}
+
+function parseGrant(value: unknown): M4Grant | null {
+  if (!value || typeof value !== "object") return null;
+  const v = value as Record<string, unknown>;
+  if (typeof v.tenant_id !== "string" || typeof v.status !== "string") return null;
+  const total = moneyUsdMicros(v.total, "half_up");
+  const unallocated = moneyUsdMicros(v.unallocated, "floor");
+  const spent = moneyUsdMicros(v.spent, "half_up");
+  const allocatedUnspent = moneyUsdMicros(v.allocated_unspent, "floor");
+  if (total === null || unallocated === null || spent === null || allocatedUnspent === null) return null;
+  return {
+    tenantId: v.tenant_id,
+    status: v.status,
+    totalUsdMicros: total,
+    unallocatedUsdMicros: unallocated,
+    spentUsdMicros: spent,
+    allocatedUnspentUsdMicros: allocatedUnspent,
+  };
+}
+
+async function jsonAnswer(response: Response): Promise<unknown> {
   try {
-    return parseAllocation(await response.json());
+    return await response.json();
   } catch {
     return null;
   }
+}
+
+async function allocationAnswer(response: Response): Promise<M4Allocation | null> {
+  return parseAllocation(await jsonAnswer(response));
 }
 
 function invalidId(): M4Failure {
@@ -254,21 +326,36 @@ export async function fundAllocation(
   return { kind: "applied", value: allocation };
 }
 
-/** GET /v1/clearinghouse/tenants/{t}/actors/{a}/allocation. */
+/** GET /v1/clearinghouse/tenants/{t}/actors/{a}/allocation: the record and its allowance. */
 export async function getActor(
   tenantId: string,
   actorId: string,
-): Promise<M4Result<M4Allocation>> {
+): Promise<M4Result<M4AllocationRead>> {
   const t = segment(tenantId);
   const a = segment(actorId);
   if (!t || !a) return invalidId();
   const result = await send("GET", `${TENANTS}${t}/actors/${a}/allocation`);
   if (!(result instanceof Response)) return result;
-  const allocation = await allocationAnswer(result);
+  const body = await jsonAnswer(result);
+  const allocation = parseAllocation(body);
   if (!allocation) {
     return { kind: "transient", detail: "M4 allocation answer was unreadable" };
   }
-  return { kind: "applied", value: allocation };
+  const allowance = parseAllowance((body as { allowance?: unknown }).allowance);
+  return { kind: "applied", value: { ...allocation, allowance } };
+}
+
+/** GET /v1/clearinghouse/tenants/{t}/grant. */
+export async function getGrant(tenantId: string): Promise<M4Result<M4Grant>> {
+  const t = segment(tenantId);
+  if (!t) return invalidId();
+  const result = await send("GET", `${TENANTS}${t}/grant`);
+  if (!(result instanceof Response)) return result;
+  const grant = parseGrant(await jsonAnswer(result));
+  if (!grant) {
+    return { kind: "transient", detail: "M4 grant answer was unreadable" };
+  }
+  return { kind: "applied", value: grant };
 }
 
 /**
@@ -321,4 +408,4 @@ export async function issueTenantAdminKey(tenantId: string, ref: string): Promis
   }
 }
 
-export const m4Client: M4Port = { fundGrant, fundAllocation, getActor, onboardTenant, issueTenantAdminKey };
+export const m4Client: M4Port = { fundGrant, fundAllocation, getActor, getGrant, onboardTenant, issueTenantAdminKey };

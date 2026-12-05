@@ -125,6 +125,7 @@ defineRouteMetadata("get", meUsagePath("/balance"), {
     "(`balanceUsdMicros` / `remainingUsdMicros` = remaining plan discount). " +
     "`spendableUsdMicros` is prepaid credits plus that remaining discount. " +
     "Prepaid credits settle invoices/charges and are not the meter source. " +
+    "`source` says where the money is held. For an app whose balance authority is `m4`, `source` is `clearinghouse` and the figures are the payer's allocation: `balanceUsdMicros`, `remainingUsdMicros` and `spendableUsdMicros` are what is available (floored), `lifetimeGrantedUsdMicros` and `consumedUsdMicros` what was granted and spent (null when unknown), with `asOf` and `allocationStatus`. 503 `balance_unavailable` when the clearinghouse cannot be read: unknown, never zero. " +
     "`userId` / `externalUserId` query overrides are rejected.",
   security: endUserSecurity,
   request: { params: z.object({ clientId }) },

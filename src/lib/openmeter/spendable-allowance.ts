@@ -267,18 +267,20 @@ export async function getSpendableAllowanceDetails(input: {
 }
 
 /** Allowance shape for `GET .../usage/balance` (plan discount, not trial credit). */
-export async function getUsageBalanceAllowance(input: {
-  clientId: string;
-  externalUserId: string;
-  identity?: ResolvedBillingIdentity;
-}): Promise<{
+export type UsageBalanceAllowance = {
   balanceUsdMicros: string;
   consumedUsdMicros: string;
   lifetimeGrantedUsdMicros: string;
   hasAccess: boolean;
   remainingUsdMicros: string;
   spendableUsdMicros: string;
-} | null> {
+};
+
+export async function getUsageBalanceAllowance(input: {
+  clientId: string;
+  externalUserId: string;
+  identity?: ResolvedBillingIdentity;
+}): Promise<UsageBalanceAllowance | null> {
   const details = await getSpendableAllowanceDetails(input);
   if (!details) {
     return null;
