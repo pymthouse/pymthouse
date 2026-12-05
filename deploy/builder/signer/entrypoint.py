@@ -9,6 +9,11 @@ supply it. The account and RPC URL have no defaults.
 
 With SIGNER_DISCOVERY_URL set, the signer also answers GET /discover-orchestrators
 from that discovery service, for SDK clients that find runners through it.
+
+SIGNER_MAX_INPUT_TOKEN_PRICE and SIGNER_MAX_OUTPUT_TOKEN_PRICE (USD per million
+tokens) and SIGNER_MAX_TOKEN_PAYMENT (USD in one signed payment) are the ceilings
+of a token-priced payment. They are set together or not at all; without them the
+signer refuses every token payment.
 """
 
 import json
@@ -23,6 +28,12 @@ from urllib.parse import urlparse
 HEX_TOKEN = re.compile(r"^[0-9a-f]{64}$")
 ACCOUNT = re.compile(r"^0x[0-9a-fA-F]{40}$")
 DECIMAL = re.compile(r"^[0-9]+$")
+USD = re.compile(r"^(0|[1-9][0-9]*)(\.[0-9]+)?$")
+TOKEN_CEILINGS = (
+    ("SIGNER_MAX_INPUT_TOKEN_PRICE", "MaxInputTokenPrice"),
+    ("SIGNER_MAX_OUTPUT_TOKEN_PRICE", "MaxOutputTokenPrice"),
+    ("SIGNER_MAX_TOKEN_PAYMENT", "MaxTokenPayment"),
+)
 
 TURNKEY_DIR = Path("/run/signer-key")
 DEFAULT_MAX_HOURLY_PRICE = "1000000"
@@ -34,6 +45,22 @@ DEFAULT_MAX_TICKET_EV = "3000000000000"
 def env_or(name: str, default: str) -> str:
     value = os.environ.get(name, "").strip()
     return value or default
+
+
+def token_ceiling_lines() -> list[str]:
+    """The signer's token ceilings, all three or none, each a positive USD amount."""
+    values = {name: os.environ.get(name, "").strip() for name, _ in TOKEN_CEILINGS}
+    if not any(values.values()):
+        return []
+    lines = []
+    for name, key in TOKEN_CEILINGS:
+        value = values[name]
+        if not value:
+            sys.exit(f"{name} is required with the other token ceilings")
+        if USD.fullmatch(value) is None or not any(c in "123456789" for c in value):
+            sys.exit(f"{name} must be a positive decimal USD amount")
+        lines.append(f'{key} = "{value}"')
+    return lines
 
 
 def require_token(name: str) -> str:
@@ -156,6 +183,7 @@ def main() -> None:
     # signer polls the same discovery service the clearinghouse reads. On Railway that is
     # a private address, which needs a destination grant (fc00::/7 covers its ULAs).
     discovery_url = os.environ.get("SIGNER_DISCOVERY_URL", "").strip()
+    token_lines = token_ceiling_lines()
     funding_token = os.environ.get("SIGNER_FUNDING_TOKEN", "").strip()
     funding_lines: list[str] = []
     if funding_token:
@@ -189,6 +217,7 @@ def main() -> None:
                 f'MaxFixedPrice = "{fixed}"',
                 f'MaxTicketEV = "{ticket_ev}"',
                 f'MaxBatchEV = "{batch_ev}"',
+                *token_lines,
                 'AuthWebhookFile = "/run/secrets/webhook-url"',
                 'AuthWebhookHeadersFile = "/run/secrets/webhook-headers"',
                 *funding_lines,

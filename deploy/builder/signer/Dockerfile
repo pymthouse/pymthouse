@@ -1,6 +1,7 @@
-# livepeer/node eee09c4, the v1.0.7 release.
-# Publishes docs/discovery.schema.json (livepeer/node#49). Includes livepeer-signer.
-# The dev stack builds the same commit from docker/Dockerfile.
+# livepeer/node's token-pricing fork, eliteprox/node feat/token-pricing 41227c4 (on the v1.0.10 release).
+# It adds the `tokens` payment unit: separate input and output token rates, signed by the signer and
+# metered by the orchestrator (builder-core D88). Until that lands upstream the signer builds the fork;
+# the dev stack still builds livepeer/node eee09c4 from docker/Dockerfile.
 # This image adds the Railway entrypoint and PymtHouse's Turnkey key bootstrap
 # (docker/signer-dmz/turnkey-bootstrap). Context is the pymthouse repository root.
 FROM golang:1.26.10-bookworm AS turnkey-bootstrap
@@ -11,8 +12,8 @@ COPY docker/signer-dmz/turnkey-bootstrap/ ./
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/signer-turnkey-bootstrap .
 
 FROM golang:1.27.4@sha256:5f1b98fa02fe396ebce2a0227a0e08309e11792915b9dd2e1f71053d7e7e6666 AS build
-ARG NODE_REPO=https://github.com/livepeer/node.git
-ARG NODE_REF=eee09c41f46d64a34bfd9ed3c9cb649536490f13
+ARG NODE_REPO=https://github.com/eliteprox/node.git
+ARG NODE_REF=41227c4c514a99236d688c6fa2424f614fc12912
 ENV CGO_ENABLED=0 GOTOOLCHAIN=local GOENV=off GOWORK=off \
     GOFLAGS=-mod=readonly GOAMD64=v1 GOARM64=v8.0
 WORKDIR /src
