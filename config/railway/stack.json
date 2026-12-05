@@ -31,7 +31,7 @@
     "signer": {
       "kind": "builder",
       "manifest": "deploy/builder/signer/railway.json",
-      "description": "livepeer/node v1.0.7 remote signer, keyed from the Turnkey wallet. Public at signer.pymthouse.com; also answers /discover-orchestrators from the discovery service for SDK clients."
+      "description": "livepeer/node token-pricing fork (eliteprox/node 41227c4, on v1.0.10) remote signer, keyed from the Turnkey wallet. Public at signer.pymthouse.com; also answers /discover-orchestrators from the discovery service for SDK clients."
     },
     "discovery": {
       "kind": "builder",
