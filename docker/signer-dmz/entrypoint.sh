@@ -142,9 +142,15 @@ if [ -z "${SIGNER_UPSTREAM:-}" ] && [ -x /usr/local/bin/livepeer ]; then
     ARGS="$ARGS -ethAcctAddr=${SIGNER_ETH_ADDR}"
   fi
   ARGS="$ARGS -remoteSignerWebhookUrl=${REMOTE_SIGNER_WEBHOOK_URL}"
-  # X-Api-Key has no spaces — Authorization:Bearer ${WEBHOOK_SECRET} breaks when
-  # /usr/local/bin/livepeer $ARGS word-splits the secret into a stray argv token.
-  ARGS="$ARGS -remoteSignerWebhookHeaders=X-Api-Key:${WEBHOOK_SECRET}"
+  # Secrets go in a mode-0600 config file (go-livepeer's -config, "key value" lines),
+  # never on the command line: argv is readable through /proc and the node's debug
+  # endpoints. Only the file's path is an argument.
+  _lp_config="${SIGNER_SECRETS_DIR:-/run/signer-secrets}/livepeer.conf"
+  (
+    umask 077
+    printf 'remoteSignerWebhookHeaders X-Api-Key:%s\n' "$WEBHOOK_SECRET" >"$_lp_config"
+  )
+  ARGS="$ARGS -config=${_lp_config}"
   if [ -n "${KAFKA_BROKERS:-}" ]; then
     ARGS="$ARGS -monitor"
     ARGS="$ARGS -kafkaBootstrapServers=${KAFKA_BROKERS}"

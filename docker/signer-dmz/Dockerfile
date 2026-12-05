@@ -111,7 +111,8 @@ RUN chmod +x /entrypoint.sh \
     groupadd --system --gid "${APP_GID}" "${APP_USER}" && \
     useradd --system --uid "${APP_UID}" --gid "${APP_GID}" \
       --home-dir /home/${APP_USER} --create-home --shell /usr/sbin/nologin "${APP_USER}" && \
-    mkdir -p /run/jwt /run/signer-bootstrap /run/apache2 /var/lock/apache2 /var/log/apache2 /data && \
+    mkdir -p /run/jwt /run/signer-bootstrap /run/signer-secrets \
+      /run/apache2 /var/lock/apache2 /var/log/apache2 /data && \
     sed -i \
       -e "s|^export APACHE_RUN_USER=.*|export APACHE_RUN_USER=${APP_USER}|" \
       -e "s|^export APACHE_RUN_GROUP=.*|export APACHE_RUN_GROUP=${APP_USER}|" \
@@ -125,9 +126,11 @@ RUN chmod +x /entrypoint.sh \
       /run/apache2 \
       /run/jwt \
       /run/signer-bootstrap \
+      /run/signer-secrets \
       /var/www/static \
       /opt/pymthouse \
       /data && \
+    chmod 700 /run/signer-secrets && \
     # Allow the unprivileged user to bind to privileged ports (e.g. PORT=80 in compose)
     # without giving the whole container root. Safe because the cap is file-scoped.
     setcap cap_net_bind_service=+ep /usr/sbin/apache2
