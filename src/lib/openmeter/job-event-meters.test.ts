@@ -56,3 +56,18 @@ test("a Konnect meter keeps the slug as its key and the group-by as its dimensio
   const deliveries = JOB_EVENT_METERS.find((meter) => meter.aggregation === "COUNT");
   assert.ok(deliveries && !("value_property" in toKonnectMeter(deliveries)));
 });
+
+test("token meters sum a delivered job's measured input and output tokens", () => {
+  const bySlug = new Map(JOB_EVENT_METERS.map((meter) => [meter.slug, meter]));
+  for (const [slug, path] of [
+    ["livepeer_job_input_tokens", "$.usage.input_tokens"],
+    ["livepeer_job_output_tokens", "$.usage.output_tokens"],
+  ] as const) {
+    const meter = bySlug.get(slug);
+    assert.ok(meter, slug);
+    assert.equal(meter.eventType, "livepeer.job.delivered");
+    assert.equal(meter.aggregation, "SUM");
+    assert.equal(meter.valueProperty, path);
+    assert.equal(meter.groupBy.external_user_id, "$.attributes.external_user_id");
+  }
+});
