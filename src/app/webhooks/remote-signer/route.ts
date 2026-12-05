@@ -1,6 +1,7 @@
 import type { RemoteSignerWebhookConfig } from "@pymthouse/clearinghouse-identity-webhook/protocol";
 import { handleAuthorize } from "@pymthouse/clearinghouse-identity-webhook/protocol";
 import { buildRemoteSignerWebhookConfig } from "@/lib/oidc/remote-signer-webhook-config";
+import { authorizeWithBatteries, usesBatteriesSigner } from "@/lib/oidc/batteries-signer";
 import { timeSignerWebhookPhase } from "@/lib/oidc/signer-webhook-metrics";
 
 /**
@@ -16,6 +17,9 @@ function getWebhookConfig(): RemoteSignerWebhookConfig {
 }
 
 export async function POST(request: Request): Promise<Response> {
+  if (usesBatteriesSigner()) {
+    return timeSignerWebhookPhase("total", () => authorizeWithBatteries(request));
+  }
   const config = getWebhookConfig();
   if (!config.webhookSecret) {
     return Response.json(
