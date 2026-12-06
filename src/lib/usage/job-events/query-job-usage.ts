@@ -9,6 +9,7 @@
 import type { MeterQueryRow } from "@openmeter/sdk";
 
 import { getHostedOpenMeterClient } from "@/lib/openmeter/client";
+import { openMeterUsesLiveNetworkInTests } from "@/lib/openmeter/constants";
 import { resolveOpenMeterMeterClientId } from "@/lib/openmeter/meter-client-id";
 import { buildMeterQuery } from "@/lib/openmeter/usage-read";
 import {
@@ -30,6 +31,8 @@ export type JobUsageDeps = {
 
 export const defaultJobUsageDeps: JobUsageDeps = {
   meterQuery: () => {
+    // Tests inject their meters; a test never reaches a network OpenMeter unless it asks to.
+    if (process.env.NODE_ENV === "test" && !openMeterUsesLiveNetworkInTests()) return null;
     const client = getHostedOpenMeterClient();
     if (!client) return null;
     return async (meter, query) => (await client.meters.query(meter, query)).data ?? [];
