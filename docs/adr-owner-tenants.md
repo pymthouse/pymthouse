@@ -54,7 +54,8 @@ Credit out never exceeds money in.
    `operation_ref` per tenant and actor (`actor-allot:v1:{tenant}:{actor}`), so asking again answers the same
    allocation. Moves no money.
 3. **Router tokens.** `client_credentials` with `resource=<the worker's audience>` from an `m4` app's M2M client,
-   for a user (`external_user_id`) or the owner. The worker is the one that runs the owner's jobs
+   for a user (`external_user_id`) or the owner; or an RFC 8693 exchange of an app user's API key, for that
+   user, with the same checks and token. The worker is the one that runs the owner's jobs
    (`src/lib/workers`): today the platform worker, configured by `ROUTER_*`. The actor is allotted first if it has none. Moves no money.
 4. **Funding.** Net-based owner credit, the merchant conversion and application fee, the rollup budget, and
    the sandbox allowance.

@@ -7,7 +7,7 @@ import { SIGN_MINT_USER_TOKEN_SCOPE } from "@/lib/oidc/scopes";
 import { MintUserSignerTokenError } from "@/lib/oidc/mint-user-signer-token";
 import {
   handleRouterTokenRequest,
-  isRouterTokenRequest,
+  routerTokenRequest,
   routerTokenTtlSeconds,
   RouterTokenError,
   type RouterTokenClaims,
@@ -16,6 +16,9 @@ import {
 import type { Worker, WorkerAdminPort } from "@/lib/workers/types";
 
 const AUDIENCE = "https://router.example.test";
+const KEY = "app_0123456789abcdef01234567_pmth_secret";
+const API_KEY_TYPE = "urn:pymthouse:oauth:token-type:api_key";
+const EXCHANGE = "urn:ietf:params:oauth:grant-type:token-exchange";
 const NOW = new Date("2026-12-02T00:00:00Z");
 const APP = { developerAppId: "app_1", ownerId: "owner_1", publicClientId: "app_1" };
 const BINDING: AppBalanceBinding = {
@@ -55,6 +58,8 @@ function arrange(overrides: Partial<RouterTokenDeps> = {}) {
   const audiences: string[] = [];
   const deps: RouterTokenDeps = {
     authenticate: async (id, secret) => id === "m2m_1" && secret === "s",
+    apiKey: async (token) =>
+      token === KEY ? { developerAppId: "app_1", publicClientId: "app_1", externalUserId: "u1" } : null,
     linkedApp: async (id) => (id === "m2m_1" ? APP : null),
     m2mScopes: async () => new Set([SIGN_MINT_USER_TOKEN_SCOPE]),
     assertOwnerSignJob: async () => undefined,
@@ -83,20 +88,38 @@ function arrange(overrides: Partial<RouterTokenDeps> = {}) {
   return { deps, signed, audiences };
 }
 
-test("a router token request is client_credentials with a worker as its resource", (t) => {
+test("a router token request is client_credentials or an API-key exchange, with a worker as its resource", (t) => {
   withEnv(t, { ROUTER_TOKEN_AUDIENCE: AUDIENCE, ROUTER_ADMIN_URL: "https://worker.example.test", ROUTER_ADMIN_TOKEN: "k" });
-  const params = (extra: string) => new URLSearchParams(`grant_type=client_credentials&${extra}`);
-  assert.equal(isRouterTokenRequest(params(`resource=${encodeURIComponent(AUDIENCE)}`)), true);
-  assert.equal(isRouterTokenRequest(params("resource=https://other.example.test")), false);
-  assert.equal(isRouterTokenRequest(params("scope=sign:job")), false);
+  const client = { clientId: "m2m_1", clientSecret: "s" };
+  const worker = `resource=${encodeURIComponent(AUDIENCE)}`;
+  const ask = (form: string) => routerTokenRequest(new URLSearchParams(form), client);
+  assert.deepEqual(ask(`grant_type=client_credentials&${worker}&external_user_id=u1`), {
+    grant: "client_credentials",
+    ...client,
+    externalUserId: "u1",
+    resource: [AUDIENCE],
+  });
+  const exchange = `grant_type=${encodeURIComponent(EXCHANGE)}&subject_token=${KEY}`;
+  assert.deepEqual(ask(`${exchange}&subject_token_type=${encodeURIComponent(API_KEY_TYPE)}&${worker}`), {
+    grant: "api_key",
+    subjectToken: KEY,
+    ...client,
+    resource: [AUDIENCE],
+  });
+  // Not a router token: another resource, another subject type (the signer exchanges), another grant
+  assert.equal(ask("grant_type=client_credentials&resource=https://other.example.test"), null);
+  assert.equal(ask("grant_type=client_credentials&scope=sign:job"), null);
+  assert.equal(ask(`${exchange}&subject_token_type=${encodeURIComponent(API_KEY_TYPE)}&resource=https://signer.example.test`), null);
+  assert.equal(ask(`${exchange}&subject_token_type=urn:ietf:params:oauth:token-type:access_token&${worker}`), null);
+  assert.equal(ask(`grant_type=authorization_code&${worker}`), null);
   withEnv(t, { ROUTER_TOKEN_AUDIENCE: undefined });
-  assert.equal(isRouterTokenRequest(params(`resource=${encodeURIComponent(AUDIENCE)}`)), false);
+  assert.equal(ask(`grant_type=client_credentials&${worker}`), null);
 });
 
 test("a user's token names their actor and the owner's tenant, with the attribute claims and work scopes", async (t) => {
   withEnv(t, { ROUTER_TOKEN_TTL_SECONDS: undefined });
   const { deps, signed, audiences } = arrange();
-  const answer = await handleRouterTokenRequest({ clientId: "m2m_1", clientSecret: "s", resource: [AUDIENCE], externalUserId: " u1 " }, deps);
+  const answer = await handleRouterTokenRequest({ grant: "client_credentials", clientId: "m2m_1", clientSecret: "s", resource: [AUDIENCE], externalUserId: " u1 " }, deps);
   assert.deepEqual(answer, {
     access_token: "token",
     token_type: "Bearer",
@@ -121,7 +144,7 @@ test("a user's token names their actor and the owner's tenant, with the attribut
 
 test("naming no user gives the owner's token", async () => {
   const { deps, signed } = arrange();
-  await handleRouterTokenRequest({ clientId: "m2m_1", clientSecret: "s", resource: [AUDIENCE], externalUserId: null }, deps);
+  await handleRouterTokenRequest({ grant: "client_credentials", clientId: "m2m_1", clientSecret: "s", resource: [AUDIENCE], externalUserId: null }, deps);
   assert.equal(signed[0].sub, "owner-owner_1");
   assert.equal(signed[0].external_user_id, "owner_1");
 });
@@ -129,7 +152,7 @@ test("naming no user gives the owner's token", async () => {
 test("the owner signed in to their own app is a user like any other: their token spends what their checkout funds", async () => {
   const { deps, signed } = arrange();
   const asUser = { ...deps, isAppUser: async (_app: string, externalUserId: string) => externalUserId === "owner_1" };
-  await handleRouterTokenRequest({ clientId: "m2m_1", clientSecret: "s", resource: [AUDIENCE], externalUserId: "owner_1" }, asUser);
+  await handleRouterTokenRequest({ grant: "client_credentials", clientId: "m2m_1", clientSecret: "s", resource: [AUDIENCE], externalUserId: "owner_1" }, asUser);
   assert.equal(signed[0].sub, "eu_of_owner_1");
   assert.equal(signed[0].external_user_id, "owner_1");
 });
@@ -137,7 +160,7 @@ test("the owner signed in to their own app is a user like any other: their token
 test("only an app's M2M client with its secret, on an M4 app, gets a token", async () => {
   const { deps } = arrange();
   const refused = (input: { clientId: string; clientSecret: string }, d = deps) =>
-    handleRouterTokenRequest({ ...input, resource: [AUDIENCE], externalUserId: "u1" }, d).then(
+    handleRouterTokenRequest({ grant: "client_credentials", ...input, resource: [AUDIENCE], externalUserId: "u1" }, d).then(
       () => assert.fail("minted"),
       (e: unknown) => e as RouterTokenError,
     );
@@ -150,7 +173,7 @@ test("only an app's M2M client with its secret, on an M4 app, gets a token", asy
   // A user's token needs sign:mint_user_token on the M2M client; the owner's does not.
   const unscoped = { ...deps, m2mScopes: async () => new Set<string>() };
   assert.equal((await refused({ clientId: "m2m_1", clientSecret: "s" }, unscoped)).code, "invalid_scope");
-  await handleRouterTokenRequest({ clientId: "m2m_1", clientSecret: "s", resource: [AUDIENCE], externalUserId: null }, unscoped);
+  await handleRouterTokenRequest({ grant: "client_credentials", clientId: "m2m_1", clientSecret: "s", resource: [AUDIENCE], externalUserId: null }, unscoped);
 });
 
 test("an actor the router cannot allot yet answers 503 temporarily_unavailable", async () => {
@@ -163,7 +186,7 @@ test("an actor the router cannot allot yet answers 503 temporarily_unavailable",
     },
   });
   for (const externalUserId of ["u1", null]) {
-    const err = await handleRouterTokenRequest({ clientId: "m2m_1", clientSecret: "s", resource: [AUDIENCE], externalUserId }, deps).then(
+    const err = await handleRouterTokenRequest({ grant: "client_credentials", clientId: "m2m_1", clientSecret: "s", resource: [AUDIENCE], externalUserId }, deps).then(
       () => assert.fail("minted"),
       (e: unknown) => e as RouterTokenError,
     );
@@ -195,7 +218,7 @@ test("every refusal comes before any actor is made or any token signed", async (
     },
   });
   const refusal = async (externalUserId: string | null, d: RouterTokenDeps) =>
-    handleRouterTokenRequest({ clientId: "m2m_1", clientSecret: "s", resource: [AUDIENCE], externalUserId }, d).then(
+    handleRouterTokenRequest({ grant: "client_credentials", clientId: "m2m_1", clientSecret: "s", resource: [AUDIENCE], externalUserId }, d).then(
       () => assert.fail("minted"),
       (e: unknown) => e as RouterTokenError,
     );
@@ -216,7 +239,7 @@ test("every refusal comes before any actor is made or any token signed", async (
 
 test("the billing subject is read on the plane the tenant was chosen for", async () => {
   const live = arrange({ livemode: async () => true });
-  await handleRouterTokenRequest({ clientId: "m2m_1", clientSecret: "s", resource: [AUDIENCE], externalUserId: "u1" }, live.deps);
+  await handleRouterTokenRequest({ grant: "client_credentials", clientId: "m2m_1", clientSecret: "s", resource: [AUDIENCE], externalUserId: "u1" }, live.deps);
   assert.equal(live.signed[0].billing_subject_key, "subject:u1:live");
 });
 
@@ -229,7 +252,7 @@ test("the token is for the worker that runs the owner's jobs: none, or another o
     },
   });
   const ask = (resource: string[], d: RouterTokenDeps) =>
-    handleRouterTokenRequest({ clientId: "m2m_1", clientSecret: "s", resource, externalUserId: "u1" }, d).then(
+    handleRouterTokenRequest({ grant: "client_credentials", clientId: "m2m_1", clientSecret: "s", resource, externalUserId: "u1" }, d).then(
       () => assert.fail("minted"),
       (e: unknown) => e as RouterTokenError,
     );
@@ -240,4 +263,58 @@ test("the token is for the worker that runs the owner's jobs: none, or another o
   assert.match(other.message, /router\.example\.test/);
   assert.equal(worked, 0);
   assert.equal(signed.length, 0);
+});
+
+test("an app user's API key is exchanged for the same token their app's M2M client would get for them", async (t) => {
+  withEnv(t, { ROUTER_TOKEN_TTL_SECONDS: undefined });
+  const byKey = arrange();
+  const answer = await handleRouterTokenRequest(
+    { grant: "api_key", subjectToken: KEY, clientId: "", clientSecret: "", resource: [AUDIENCE] },
+    byKey.deps,
+  );
+  assert.equal(answer.issued_token_type, "urn:ietf:params:oauth:token-type:access_token");
+  assert.equal(answer.expires_in, 900);
+  const byM2m = arrange();
+  await handleRouterTokenRequest(
+    { grant: "client_credentials", clientId: "m2m_1", clientSecret: "s", resource: [AUDIENCE], externalUserId: "u1" },
+    byM2m.deps,
+  );
+  assert.deepEqual(byKey.signed, byM2m.signed);
+  assert.deepEqual(byKey.audiences, [AUDIENCE]);
+});
+
+test("an API key is refused before any actor is made: unknown or revoked, wrong client, not M4, another worker", async () => {
+  let worked = 0;
+  const { deps, signed } = arrange({
+    endUserActor: async () => {
+      worked += 1;
+      return { tenantId: "t", actorId: "a", allocationId: "x" };
+    },
+  });
+  const refusal = (subjectToken: string, more: { clientId?: string; clientSecret?: string; resource?: string[] } = {}, d = deps) =>
+    handleRouterTokenRequest(
+      { grant: "api_key", subjectToken, clientId: "", clientSecret: "", resource: [AUDIENCE], ...more },
+      d,
+    ).then(
+      () => assert.fail("minted"),
+      (e: unknown) => e as RouterTokenError,
+    );
+  for (const token of ["", "  ", "app_0123456789abcdef01234567_pmth_revoked"]) {
+    const err = await refusal(token);
+    assert.deepEqual([err.code, err.status], ["invalid_grant", 400]);
+  }
+  const badClient = await refusal(KEY, { clientId: "m2m_1", clientSecret: "wrong" });
+  assert.deepEqual([badClient.code, badClient.status], ["invalid_client", 401]);
+  const openmeter = { ...deps, loadBinding: async () => ({ ...BINDING, authority: "openmeter" as const }) };
+  assert.equal((await refusal(KEY, {}, openmeter)).code, "invalid_target");
+  const other = await refusal(KEY, { resource: ["https://other-worker.example.test"] });
+  assert.deepEqual([other.code, other.status], ["invalid_target", 400]);
+  assert.equal(worked, 0);
+  assert.equal(signed.length, 0);
+  // Valid client credentials alongside the key are accepted
+  await handleRouterTokenRequest(
+    { grant: "api_key", subjectToken: KEY, clientId: "m2m_1", clientSecret: "s", resource: [AUDIENCE] },
+    deps,
+  );
+  assert.equal(signed.length, 1);
 });
