@@ -22,6 +22,7 @@ function arrange(overrides: Partial<BuilderTopUpDeps> = {}) {
   const deps: BuilderTopUpDeps = {
     builderAccountApp: async () => APP,
     loadBinding: async () => M4,
+    livemode: async () => true,
     builderAccount: async (_app, userId) => userId === "builder_1",
     platformStripeKey: () => ({ apiKey: "sk_live_x", livemode: true }),
     routing: async (input) => {
@@ -74,6 +75,10 @@ test("a builder's top-up is refused before Stripe is asked unless their account 
   assert.equal(noApp.status, 503);
   const noStripe = await refusal({ userId: "builder_1", amountUsdMicros: 25_000_000n }, { ...deps, platformStripeKey: () => null });
   assert.equal(noStripe.status, 503);
+  for (const plane of [false, null]) {
+    const mismatch = await refusal({ userId: "builder_1", amountUsdMicros: 25_000_000n }, { ...deps, livemode: async () => plane });
+    assert.deepEqual([mismatch.code, mismatch.status], ["plane_mismatch", 409]);
+  }
   const suspended = await refusal({ userId: "someone_else", amountUsdMicros: 25_000_000n }, deps);
   assert.deepEqual([suspended.code, suspended.status], ["account_suspended", 403]);
   await assert.rejects(createBuilderTopUpCheckout({ userId: "builder_1", amountUsdMicros: 25_000_001n }, deps), /whole-cent/);

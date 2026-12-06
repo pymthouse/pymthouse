@@ -6,7 +6,7 @@
  */
 import { randomUUID } from "node:crypto";
 
-import { loadAppBalanceBinding, type AppBalanceBinding } from "@/lib/clearinghouse/authority";
+import { loadAppBalanceBinding, loadAppLivemode, type AppBalanceBinding } from "@/lib/clearinghouse/authority";
 import {
   builderAccountApp,
   ensureBuilderAccount,
@@ -21,10 +21,11 @@ import {
   type TopUpCheckoutResult,
 } from "@/lib/stripe/topup-checkout";
 
-export type BuilderTopUpErrorCode = "not_on_clearinghouse" | "account_suspended" | "unavailable";
+export type BuilderTopUpErrorCode = "not_on_clearinghouse" | "plane_mismatch" | "account_suspended" | "unavailable";
 
 const STATUS: Record<BuilderTopUpErrorCode, number> = {
   not_on_clearinghouse: 409,
+  plane_mismatch: 409,
   account_suspended: 403,
   unavailable: 503,
 };
@@ -45,6 +46,8 @@ export class BuilderTopUpError extends Error {
 export type BuilderTopUpDeps = {
   builderAccountApp: () => Promise<BuilderAccountApp | null>;
   loadBinding: (appId: string) => Promise<AppBalanceBinding | null>;
+  /** The app's Stripe plane from its billing config (true: live), or null when it has none. */
+  livemode: (appId: string) => Promise<boolean | null>;
   builderAccount: (app: BuilderAccountApp, userId: string) => Promise<boolean>;
   platformStripeKey: typeof platformStripeKey;
   routing: typeof prepaidPaymentMetadata;
@@ -55,6 +58,7 @@ export type BuilderTopUpDeps = {
 export const defaultBuilderTopUpDeps: BuilderTopUpDeps = {
   builderAccountApp,
   loadBinding: loadAppBalanceBinding,
+  livemode: loadAppLivemode,
   builderAccount: ensureBuilderAccount,
   platformStripeKey,
   routing: prepaidPaymentMetadata,
@@ -82,6 +86,11 @@ export async function createBuilderTopUpCheckout(
   }
   const platform = deps.platformStripeKey();
   if (!platform) throw new BuilderTopUpError("unavailable", "Payments are not available right now");
+  // Builders' tokens and balances use the default app's plane; the payment is on the platform
+  // key's. They must be one plane, or the credit lands in a tenant the builder never spends from.
+  if ((await deps.livemode(app.developerAppId)) !== platform.livemode) {
+    throw new BuilderTopUpError("plane_mismatch", "The platform default app's Stripe plane is not the platform account's");
+  }
   if (!(await deps.builderAccount(app, userId))) {
     throw new BuilderTopUpError("account_suspended", "This builder account is suspended");
   }

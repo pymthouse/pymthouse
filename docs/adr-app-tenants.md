@@ -38,7 +38,8 @@ a user's allocation in one of them.
   never reactivated on need. An owner's token, from any of their apps, is paid from this allocation, so an
   owner has one balance. The separate owner actor (`owner-{users.id}`) and its per-tenant allocation are gone.
 - **Builders pay PymtHouse.** A builder adds credit with `POST /api/v1/me/credits/top-up`: a Checkout on the
-  platform Stripe account, on its plane, crediting their allocation through the prepaid saga. The webhook
+  platform Stripe account, crediting their allocation through the prepaid saga. The default app's billing
+  plane must be the platform key's (409 otherwise), so the credit lands in the tenant the builder spends from. The webhook
   accepts an end user's payment collected on the platform account for the platform default app only; every
   other app's users pay through its Connected Account.
 - **The token is the payer's.** `tenant_id`, `sub`, `client_id`, `external_user_id` and `billing_subject_key`
