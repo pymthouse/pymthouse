@@ -1,12 +1,12 @@
 /**
- * The platform worker: PymtHouse's own work engine, serving every owner's tenant, where
+ * The platform worker: PymtHouse's own work engine, serving every app's tenant, where
  * an app's jobs run unless its owner runs their own worker. Configured by environment:
  *
  * - ROUTER_ADMIN_URL: the worker's http(s) origin, without credentials;
  * - ROUTER_ADMIN_TOKEN: its admin API key (`lpb bootstrap-admin` on the worker);
  * - ROUTER_TOKEN_AUDIENCE: its LPB_JWT_AUDIENCE, the `aud` of the tokens it accepts.
  *
- * Without all three there is no platform worker: owners' tenants are still made, and
+ * Without all three there is no platform worker: apps' tenants are still made, and
  * registered with it once it is configured (deploy/builder/README.md).
  */
 import { servedTenantsAdmin } from "@/lib/workers/adapters/served-tenants-admin";

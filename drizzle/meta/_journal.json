@@ -414,6 +414,13 @@
       "when": 1788100000000,
       "tag": "0057_owner_clearinghouse_tenants",
       "breakpoints": true
+    },
+    {
+      "idx": 59,
+      "version": "7",
+      "when": 1788200000000,
+      "tag": "0058_app_clearinghouse_tenants",
+      "breakpoints": true
     }
   ]
 }

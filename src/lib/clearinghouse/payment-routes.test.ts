@@ -14,7 +14,7 @@ import {
   type PaymentRouteRepository,
   type RouteRegistrationDeps,
 } from "@/lib/clearinghouse/payment-routes";
-import { OwnerTenantError } from "@/lib/clearinghouse/owner-tenants";
+import { AppTenantError, type TenantApp } from "@/lib/clearinghouse/app-tenants";
 import { ACTOR, fakeM4 } from "@/test-utils/clearinghouse";
 
 const SANDBOX_TENANT = "tenant_sbx";
@@ -72,24 +72,24 @@ function deps(initial: AppBalanceBinding | null = m4App) {
 type Arranged = ReturnType<typeof deps>;
 
 /**
- * Checkout deps over the same routes. The owner's tenant for an unbound plane is made as
- * `made_<owner>_<plane>` and bound; a user's allocation is allotted as ACTOR's ids in the
+ * Checkout deps over the same routes. The app's tenant for an unbound plane is made as
+ * `made_<app>_<plane>` and bound; a user's allocation is allotted as ACTOR's ids in the
  * plane's tenant. Both are recorded.
  */
 function checkoutOf(a: Arranged, made: string[] = [], allotted: string[] = []): CheckoutRouteDeps {
-  const ownerTenant = async (ownerId: string, livemode: boolean) => {
+  const appTenant = async (app: TenantApp, livemode: boolean) => {
     const plane = livemode ? "live" : "sandbox";
     const bound = a.state.binding!.m4Tenants[plane];
     if (bound) return bound;
-    const tenant = `made_${ownerId}_${plane}`;
+    const tenant = `made_${app.appId}_${plane}`;
     made.push(tenant);
     a.state.binding!.m4Tenants[plane] = tenant;
     return tenant;
   };
   const routeDeps: EndUserRouteDeps = {
     ...a.d,
-    allot: async ({ ownerId, externalUserId, livemode }) => {
-      const tenantId = await ownerTenant(ownerId, livemode);
+    allot: async ({ appId, ownerId, externalUserId, livemode }) => {
+      const tenantId = await appTenant({ appId, ownerId }, livemode);
       allotted.push(`${tenantId}|${externalUserId}`);
       a.m4.next("getActor", { kind: "applied", value: { ...ACTOR, tenantId } });
       return { tenantId, actorId: ACTOR.actorId, allocationId: ACTOR.allocationId };
@@ -98,7 +98,7 @@ function checkoutOf(a: Arranged, made: string[] = [], allotted: string[] = []): 
   return {
     loadBinding: a.d.loadBinding,
     repository: a.d.repository,
-    ownerTenant: async (ownerId, livemode) => ({ tenantId: await ownerTenant(ownerId, livemode) }),
+    appTenant: async (app, livemode) => ({ tenantId: await appTenant(app, livemode) }),
     endUserRoute: (binding, externalUserId, livemode) => ensureEndUserRoute(binding, externalUserId, livemode, routeDeps),
   };
 }
@@ -210,7 +210,7 @@ test("a router that cannot allot refuses the end user's checkout as unavailable 
       ensureEndUserRoute(binding, externalUserId, livemode, {
         ...arranged.d,
         allot: async () => {
-          throw new OwnerTenantError("clearinghouse_unavailable", "not registered");
+          throw new AppTenantError("clearinghouse_unavailable", "not registered");
         },
       }),
   };
@@ -273,7 +273,7 @@ test("registration and checkout select the tenant by the payment's plane, never 
   assert.equal(ownerLive.m4_tenant_id, ACTOR.tenantId);
 });
 
-test("registration on a plane with no tenant is refused (409); checkout on it makes the owner's tenant first", async () => {
+test("registration on a plane with no tenant is refused (409); checkout on it makes the app's tenant first", async () => {
   const liveOnly = deps({ ...m4App, m4Tenants: { live: ACTOR.tenantId, sandbox: null } });
   await rejectsWith(registerEndUserRoute({ ...request, livemode: false }, liveOnly.d), "tenant_unbound");
   assert.equal(liveOnly.m4.calls.length, 0);
@@ -283,25 +283,25 @@ test("registration on a plane with no tenant is refused (409); checkout on it ma
     { app: "app_public", payer: { ownerUserId: "owner_1" }, livemode: false },
     checkout,
   );
-  // The app owner's tenant, from the binding and never from the payer's input
-  assert.equal(owner.m4_tenant_id, "made_owner_1_sandbox");
+  // The app's tenant, from the binding and never from the payer's input
+  assert.equal(owner.m4_tenant_id, "made_dev_app_1_sandbox");
   const user = await prepaidPaymentMetadata(
     { app: "app_public", payer: { externalUserId: "user_1" }, livemode: false },
     checkout,
   );
-  assert.equal(user.m4_tenant_id, "made_owner_1_sandbox");
+  assert.equal(user.m4_tenant_id, "made_dev_app_1_sandbox");
   // A bound plane is used as it is.
   const live = await prepaidPaymentMetadata({ app: "app_public", payer: { ownerUserId: "owner_1" }, livemode: true }, checkout);
   assert.equal(live.m4_tenant_id, ACTOR.tenantId);
-  assert.deepEqual(made, ["made_owner_1_sandbox"]);
+  assert.deepEqual(made, ["made_dev_app_1_sandbox"]);
 });
 
-test("an owner tenant the clearinghouse cannot make refuses the top-up as unavailable (503)", async () => {
+test("an app tenant the clearinghouse cannot make refuses the top-up as unavailable (503)", async () => {
   const unbound = deps({ ...m4App, m4Tenants: { live: null, sandbox: null } });
   const checkout: CheckoutRouteDeps = {
     ...checkoutOf(unbound),
-    ownerTenant: async () => {
-      throw new OwnerTenantError("clearinghouse_unavailable", "down");
+    appTenant: async () => {
+      throw new AppTenantError("clearinghouse_unavailable", "down");
     },
   };
   const err = await prepaidPaymentMetadata(

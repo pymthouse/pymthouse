@@ -1,6 +1,7 @@
 # ADR: one M4 tenant per app owner
 
-Status: accepted by John on 2026-12-02. Built in slices; see "Slices" below.
+Status: superseded on 2026-12-06 by [adr-app-tenants.md](adr-app-tenants.md): each app has its own tenant, and an owner pays for their own usage from one builder account.
+Accepted by John on 2026-12-02. Its money rules are replaced there too.
 
 ## Decision
 

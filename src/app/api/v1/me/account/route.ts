@@ -18,16 +18,14 @@ export async function DELETE() {
 
   const eligibility = await loadAccountDeletionEligibility(userId);
   if (!canPurgeAccountRow(eligibility)) {
-    console.info("account deletion handed off; row owns apps or an M4 tenant", {
+    console.info("account deletion handed off; row owns apps", {
       userId,
       appCount: eligibility.appCount,
-      holdsClearinghouseTenants: eligibility.holdsClearinghouseTenants,
     });
     return NextResponse.json({
       deleted: false,
       handedOff: true,
       appCount: eligibility.appCount,
-      holdsClearinghouseTenants: eligibility.holdsClearinghouseTenants,
     });
   }
 

@@ -53,14 +53,14 @@ export async function reassignAppOwner(input: {
     return { ok: true, ownerId: newOwnerUserId };
   }
 
-  // An M4 app's users hold allocations in its owner's tenant (docs/adr-owner-tenants.md):
-  // a new owner would move its tokens and top-ups to their tenant and strand those balances.
+  // An M4 app's tenant stays with the app (docs/adr-app-tenants.md), but handing its operation
+  // to another owner (their worker, their own allocation and wallet route) is not built yet.
   if ((await loadAppBalanceBinding(app.id))?.authority === "m4") {
     return {
       ok: false,
       status: 400,
       error:
-        "The app's balance is on the M4 clearinghouse, in its owner's tenant. Reassigning the owner would strand its users' allocations until a tenant transfer is supported.",
+        "The app's balance is on the M4 clearinghouse. Handing its tenant to another owner is not supported yet.",
     };
   }
 

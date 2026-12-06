@@ -1,14 +1,12 @@
 /**
- * The M4 actors PymtHouse allots in an owner's tenant (docs/adr-owner-tenants.md), and
+ * The M4 actors PymtHouse allots in an app's tenant (docs/adr-app-tenants.md), and
  * the operation reference of each allotment.
  */
 
-/** The app owner's own actor. */
-export function ownerActorId(ownerId: string): string {
-  return `owner-${ownerId}`;
-}
-
-/** A user of the owner's apps, by `end_users.id`: one actor, and one allocation, each. */
+/**
+ * A user of an app, by `end_users.id`: one actor, and one allocation, each. A builder's own
+ * allocation is theirs as a user of the platform default app.
+ */
 export function endUserActorId(endUserId: string): string {
   return `eu_${endUserId}`;
 }

@@ -9,7 +9,7 @@ type ClearinghouseGrantStripProps = Readonly<{ read: OwnerGrantRead }>;
 const PLANE_LABEL = { live: "Live", sandbox: "Sandbox" } as const;
 
 const GRANT_TIP =
-  "What the clearinghouse holds for your apps that bill through it, on this plane. Your users' payments " +
+  "What the clearinghouse holds for this app on this plane. Your users' payments " +
   "fund their own allocations; your own top-ups stay unallotted until they are allotted. Spent is what " +
   "jobs have used.";
 
@@ -19,6 +19,7 @@ function Heading({ read }: ClearinghouseGrantStripProps) {
       <p className="font-mono text-[10.5px] font-medium uppercase tracking-[0.06em] text-zinc-500">
         Held for your app users
       </p>
+      <span className="text-[12px] text-zinc-300">{read.app.name}</span>
       <span className="rounded border border-white/[0.08] px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-wide text-zinc-400">
         {PLANE_LABEL[read.plane]}
       </span>
@@ -27,7 +28,7 @@ function Heading({ read }: ClearinghouseGrantStripProps) {
   );
 }
 
-/** One plane of what the clearinghouse holds for an owner's apps (`readOwnerGrants`). */
+/** What the clearinghouse holds for one of the owner's apps on one plane (`readOwnerGrants`). */
 export default function ClearinghouseGrantStrip({ read }: ClearinghouseGrantStripProps) {
   if (read.kind === "unavailable") {
     return (

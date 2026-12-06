@@ -3,7 +3,7 @@
  *
  * An `openmeter` app's balance is a Konnect figure: plan allowance and prepaid credit. Each route reads the
  * OpenMeter figure it documents, so the OpenMeter view is the caller's own type. An `m4` app's balance is
- * the payer's allocation at the clearinghouse (docs/adr-owner-tenants.md): what was granted to it, what it
+ * the payer's allocation at the clearinghouse (docs/adr-app-tenants.md): what was granted to it, what it
  * spent and what is available. The two mean different things; a route maps each to its own body.
  */
 

@@ -1,7 +1,7 @@
 /**
- * Router tokens (docs/adr-owner-tenants.md, slice 3): access tokens for the worker that
- * runs an app's jobs (src/lib/workers), a builder-core work engine that picks the
- * tenant from the token. The platform worker serves every owner's M4 tenant (D89).
+ * Router tokens (docs/adr-app-tenants.md): access tokens for the worker that
+ * runs a payer's jobs (src/lib/workers), a builder-core work engine that picks the
+ * tenant from the token. The platform worker serves every app's M4 tenant (D89).
  *
  * Two requests get one, each with `resource=<the worker's audience>` (RFC 8707):
  * - an app's M2M client with `grant_type=client_credentials`, for one of its users
@@ -11,9 +11,16 @@
  *   a worker exchanges the key an editor sends it (OpenAI-compatible clients hold
  *   one static key), and so can the user's own code. Client credentials are optional;
  *   when given they must be valid.
- * Both share one mint (`mintRouterToken`), so they make the same checks. The tenant is
- * the app owner's for the app's Stripe plane, derived here and never taken from the
- * request, and so is the worker: a resource naming any other worker is refused.
+ * Both share one mint (`mintRouterToken`), so they make the same checks.
+ *
+ * The payer is always an active user of one app, paying from their allocation in that
+ * app's tenant. A user of a developer's app pays in that app. The app owner pays from
+ * their builder account (src/lib/clearinghouse/builder-account.ts): their allocation as a
+ * user of the platform default app, the same one whichever of their apps asks, so an owner
+ * has one balance. Everything about the token is the payer's, derived here and never taken
+ * from the request: the payer's app must be on M4, its Stripe plane picks the tenant, its
+ * owner's worker serves that tenant (a resource naming any other worker is refused), and
+ * the claims name the payer. The requesting app only authorizes.
  * The actor's allocation is allotted through the worker on every request (a repeat
  * replays it), so a token always names an actor whose allocation key the worker holds:
  * never a payment route's actor, which an app's backend can register.
@@ -22,17 +29,16 @@
  * - a key must be an active app user's (`resolveActiveAppApiKeyFromBearer`), else
  *   `invalid_grant`;
  * - the owner's token (no `external_user_id`) needs `sign:job` on the M2M client and
- *   the app's public client, as the owner's signer mint does;
+ *   the app's public client, as the owner's signer mint does, and the owner must be an
+ *   active user of the platform default app;
  * - a user's token needs `sign:mint_user_token` and an active user of this app
- *   (`app_users`); an empty or unknown id is refused, never taken as the owner. The
- *   owner's own id is a user like any other: whoever signed in to the app is the payer,
- *   so their token spends the allocation their checkout funds (`eu_…`), not the
- *   owner's wallet;
- * - the app's Stripe plane must be set (`app_billing_config`), never assumed live.
+ *   (`app_users`); an empty or unknown id is refused, never taken as the owner. An id a
+ *   developer's app gave its user is that app's, even when it equals the owner's;
+ * - the payer's app must have a Stripe plane (`app_billing_config`), never assumed live.
  *
- * Claims: `sub` the actor (`owner-{users.id}` or `eu_{end_users.id}`), `tenant_id`,
- * `client_id` (the public `app_…` id), `external_user_id`, `billing_subject_key`, and
- * the work scopes; `typ: at+jwt`, a `jti`, and at most an hour of life. The worker's
+ * Claims: `sub` the actor (`eu_{end_users.id}`), `tenant_id`, `client_id` (the payer's
+ * app, its public `app_…` id), `external_user_id`, `billing_subject_key`, and the work
+ * scopes; `typ: at+jwt`, a `jti`, and at most an hour of life. The worker's
  * settings: LPB_JWT_ISSUER (this issuer), LPB_JWT_AUDIENCE (its audience),
  * LPB_JWT_TENANT_CLAIM=tenant_id, and LPB_JWT_ATTRIBUTE_CLAIMS
  * `client_id=client_id,external_user_id=external_user_id,billing_subject=billing_subject_key`.
@@ -50,7 +56,8 @@ import {
   type AppBalanceBinding,
 } from "@/lib/clearinghouse/authority";
 import { allotEndUser } from "@/lib/clearinghouse/end-user-allocations";
-import { ensureOwnerAllocation, OwnerTenantError } from "@/lib/clearinghouse/owner-tenants";
+import { AppTenantError } from "@/lib/clearinghouse/app-tenants";
+import { builderAccountApp, type BuilderAccountApp } from "@/lib/clearinghouse/builder-account";
 import { adoptAllottedRoute, PaymentRouteError } from "@/lib/clearinghouse/payment-routes";
 import { sanitizeForLog } from "@/lib/sanitize-for-log";
 import {
@@ -153,10 +160,12 @@ export type RouterTokenDeps = {
   assertOwnerSignJob: (clientId: string) => Promise<unknown>;
   /** Whether the id names an active user of the app. */
   isAppUser: (appId: string, externalUserId: string) => Promise<boolean>;
+  /** The app whose users are builders: an owner's own usage is paid there. */
+  builderAccountApp: () => Promise<BuilderAccountApp | null>;
   loadBinding: (appId: string) => Promise<AppBalanceBinding | null>;
   /** The app's Stripe plane from its billing config (true: live), or null when it has none. */
   livemode: (appId: string) => Promise<boolean | null>;
-  /** The worker that runs the owner's jobs on the plane. */
+  /** The worker that serves an owner's tenants on the plane. */
   worker: WorkerResolver;
   /** The payer's billing identity, on the plane the token's tenant was chosen for. */
   billingIdentity: (input: {
@@ -164,7 +173,6 @@ export type RouterTokenDeps = {
     externalUserId: string;
     stripeLivemode: boolean;
   }) => Promise<{ payerCustomerKey: string }>;
-  ownerActor: (ownerId: string, livemode: boolean) => Promise<Actor>;
   endUserActor: (input: {
     appId: string;
     ownerId: string;
@@ -207,11 +215,11 @@ export const defaultRouterTokenDeps: RouterTokenDeps = {
       .limit(1);
     return row?.status === "active";
   },
+  builderAccountApp,
   loadBinding: loadAppBalanceBinding,
   livemode: loadAppLivemode,
   billingIdentity: resolveOpenMeterBillingIdentity,
   worker: resolveWorker,
-  ownerActor: ensureOwnerAllocation,
   // The actor is always eu_{end_users.id}, allotted (or replayed) through the worker, so the
   // worker holds its key. Never a payment route's actor: the app's backend can write routes.
   endUserActor: allotEndUser,
@@ -235,19 +243,15 @@ export async function signRouterToken(claims: RouterTokenClaims, audience: strin
     .sign(key.privateKey);
 }
 
-async function actorFor(
-  binding: AppBalanceBinding,
-  externalUserId: string | null,
-  livemode: boolean,
-  deps: RouterTokenDeps,
-): Promise<Actor> {
+/** The payer's allocation, allotted (or replayed) through the worker, and made their payment route. */
+async function payerActor(payer: Payer, livemode: boolean, deps: RouterTokenDeps): Promise<Actor> {
+  const { binding, externalUserId } = payer;
   try {
-    if (externalUserId === null) return await deps.ownerActor(binding.ownerId, livemode);
     const allocation = await deps.endUserActor({ appId: binding.appId, ownerId: binding.ownerId, externalUserId, livemode });
     await adoptRouteOrWarn(binding.appId, externalUserId, livemode, allocation, deps);
     return allocation;
   } catch (err) {
-    if (err instanceof OwnerTenantError) throw new RouterTokenError("temporarily_unavailable", err.message, 503);
+    if (err instanceof AppTenantError) throw new RouterTokenError("temporarily_unavailable", err.message, 503);
     throw err;
   }
 }
@@ -268,15 +272,50 @@ async function adoptRouteOrWarn(
   }
 }
 
-/**
- * Who the token is for, once the client may ask for them: null for the owner (no
- * `external_user_id`), else an active user of the app, the owner signed in included.
- */
-async function authorizedSubject(
-  input: { clientId: string; externalUserId: string | null },
-  app: { developerAppId: string; ownerId: string },
+/** Who pays for a token's work: an active user of one app, from their allocation in its tenant. */
+type Payer = {
+  app: { developerAppId: string; publicClientId: string };
+  binding: AppBalanceBinding;
+  externalUserId: string;
+};
+
+/** The app's binding, which must be on the M4 clearinghouse. */
+async function m4Binding(appId: string, deps: RouterTokenDeps, refusal: string): Promise<AppBalanceBinding> {
+  const binding = await deps.loadBinding(appId);
+  if (binding?.authority !== "m4") throw new RouterTokenError("invalid_target", refusal, 400);
+  return binding;
+}
+
+/** A user of the app, paying in it. */
+async function appUserPayer(
+  app: { developerAppId: string; publicClientId: string },
+  externalUserId: string,
   deps: RouterTokenDeps,
-): Promise<string | null> {
+): Promise<Payer> {
+  const binding = await m4Binding(app.developerAppId, deps, "The app's balance is not on the M4 clearinghouse");
+  return { app, binding, externalUserId };
+}
+
+/** The owner, paying from their builder account, whichever of their apps asks. */
+async function ownerPayer(ownerId: string, deps: RouterTokenDeps): Promise<Payer> {
+  const app = await deps.builderAccountApp();
+  if (!app) throw new RouterTokenError("temporarily_unavailable", "There is no platform default app for builders' accounts", 503);
+  const binding = await m4Binding(app.developerAppId, deps, "The owner's builder account is not on the M4 clearinghouse");
+  if (!(await deps.isAppUser(app.developerAppId, ownerId))) {
+    throw new RouterTokenError("invalid_request", "The owner has no builder account on the platform default app yet", 400);
+  }
+  return { app, binding, externalUserId: ownerId };
+}
+
+/**
+ * Who the M2M client's token is for, once it may ask for them: the owner (no
+ * `external_user_id`), or an active user of its app.
+ */
+async function m2mPayer(
+  input: { clientId: string; externalUserId: string | null },
+  app: { developerAppId: string; ownerId: string; publicClientId: string },
+  deps: RouterTokenDeps,
+): Promise<Payer> {
   const named = input.externalUserId === null ? null : input.externalUserId.trim();
   if (named === "") throw new RouterTokenError("invalid_request", "external_user_id is empty", 400);
   if (named === null) {
@@ -286,68 +325,47 @@ async function authorizedSubject(
       if (!(err instanceof MintUserSignerTokenError)) throw err;
       throw new RouterTokenError("invalid_scope", "The owner's token needs sign:job on the M2M and public clients", 400);
     }
-    return null;
+    return ownerPayer(app.ownerId, deps);
   }
   if (!(await deps.m2mScopes(input.clientId)).has(SIGN_MINT_USER_TOKEN_SCOPE)) {
     throw new RouterTokenError("invalid_scope", `M2M client lacks ${SIGN_MINT_USER_TOKEN_SCOPE}`, 400);
   }
+  const payer = await appUserPayer(app, named, deps);
   if (!(await deps.isAppUser(app.developerAppId, named))) {
     throw new RouterTokenError("invalid_request", "external_user_id is not an active user of this app", 400);
   }
-  return named;
+  return payer;
 }
 
-/** The app and the payer a token is for: `externalUserId` null is the app owner. */
-type RouterSubject = {
-  app: { developerAppId: string; publicClientId: string };
-  binding: AppBalanceBinding;
-  externalUserId: string | null;
-};
-
-/** The app's binding, which must be on the M4 clearinghouse. */
-async function m4Binding(appId: string, deps: RouterTokenDeps): Promise<AppBalanceBinding> {
-  const binding = await deps.loadBinding(appId);
-  if (binding?.authority !== "m4") {
-    throw new RouterTokenError("invalid_target", "The app's balance is not on the M4 clearinghouse", 400);
-  }
-  return binding;
-}
-
-/** The M2M client's subject: the owner, or an active user of its app it may mint for. */
+/** The M2M client's payer: the owner, or an active user of its app it may mint for. */
 async function m2mSubject(
   input: Extract<RouterTokenRequest, { grant: "client_credentials" }>,
   deps: RouterTokenDeps,
-): Promise<RouterSubject> {
+): Promise<Payer> {
   if (!input.clientId || !(await deps.authenticate(input.clientId, input.clientSecret))) {
     throw new RouterTokenError("invalid_client", "Invalid client credentials", 401);
   }
   const app = await deps.linkedApp(input.clientId);
   if (!app) throw new RouterTokenError("invalid_client", "Router tokens are for an app's M2M client", 401);
-  const binding = await m4Binding(app.developerAppId, deps);
-  return { app, binding, externalUserId: await authorizedSubject(input, app, deps) };
+  return m2mPayer(input, app, deps);
 }
 
-/** The API key's subject: the active app user it belongs to. */
+/** The API key's payer: the active app user it belongs to, in that app. */
 async function apiKeySubject(
   input: Extract<RouterTokenRequest, { grant: "api_key" }>,
   deps: RouterTokenDeps,
-): Promise<RouterSubject> {
+): Promise<Payer> {
   if (input.clientId && !(await deps.authenticate(input.clientId, input.clientSecret))) {
     throw new RouterTokenError("invalid_client", "Invalid client credentials", 401);
   }
   const key = input.subjectToken.trim() ? await deps.apiKey(input.subjectToken) : null;
   if (!key) throw new RouterTokenError("invalid_grant", "subject_token is not an active API key of an app user", 400);
-  const binding = await m4Binding(key.developerAppId, deps);
-  return { app: key, binding, externalUserId: key.externalUserId };
+  return appUserPayer(key, key.externalUserId, deps);
 }
 
-/** Sign the subject's token for the worker that runs the app's jobs (see the module comment). */
-async function mintRouterToken(
-  { app, binding, externalUserId }: RouterSubject,
-  resource: string[],
-  deps: RouterTokenDeps,
-): Promise<RouterTokenResponse> {
-  const livemode = await deps.livemode(app.developerAppId);
+/** Sign the payer's token for the worker that serves their tenant (see the module comment). */
+async function mintRouterToken(payer: Payer, resource: string[], deps: RouterTokenDeps): Promise<RouterTokenResponse> {
+  const livemode = await deps.livemode(payer.app.developerAppId);
   if (livemode === null) {
     throw new RouterTokenError(
       "invalid_request",
@@ -355,25 +373,25 @@ async function mintRouterToken(
       400,
     );
   }
-  const worker = await deps.worker(binding.ownerId, livemode);
+  const worker = await deps.worker(payer.binding.ownerId, livemode);
   if (!worker) {
     throw new RouterTokenError("temporarily_unavailable", "No worker runs this app's jobs yet", 503);
   }
   if (!resource.includes(worker.audience)) {
     throw new RouterTokenError("invalid_target", `This app's jobs run on the worker ${worker.audience}`, 400);
   }
-  const actor = await actorFor(binding, externalUserId, livemode, deps);
-  const subject = externalUserId ?? binding.ownerId;
+  const actor = await payerActor(payer, livemode, deps);
   const ttl = routerTokenTtlSeconds();
   const iat = Math.floor(deps.now().getTime() / 1000);
   const scope = ROUTER_TOKEN_SCOPES.join(" ");
+  const { publicClientId } = payer.app;
   const claims: RouterTokenClaims = {
     sub: actor.actorId,
     tenant_id: actor.tenantId,
-    client_id: app.publicClientId,
-    external_user_id: subject,
+    client_id: publicClientId,
+    external_user_id: payer.externalUserId,
     billing_subject_key: (
-      await deps.billingIdentity({ clientId: app.publicClientId, externalUserId: subject, stripeLivemode: livemode })
+      await deps.billingIdentity({ clientId: publicClientId, externalUserId: payer.externalUserId, stripeLivemode: livemode })
     ).payerCustomerKey,
     scope,
     iat,

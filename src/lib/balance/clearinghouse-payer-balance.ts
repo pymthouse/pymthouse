@@ -1,6 +1,6 @@
 /**
- * A payer's balance at the clearinghouse: the allocation of actor `eu_{end_users.id}` in the app
- * owner's tenant for the app's Stripe plane, read without allotting anything. A payer with no tenant,
+ * A payer's balance at the clearinghouse: the allocation of actor `eu_{end_users.id}` in the
+ * app's tenant for its Stripe plane, read without allotting anything. A payer with no tenant,
  * no end user or no allocation yet has paid nothing: a real zero. A clearinghouse that cannot be read,
  * or that cannot read its payment provider, is `unavailable`: the balance is unknown, never zero.
  */
