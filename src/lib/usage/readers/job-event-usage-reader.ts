@@ -5,6 +5,7 @@
  */
 import { assembleAppUsageResponse } from "@/lib/usage/build-app-usage-response";
 import {
+  jobDashboardUsage,
   jobIdentityTotals,
   jobUsageByAppModel,
   jobUsageByDayAppModel,
@@ -32,6 +33,10 @@ export function jobEventUsageReader(deps: JobUsageDeps = defaultJobUsageDeps): U
     },
     async identityTotals(range) {
       return jobIdentityTotals((await queryJobUsageCells(range, deps)) ?? []);
+    },
+    async dashboardUsage(range) {
+      const cells = await queryJobUsageCells(range, deps);
+      return cells === null ? null : jobDashboardUsage(cells);
     },
   };
 }

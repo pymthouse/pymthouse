@@ -166,6 +166,23 @@ test("an M4 app's identities come from its job meters", async () => {
   );
 });
 
+test("an M4 app's dashboard comes from its job meters, one payer's when personal", async () => {
+  const { reader, asked } = meters();
+  const all = await reader.dashboardUsage({ appId: "dev_1", startDate: "2026-12-01", endDate: "2026-12-31", externalUserId: null });
+  assert.deepEqual([...(all?.requestsByDay ?? [])], [
+    ["2026-12-05", 3],
+    ["2026-12-06", 2],
+  ]);
+  const bob = await reader.dashboardUsage({ appId: "dev_1", startDate: "2026-12-01", endDate: "2026-12-31", externalUserId: "bob" });
+  assert.deepEqual(bob?.byUser.map((r) => r.externalUserId), ["bob"]);
+  assert.ok(asked.every((a) => a.query.windowSize === "DAY"));
+  const unconfigured = jobEventUsageReader({ meterQuery: () => null, publicClientId: async (id) => id });
+  assert.equal(
+    await unconfigured.dashboardUsage({ appId: "dev_1", startDate: "2026-12-01", endDate: "2026-12-31", externalUserId: null }),
+    null,
+  );
+});
+
 test("a signed-ticket usage response is unchanged: source openmeter and no job measures", () => {
   const body = buildOpenMeterUsageResponse({
     clientId: "dev_1",

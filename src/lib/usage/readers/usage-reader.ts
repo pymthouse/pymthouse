@@ -3,7 +3,7 @@
  * against: signed-ticket meters for an OpenMeter app, builder-core job-event meters for an M4 app
  * (`usageReaderForApp` makes that choice, once).
  */
-import type { OpenMeterIdentityTotalsRow } from "@/lib/openmeter/usage-read";
+import type { OpenMeterAppDashboardUsage, OpenMeterIdentityTotalsRow } from "@/lib/openmeter/usage-read";
 import type { AppUsageQuery } from "@/lib/usage/build-app-usage-response";
 
 export type AppUsageRead =
@@ -19,9 +19,19 @@ export type IdentityTotalsRange = {
   endDate: string;
 };
 
+export type DashboardUsageRange = {
+  appId: string;
+  startDate: string;
+  endDate: string;
+  /** Only this payer's usage (a viewer's personal usage); all payers when null. */
+  externalUserId: string | null;
+};
+
 export type UsageReader = {
   /** The usage API's body (`/apps/{id}/usage` and its end-user mounts). */
   appUsage(query: AppUsageQuery): Promise<AppUsageRead>;
   /** Per-payer totals for the identities page; empty when the meters are not configured. */
   identityTotals(range: IdentityTotalsRange): Promise<OpenMeterIdentityTotalsRow[]>;
+  /** One app's usage dashboard rows over a cycle; null when the meters are not configured. */
+  dashboardUsage(range: DashboardUsageRange): Promise<OpenMeterAppDashboardUsage | null>;
 };

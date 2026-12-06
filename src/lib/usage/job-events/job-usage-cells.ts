@@ -23,10 +23,13 @@ import {
   meterRowValueToNumber,
   millisToSecsString,
   type JobUsageMeasures,
+  type OpenMeterAppDashboardUsage,
   type OpenMeterDailyPipelineRow,
+  type OpenMeterDailyUserRow,
   type OpenMeterIdentityTotalsRow,
   type OpenMeterPipelineModelRow,
   type OpenMeterUsageRow,
+  type OpenMeterUserPipelineModelRow,
 } from "@/lib/openmeter/usage-read";
 
 /** The meters a job usage read queries, all grouped by `JOB_USAGE_DIMENSIONS`. */
@@ -185,4 +188,28 @@ export function jobIdentityTotals(cells: readonly JobUsageCell[]): OpenMeterIden
     billableSecs: millisToSecsString(BigInt(Math.round(cell.measures.deliveredMs))),
     lastActiveDate: lastActive.get(key.externalUserId) ?? null,
   }));
+}
+
+/** The usage dashboard's view of one app: the same rows signed-ticket meters give it, from job cells. */
+export function jobDashboardUsage(cells: readonly JobUsageCell[]): OpenMeterAppDashboardUsage {
+  const byUserPipelineModel: OpenMeterUserPipelineModelRow[] = rollUp(cells, (c) => ({
+    externalUserId: c.externalUserId,
+    pipeline: c.app,
+    modelId: c.model,
+  })).map(({ key, cell }) => ({ ...key, ...usage(cell) }));
+  const byDailyUser: OpenMeterDailyUserRow[] = rollUp(cells, (c) => ({
+    externalUserId: c.externalUserId,
+    date: c.date,
+  })).map(({ key, cell }) => ({ ...key, ...usage(cell) }));
+  const requestsByDay = new Map(
+    rollUp(cells, (c) => ({ date: c.date })).map(({ key, cell }) => [key.date, cell.deliveries]),
+  );
+  return {
+    byUser: jobUsageByUser(cells),
+    byPipelineModel: jobUsageByAppModel(cells),
+    byUserPipelineModel,
+    byDailyPipeline: jobUsageByDayAppModel(cells),
+    byDailyUser,
+    requestsByDay,
+  };
 }

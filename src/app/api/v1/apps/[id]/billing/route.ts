@@ -8,10 +8,7 @@ import { calendarMonthBoundsUtc, dateKeysInclusiveUtc } from "@/lib/billing-util
 import { getHostedAdminClient, isHostedAdminClientAvailable } from "@/lib/openmeter/admin-client";
 import { requireOpenMeterForUsageReads } from "@/lib/openmeter/constants";
 import { verifyOpenMeterSubscriptionId } from "@/lib/openmeter/subscription-read";
-import {
-  queryOpenMeterAppDashboardUsage,
-  queryOpenMeterUsage,
-} from "@/lib/usage/query-openmeter";
+import { usageReaderForApp } from "@/lib/usage/readers/usage-reader-for-app";
 
 function buildBillingSubscriptionPayload(input: {
   openMeterOwnerSubscription: Awaited<ReturnType<typeof verifyOpenMeterSubscriptionId>>;
@@ -145,18 +142,13 @@ export async function GET(
     periodEnd = cal.end;
   }
 
-  const [omRows, omDashboard] = await Promise.all([
-    queryOpenMeterUsage({
-      clientId: app.id,
-      startDate: periodStart,
-      endDate: periodEnd,
-    }),
-    queryOpenMeterAppDashboardUsage({
-      clientId: app.id,
-      startDate: periodStart,
-      endDate: periodEnd,
-    }),
-  ]);
+  const omDashboard = await (await usageReaderForApp(app.id)).dashboardUsage({
+    appId: app.id,
+    startDate: periodStart,
+    endDate: periodEnd,
+    externalUserId: null,
+  });
+  const omRows = omDashboard?.byUser ?? [];
 
   const omRequestCount = omRows.reduce((sum, row) => sum + row.requestCount, 0);
   const omNetworkFeeUsdMicros = omRows.reduce(
