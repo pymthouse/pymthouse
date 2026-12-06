@@ -24,6 +24,7 @@ import {
   tenantForPlane,
   type AppBalanceBinding,
 } from "@/lib/clearinghouse/authority";
+import { isRetiredOwnerActor } from "@/lib/clearinghouse/actors";
 import { m4Client, type M4Port } from "@/lib/clearinghouse/m4-client";
 import { allotEndUser, type EndUserAllocation } from "@/lib/clearinghouse/end-user-allocations";
 import { AppTenantError, ensureAppTenant, type TenantApp } from "@/lib/clearinghouse/app-tenants";
@@ -281,6 +282,9 @@ async function writeVerifiedRoute(
     throw new PaymentRouteError("invalid_request", "Owner wallets fund the grant only and take no allocation route");
   }
   const actorId = requireId("actor_id", input.actorId);
+  if (isRetiredOwnerActor(actorId)) {
+    throw new PaymentRouteError("invalid_request", "An owner's allocation is their builder account's: it takes no user's route");
+  }
   const allocationId = requireId("allocation_id", input.allocationId);
 
   const actor = await deps.m4.getActor(binding.tenantId, actorId);
