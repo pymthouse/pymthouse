@@ -133,7 +133,6 @@ export function toPlanApiRow(input: {
       : {}),
     isNetworkDefault: plan.isNetworkDefault,
     isStarterDefault: plan.isStarterDefault,
-    discoveryExcludedCapabilities: plan.discoveryExcludedCapabilities ?? null,
     discoveryProfileId: discoveryProfileId ?? null,
     discoveryPolicy,
     capabilities: capabilities.map((c) => ({

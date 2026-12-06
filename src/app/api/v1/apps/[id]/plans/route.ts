@@ -20,15 +20,12 @@ import { resolvePlansDiscoveryForApp } from "@/lib/discovery-profile-resolve";
 import { billingPlansApiV2Enabled } from "@/lib/billing/feature-flags";
 import { listBillingProducts } from "@/lib/billing/backend";
 import { toPlanApiRow } from "@/lib/billing/product-dto";
-import { fetchPipelineCatalog } from "@/lib/network-catalog";
 import {
   archivePlanInOpenMeter,
   syncPlanToOpenMeter,
 } from "@/lib/openmeter/plans-sync";
 import { countActiveKonnectSubscriptionsForPlan } from "@/lib/openmeter/konnect-subscriptions";
 import {
-  assertCapabilityRowsDiscoverable,
-  loadDiscoverableSetForApp,
   NETWORK_DEFAULT_PLAN_DISPLAY_NAME,
   NETWORK_DEFAULT_PLAN_INTERNAL_NAME,
 } from "@/lib/network-default-plan";
@@ -307,35 +304,6 @@ export async function POST(
     return NextResponse.json({ error: parsedCapabilities.error }, { status: 400 });
   }
 
-  if (parsedCapabilities.capabilities.length > 0) {
-    let catalogLite;
-    try {
-      const cat = await fetchPipelineCatalog();
-      catalogLite = cat.map((e) => ({ id: e.id, models: e.models }));
-    } catch {
-      return NextResponse.json(
-        { error: "Pipeline catalog unavailable; cannot validate capabilities" },
-        { status: 503 },
-      );
-    }
-    const discoverable = await loadDiscoverableSetForApp(appId, catalogLite, db);
-    const discCheck = assertCapabilityRowsDiscoverable(
-      catalogLite,
-      discoverable,
-      parsedCapabilities.capabilities,
-    );
-    if (!discCheck.ok) {
-      return NextResponse.json(
-        {
-          error:
-            "One or more capabilities are not discoverable under Network Price exclusions. Un-exclude them there first.",
-          conflicts: discCheck.conflicts,
-        },
-        { status: 400 },
-      );
-    }
-  }
-
   let discoveryProfileId: string | null = null;
   if (body.discoveryProfileId !== undefined) {
     if (body.discoveryProfileId === null || body.discoveryProfileId === "") {
@@ -438,7 +406,6 @@ export async function POST(
         discoveryProfileId,
         isNetworkDefault: false,
         isStarterDefault: false,
-        discoveryExcludedCapabilities: null,
         createdAt: now,
         updatedAt: now,
       });
@@ -581,33 +548,6 @@ export async function PUT(
   }
 
   if (parsedCapabilities && parsedCapabilities.capabilities.length > 0) {
-    let catalogLite;
-    try {
-      const cat = await fetchPipelineCatalog();
-      catalogLite = cat.map((e) => ({ id: e.id, models: e.models }));
-    } catch {
-      return NextResponse.json(
-        { error: "Pipeline catalog unavailable; cannot validate capabilities" },
-        { status: 503 },
-      );
-    }
-    const discoverable = await loadDiscoverableSetForApp(appId, catalogLite, db);
-    const discCheck = assertCapabilityRowsDiscoverable(
-      catalogLite,
-      discoverable,
-      parsedCapabilities.capabilities,
-    );
-    if (!discCheck.ok) {
-      return NextResponse.json(
-        {
-          error:
-            "One or more capabilities are not discoverable under Network Price exclusions. Un-exclude them there first.",
-          conflicts: discCheck.conflicts,
-        },
-        { status: 400 },
-      );
-    }
-
     const featureKeys = validateCapabilityFeatureKeys({
       clientId: appId,
       planId,
@@ -906,7 +846,7 @@ export async function PUT(
     return NextResponse.json(
       {
         error:
-          "The Network Price default plan cannot be edited via this endpoint; update exclusions via PUT /manifest",
+          "The Network Price default plan cannot be edited",
       },
       { status: 400 },
     );

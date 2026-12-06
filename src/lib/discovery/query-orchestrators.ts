@@ -1,9 +1,9 @@
 /**
  * The hosted MCP's orchestrator query and freshness, over discovery's rows (`fetchDiscoveredOrchestrators`).
- * Pure: the caller has already filtered the requested capabilities to the app's allowlist.
+ * Pure.
  */
 import type { DiscoveredOrchestrator, DiscoveredRunner } from "@/lib/discovery/discovered-orchestrators";
-import { canonicalizeCapability, capabilityAllowKeys, isCapabilityAllowed } from "@/lib/mcp/capability-allow";
+import { canonicalizeCapability, capabilityMatchKeys, capabilityMatches } from "@/lib/discovery/capability-match";
 
 export type OrchestratorMatch = {
   address: string;
@@ -38,7 +38,7 @@ function byAvailabilityThenPrice(a: OrchestratorMatch, b: OrchestratorMatch): nu
 
 /**
  * For each requested capability (keyed by the caller's own string), the orchestrators whose runners offer
- * it, ranked, at most `topN`. A request matches in any spelling the app manifest accepts, `pipeline/*`
+ * it, ranked, at most `topN`. A request matches in any spelling (`capability-match.ts`), `pipeline/*`
  * included.
  */
 export function queryOrchestrators(
@@ -50,10 +50,10 @@ export function queryOrchestrators(
   for (const requested of capabilities) {
     const canonical = canonicalizeCapability(requested);
     if (!canonical) continue;
-    const keys = capabilityAllowKeys([{ pipeline: canonical.pipeline, modelId: canonical.modelId }]);
+    const keys = capabilityMatchKeys([{ pipeline: canonical.pipeline, modelId: canonical.modelId }]);
     keys.add(canonical.raw);
     const offering = orchestrators.flatMap((o) =>
-      o.runners.filter((r) => isCapabilityAllowed(r.capability, keys)).map((r) => orchestratorMatch(o.address, r)),
+      o.runners.filter((r) => capabilityMatches(r.capability, keys)).map((r) => orchestratorMatch(o.address, r)),
     );
     results[requested] = offering.toSorted(byAvailabilityThenPrice).slice(0, topN);
   }

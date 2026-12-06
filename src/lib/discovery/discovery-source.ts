@@ -4,7 +4,7 @@
  * (preview: `https://signer-preview-….up.railway.app/discover-orchestrators`). Without it, the client
  * signer's own `/discover-orchestrators`, as before.
  *
- * The plans page catalog, app manifests and the hosted MCP's network tools all read through here.
+ * The plans page catalog and the hosted MCP's network tools read through here.
  */
 import {
   parseDiscoveredOrchestrators,

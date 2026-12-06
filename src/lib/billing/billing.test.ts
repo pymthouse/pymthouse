@@ -53,7 +53,6 @@ test("deriveSyncState maps pending when active plan has no OM id", () => {
     chargeThresholdUsdMicros: null,
     discoveryProfileId: null,
     isStarterDefault: false,
-    discoveryExcludedCapabilities: null,
     createdAt: "",
     updatedAt: "",
   });

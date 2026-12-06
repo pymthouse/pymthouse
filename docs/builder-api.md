@@ -742,12 +742,6 @@ The oracle source and observation timestamp are stored with each transaction so 
 
 Returns `{ ethUsd: { priceUsd, source, observedAt, isFallback } }`.
 
-### App network capability manifest
-
-`GET`/`PUT /api/v1/apps/{clientId}/manifest` expose the app **network capability manifest** for integrators and discovery. **`GET`** returns a fixed allow-all body (`capabilities: []`, `excludedCapabilities: []`, `manifestVersion: "empty"`) without NaaP or plan resolution. **`PUT`** still updates Network-Price exclusions and returns the fully resolved manifest. The manifest is **not** enforced on the signing hot path: direct DMZ signing does not consult it.
-
-The previous process-local in-memory enforcement cache (`manifest_cache_unavailable` / `capability_not_allowed` fail-closed gate) was removed: it failed closed on any process that had not warmed the cache (extra replicas, restarts, or before the off-hot-path warm completed), rejecting otherwise-valid signing requests. Capability scoping is still expressed through the manifest exclusions surfaced on `…/manifest`; billing attribution below is independent of it.
-
 ### Trusted pipeline/model attribution
 
 Billable **`usage_billing_events`** rows are created when the signing request resolves to a full pipeline **and** model constraint for billing. Price evidence (`priceWeiPerUnit` / `pixelsPerUnit` and orchestrator address) comes from the **negotiated ticket** on the request (decoded orchestrator info), i.e. the price agreed with the orchestrator by **`python-gateway`** before signing — PymtHouse does **not** call NaaP on this hot path.
@@ -816,7 +810,7 @@ Returns the active plan, subscription period, aggregated usage, per-day timeline
 | --- | --- |
 | `includedUsdMicros` | Subscription usage allowance in USD micros (e.g. `10000000` = $10.00). |
 | `billingCycle` | `"monthly"` (default). |
-| `discoveryProfileId` | Optional FK to legacy **`discovery_profiles`** rows. Omitted from billing summary payloads today; may still appear on **`GET .../plans`**. Integrator network capability limits use **`GET .../manifest`**. |
+| `discoveryProfileId` | Optional FK to legacy **`discovery_profiles`** rows. Omitted from billing summary payloads today; may still appear on **`GET .../plans`**. |
 
 #### Capability bundle fields (legacy)
 
@@ -1079,75 +1073,25 @@ curl -sS -u "${CLIENT_ID}:${CLIENT_SECRET}" \
   "name": "My App",
   "status": "approved",
   "billingPattern": "app_level",
-  "allowedScopes": "sign:job users:read …",
-  "links": {
-    "manifest": "/api/v1/apps/app_…/manifest"
-  }
+  "allowedScopes": "sign:job users:read …"
 }
 ```
 
-Network capability availability is **`GET …/manifest`**, not this route.
+What the network offers comes from discovery (`DISCOVERY_URL`, the signer's `/discover-orchestrators`), not this route: `GET /api/v1/pipeline-catalog`, or the hosted MCP's `list_capabilities` and `query_orchestrators`.
 
 **Implementation:** [`src/app/api/v1/apps/[id]/route.ts`](../src/app/api/v1/apps/[id]/route.ts).
 
-### Network capability manifest (integrator pipeline / model caps)
+### Network Price plan
 
-**Canonical** app-level network surface for integrators (e.g. NaaP). Each app has exactly one undeletable **Network Price** plan row (`plans.is_network_default = true`) whose **`discovery_excluded_capabilities`** JSON defines what is **not** discoverable. The live discovery-service catalog minus those exclusions is the resolved list in **`capabilities`**. **Custom billing plans** only carry pricing overrides; they do **not** widen or narrow discovery.
+Each app has exactly one undeletable **Network Price** plan row (`plans.is_network_default = true`): every pipeline and model on the network, at the live network rate. It has no settings to edit. **Custom billing plans** only carry pricing overrides on specific pipeline/model capabilities.
 
-#### Storage (`plans`, network-default row only)
+The per-app network capability manifest (`GET`/`PUT …/manifest`) and its Network Price exclusions were removed: nothing enforced them on signing, and the only reader outside PymtHouse has been retired. The `plans.discovery_excluded_capabilities` column is no longer read or written and is dropped in a later release.
 
-| Field | Shape | Semantics |
-| --- | --- | --- |
-| **`discovery_excluded_capabilities`** | `{ "capabilities": [ { "pipeline", "modelId" } ] }` | **Subtractive** list against the full catalog. `modelId: "*"` removes every current model for that pipeline. **Null** or empty **`capabilities`** means “nothing excluded” (full catalog discoverable). |
-
-The provider dashboard **Plans** page edits these exclusions on the Network Price section. **`PUT /manifest`** writes the same column (body: **`excludedCapabilities` only**). If new exclusions would hide pipeline/models that a **custom** plan still prices in **`plan_capability_bundles`**, **`PUT` returns `409`** until those bundles are removed or exclusions are relaxed.
-
-#### Fail-open (integrators)
-
-- **`capabilities` empty** → no restriction (fail-open). This includes total exclusion edge cases and failed catalog loads on the integrator side.
-- When exclusions are **null/empty**, **`GET`** still loads the catalog and returns the **full** explicit list in **`capabilities`** (not an empty array).
-- If the catalog cannot be loaded → **`503`** with `{ "error": "Pipeline catalog unavailable" }`.
-
-#### Resolution (server-side)
-
-1. **Start from full catalog** — Every `(pipeline, modelId)` currently in discovery-service raw.
-2. **Subtract exclusions** — Remove any member matching an exclusion row `(P, M)` or pipeline wildcard `(P, "*")`.
-3. **Prune** — Drop anything not present in the current catalog.
-
-**`GET`** returns:
-
-```json
-{
-  "capabilities": [ { "pipeline": "…", "modelId": "…" } ],
-  "excludedCapabilities": [ { "pipeline": "…", "modelId": "…" } ],
-  "manifestVersion": "a1b2c3…"
-}
-```
-
-**`manifestVersion`** — SHA-256 prefix (24 hex chars) over sorted `capabilities` + `excludedCapabilities`; use for cache busting.
-
-**`PUT`** (provider session with edit rights) accepts:
-
-```json
-{
-  "excludedCapabilities": [ { "pipeline": "…", "modelId": "…" } ]
-}
-```
-
-The response body matches **`GET`** (re-resolved after write).
-
-**Base path:** `/api/v1/apps/{clientId}/manifest`
-
-| Method | Path | Auth | Description |
-| --- | --- | --- | --- |
-| `GET` | `/manifest` | **M2M Basic** or provider session | Resolved **`capabilities`**, **`excludedCapabilities`**, **`manifestVersion`**. |
-| `PUT` | `/manifest` | Provider session with edit rights | Replace exclusions on the Network Price plan; response same as `GET`. |
-
-**Implementation:** [`src/app/api/v1/apps/[id]/manifest/route.ts`](../src/app/api/v1/apps/[id]/manifest/route.ts), [`src/lib/discovery-allowlist.ts`](../src/lib/discovery-allowlist.ts), [`src/lib/network-default-plan.ts`](../src/lib/network-default-plan.ts), [`src/lib/network-catalog.ts`](../src/lib/network-catalog.ts).
+**Implementation:** [`src/lib/network-default-plan.ts`](../src/lib/network-default-plan.ts), [`src/lib/network-catalog.ts`](../src/lib/network-catalog.ts).
 
 ### Discovery profiles (legacy, provider session + M2M read)
 
-Legacy **discovery_profiles** / **`discovery_profile_bundles`** APIs remain for backward compatibility. Prefer **`GET …/manifest`** for new integrator pipeline/model caps. **Billing plans** may still reference **`discoveryProfileId`** until fully migrated.
+Legacy **discovery_profiles** / **`discovery_profile_bundles`** APIs remain for backward compatibility. **Billing plans** may still reference **`discoveryProfileId`** until fully migrated.
 
 **Base path:** `/api/v1/apps/{clientId}/discovery-profiles`
 
@@ -1167,10 +1111,10 @@ Legacy **discovery_profiles** / **`discovery_profile_bundles`** APIs remain for 
 
 | Method | Path | Auth | Description |
 | --- | --- | --- | --- |
-| `GET` | `/api/v1/apps/{clientId}/plans` | **M2M Basic** (same pattern as billing: path `{clientId}` = public `app_…` id, credentials must resolve to that app) **or** provider dashboard session | List plans and capability bundles. Each row includes **`isNetworkDefault`**, **`isStarterDefault`**, and a display **`name`** (Starter/Network defaults never leak their internal seed names). On the Network Price plan, **`discoveryExcludedCapabilities`**. Optional legacy **`discoveryProfileId`** and resolved **`discoveryPolicy`** when a profile is linked. |
+| `GET` | `/api/v1/apps/{clientId}/plans` | **M2M Basic** (same pattern as billing: path `{clientId}` = public `app_…` id, credentials must resolve to that app) **or** provider dashboard session | List plans and capability bundles. Each row includes **`isNetworkDefault`**, **`isStarterDefault`**, and a display **`name`** (Starter/Network defaults never leak their internal seed names). Optional legacy **`discoveryProfileId`** and resolved **`discoveryPolicy`** when a profile is linked. |
 | `GET` / `PUT` | `/api/v1/apps/{clientId}/starter-plan` | Provider session only | Read or update the app’s free-tier Starter plan. `PUT` accepts any of **`name`**, **`status`** (`active` \| `draft`), **`includedUsdMicros`**. `draft` disables auto-enrollment and new subscribe/change-to; existing subscribers keep the plan. **`PUT` on the Starter id via `/plans`** returns **`400`**. |
-| `POST` | `/api/v1/apps/{clientId}/plans` | Provider session only | Create **custom** plan (`name` required; reserved names **`Network Discovery`** / the current Starter display name / internal default names rejected). **`is_network_default`** cannot be set. Optional legacy **`discoveryProfileId`**. Each **`capabilities[]`** entry is billing-only: `pipeline`, `modelId` (`"*"` allowed), legacy upcharge / max price fields — must reference only **discoverable** rows (catalog minus Network Price exclusions) — **not** `discoveryPolicy`. On publish (`status: active`), syncs to OpenMeter when configured. |
-| `PUT` | `/api/v1/apps/{clientId}/plans` | Provider session only | Update plan (body must include `id`; optional **`capabilities`** replaces entire bundle set). **`is_network_default`** cannot be changed. **`PUT` on the Network Price plan id** returns **`400`** — edit exclusions via **`PUT /manifest`** or the Plans UI. **`PUT` on the Starter default plan id** returns **`400`** — use **`PUT /starter-plan`**. Optional **`discoveryProfileId`** (`null` clears the link). Status may be **`draft`**, **`active`**, or **`phase_out`** (optional **`replacementPlanId`**, **`phaseOutAt`**). |
+| `POST` | `/api/v1/apps/{clientId}/plans` | Provider session only | Create **custom** plan (`name` required; reserved names **`Network Discovery`** / the current Starter display name / internal default names rejected). **`is_network_default`** cannot be set. Optional legacy **`discoveryProfileId`**. Each **`capabilities[]`** entry is billing-only: `pipeline`, `modelId` (`"*"` allowed), legacy upcharge / max price fields — **not** `discoveryPolicy`. On publish (`status: active`), syncs to OpenMeter when configured. |
+| `PUT` | `/api/v1/apps/{clientId}/plans` | Provider session only | Update plan (body must include `id`; optional **`capabilities`** replaces entire bundle set). **`is_network_default`** cannot be changed. **`PUT` on the Network Price plan id** returns **`400`**: it has nothing to edit. **`PUT` on the Starter default plan id** returns **`400`** — use **`PUT /starter-plan`**. Optional **`discoveryProfileId`** (`null` clears the link). Status may be **`draft`**, **`active`**, or **`phase_out`** (optional **`replacementPlanId`**, **`phaseOutAt`**). |
 | `DELETE` | `/api/v1/apps/{clientId}/plans?planId=...` | Provider session only | Delete plan and its bundles. Deleting the **Network Price** / **Starter** default plan returns **`409`**. Returns **`409`** while active OpenMeter subscribers remain — phase out + migrate first. |
 
 **`discoveryPolicy`** (optional JSON object on legacy profile-linked plans, aligned with NaaP orchestrator leaderboard plan inputs):
@@ -1179,7 +1123,7 @@ Legacy **discovery_profiles** / **`discovery_profile_bundles`** APIs remain for 
 - `sortBy` — `"latency"` \| `"price"` \| `"swapRate"` \| `"avail"`  
 - `filters` — `{ gpuRamGbMin?, gpuRamGbMax?, priceMax?, maxAvgLatencyMs?, maxSwapRatio? }` (`maxSwapRatio` 0…1; `gpuRamGbMin` ≤ `gpuRamGbMax` when both set)
 
-**Implementation:** [`src/app/api/v1/apps/[id]/billing/route.ts`](../src/app/api/v1/apps/[id]/billing/route.ts), [`src/app/api/v1/apps/[id]/plans/route.ts`](../src/app/api/v1/apps/[id]/plans/route.ts), [`src/app/api/v1/apps/[id]/starter-plan/route.ts`](../src/app/api/v1/apps/[id]/starter-plan/route.ts), [`src/app/api/v1/apps/[id]/manifest/route.ts`](../src/app/api/v1/apps/[id]/manifest/route.ts), [`src/lib/discovery-plans.ts`](../src/lib/discovery-plans.ts), [`src/lib/discovery-profile-resolve.ts`](../src/lib/discovery-profile-resolve.ts), [`src/lib/discovery-allowlist.ts`](../src/lib/discovery-allowlist.ts), [`src/lib/network-default-plan.ts`](../src/lib/network-default-plan.ts), [`src/lib/starter-default-plan.ts`](../src/lib/starter-default-plan.ts), [`src/lib/network-catalog.ts`](../src/lib/network-catalog.ts).
+**Implementation:** [`src/app/api/v1/apps/[id]/billing/route.ts`](../src/app/api/v1/apps/[id]/billing/route.ts), [`src/app/api/v1/apps/[id]/plans/route.ts`](../src/app/api/v1/apps/[id]/plans/route.ts), [`src/app/api/v1/apps/[id]/starter-plan/route.ts`](../src/app/api/v1/apps/[id]/starter-plan/route.ts), [`src/lib/discovery-plans.ts`](../src/lib/discovery-plans.ts), [`src/lib/discovery-profile-resolve.ts`](../src/lib/discovery-profile-resolve.ts), [`src/lib/network-default-plan.ts`](../src/lib/network-default-plan.ts), [`src/lib/starter-default-plan.ts`](../src/lib/starter-default-plan.ts), [`src/lib/network-catalog.ts`](../src/lib/network-catalog.ts).
 
 ---
 

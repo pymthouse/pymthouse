@@ -504,17 +504,10 @@ export const plans = pgTable(
     discoveryProfileId: text("discovery_profile_id").references(() => discoveryProfiles.id, {
       onDelete: "set null",
     }),
-    /** Exactly one per client: catalog-wide network pricing + integrator discovery exclusions. */
+    /** Exactly one per client: catalog-wide network pricing. */
     isNetworkDefault: boolean("is_network_default").notNull().default(false),
     /** Exactly one per client: free-tier OpenMeter subscription with included usage allowance. */
     isStarterDefault: boolean("is_starter_default").notNull().default(false),
-    /**
-     * Pipelines/models excluded from integrator discovery (NaaP). Only used when
-     * `is_network_default` is true. Same JSON shape as legacy app column.
-     */
-    discoveryExcludedCapabilities: jsonb("discovery_excluded_capabilities").$type<{
-      capabilities: Array<{ pipeline: string; modelId: string }>;
-    } | null>(),
     openmeterPlanId: text("openmeter_plan_id"),
     openmeterPlanVersion: integer("openmeter_plan_version"),
     lastSyncedAt: text("last_synced_at"),

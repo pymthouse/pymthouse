@@ -3,11 +3,10 @@ import "server-only";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 
-import { buildAppManifestForApp } from "@/lib/app-manifest";
 import { DISCOVERY_TOP_N_MAX } from "@/lib/discovery-plans";
 import { resolvePlansDiscoveryForApp } from "@/lib/discovery-profile-resolve";
 import type { McpPrincipal } from "@/lib/mcp/auth";
-import { filterAllowedCapabilities } from "@/lib/mcp/capability-allow";
+import { discoveredCapabilities } from "@/lib/discovery/discovered-orchestrators";
 import { fetchDiscoveredOrchestrators, readDiscoveryUrl } from "@/lib/discovery/discovery-source";
 import { discoveryFreshness, queryOrchestrators } from "@/lib/discovery/query-orchestrators";
 import { createSignerSessionForPrincipal } from "@/lib/mcp/session";
@@ -40,7 +39,7 @@ function errorResult(message: string) {
 /**
  * Hosted Livepeer MCP: user-scoped platform MCP on PymtHouse.
  * Auth is the caller's developer/end-user/M2M credential (no fixed app M2M behind MCP).
- * Network tools are scoped by the app's network discovery / manifest settings.
+ * Network tools read the network's discovery (`DISCOVERY_URL`).
  * Execution (`run_capability` / `start_stream` / `call_live_runner`) stays in the local
  * livepeer-python-gateway examples/comfypeer-mcp client.
  */
@@ -87,16 +86,15 @@ export function createHostedLivepeerMcpServer(principal: McpPrincipal): McpServe
     "list_capabilities",
     {
       description:
-        "List network capabilities allowed for this app (network default plan / discovery exclusions). " +
-        "This is the app-scoped catalog from PymtHouse application settings.",
+        "List the capabilities the network offers now, from its discovery: each is a name " +
+        "query_orchestrators accepts.",
       inputSchema: {},
     },
     async () => {
-      const manifest = await buildAppManifestForApp(principal.developerAppId);
+      const offered = new Set(discoveredCapabilities(await fetchDiscoveredOrchestrators()));
       return textResult({
-        source: "app_manifest",
-        public_client_id: principal.publicClientId,
-        ...manifest,
+        source: "discovery",
+        capabilities: [...offered].toSorted((a, b) => a.localeCompare(b)),
       });
     },
   );
@@ -134,33 +132,15 @@ export function createHostedLivepeerMcpServer(principal: McpPrincipal): McpServe
     {
       description:
         "Orchestrators offering each capability, most free capacity then cheapest first, from the network's " +
-        "discovery. Requests are filtered to this app's network allowlist.",
+        "discovery. A capability matches in any spelling, and pipeline/* matches every model of a pipeline.",
       inputSchema: {
         capabilities: z.array(z.string()).min(1).max(100),
         top_n: z.number().int().positive().max(DISCOVERY_TOP_N_MAX).optional(),
       },
     },
     async ({ capabilities, top_n }) => {
-      const manifest = await buildAppManifestForApp(principal.developerAppId);
-      const filtered = filterAllowedCapabilities(
-        capabilities,
-        manifest.capabilities,
-      );
-      if (filtered.length === 0) {
-        return textResult({
-          error: "none_of_requested_capabilities_allowed_for_app",
-          requested: capabilities,
-          allowed_sample: manifest.capabilities.slice(0, 25),
-          manifest_version: manifest.manifestVersion,
-        });
-      }
       const orchestrators = await fetchDiscoveredOrchestrators();
-      const data = { results: queryOrchestrators(orchestrators, filtered, top_n ?? 50) };
-      return textResult({
-        filtered_capabilities: filtered,
-        dropped_capabilities: capabilities.filter((c) => !filtered.includes(c)),
-        result: data,
-      });
+      return textResult({ results: queryOrchestrators(orchestrators, capabilities, top_n ?? 50) });
     },
   );
 
