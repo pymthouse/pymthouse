@@ -111,9 +111,18 @@ jobs:
       - name: Require runtime secrets in Vercel
         run: |
           set -euo pipefail
-          vars=$(vercel env ls preview --token="$VERCEL_TOKEN" 2>&1)
+          # The project token cannot run `vercel env ls`; read the project's variables through the API.
+          # Values are not decrypted, and nothing from the response is printed.
+          envs_file=$(mktemp)
+          status=$(curl -sS -o "$envs_file" -w '%{http_code}' \
+            "https://api.vercel.com/v10/projects/${VERCEL_PROJECT_ID}/env?teamId=${VERCEL_ORG_ID}" \
+            -H "Authorization: Bearer ${VERCEL_TOKEN}")
+          if [[ "$status" != "200" ]]; then
+            echo "::error::Listing Vercel environment variables failed (HTTP ${status})"
+            exit 1
+          fi
           for name in AUTH_TOKEN_PEPPER; do
-            if ! grep -qE "^[[:space:]]*${name}[[:space:]]" <<<"$vars"; then
+            if ! jq -e --arg k "$name" '[.envs[] | select(.key == $k and (.target | index("preview")))] | length > 0' "$envs_file" >/dev/null; then
               echo "::error::${name} is not set in Vercel's Preview environment"
               exit 1
             fi
