@@ -57,7 +57,7 @@ import {
 } from "@/lib/clearinghouse/authority";
 import { allotEndUser } from "@/lib/clearinghouse/end-user-allocations";
 import { AppTenantError } from "@/lib/clearinghouse/app-tenants";
-import { builderAccountApp, type BuilderAccountApp } from "@/lib/clearinghouse/builder-account";
+import { builderAccountApp, ensureBuilderAccount, type BuilderAccountApp } from "@/lib/clearinghouse/builder-account";
 import { adoptAllottedRoute, PaymentRouteError } from "@/lib/clearinghouse/payment-routes";
 import { sanitizeForLog } from "@/lib/sanitize-for-log";
 import {
@@ -162,6 +162,8 @@ export type RouterTokenDeps = {
   isAppUser: (appId: string, externalUserId: string) => Promise<boolean>;
   /** The app whose users are builders: an owner's own usage is paid there. */
   builderAccountApp: () => Promise<BuilderAccountApp | null>;
+  /** Make the owner's builder account unless they have one; whether it is active. */
+  builderAccount: (app: BuilderAccountApp, userId: string) => Promise<boolean>;
   loadBinding: (appId: string) => Promise<AppBalanceBinding | null>;
   /** The app's Stripe plane from its billing config (true: live), or null when it has none. */
   livemode: (appId: string) => Promise<boolean | null>;
@@ -216,6 +218,7 @@ export const defaultRouterTokenDeps: RouterTokenDeps = {
     return row?.status === "active";
   },
   builderAccountApp,
+  builderAccount: ensureBuilderAccount,
   loadBinding: loadAppBalanceBinding,
   livemode: loadAppLivemode,
   billingIdentity: resolveOpenMeterBillingIdentity,
@@ -301,8 +304,8 @@ async function ownerPayer(ownerId: string, deps: RouterTokenDeps): Promise<Payer
   const app = await deps.builderAccountApp();
   if (!app) throw new RouterTokenError("temporarily_unavailable", "There is no platform default app for builders' accounts", 503);
   const binding = await m4Binding(app.developerAppId, deps, "The owner's builder account is not on the M4 clearinghouse");
-  if (!(await deps.isAppUser(app.developerAppId, ownerId))) {
-    throw new RouterTokenError("invalid_request", "The owner has no builder account on the platform default app yet", 400);
+  if (!(await deps.builderAccount(app, ownerId))) {
+    throw new RouterTokenError("invalid_request", "The owner's builder account is suspended", 400);
   }
   return { app, binding, externalUserId: ownerId };
 }

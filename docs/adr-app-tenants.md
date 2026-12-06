@@ -32,10 +32,16 @@ a user's allocation in one of them.
   one plane of one app. The platform default app is an app like any other, operated by the administrator.
 - **Users of a developer's app are that app's alone.** Its backend names them (`external_user_id`), and an id
   it gave its user is that app's, even when it equals the owner's PymtHouse id.
-- **A builder's account is their allocation in the platform default app.** Builders already join it as users,
-  keyed by their PymtHouse user id, when they mint a network key. An owner's token, from any of their apps,
-  is paid from this allocation, so an owner has one balance. The separate owner actor (`owner-{users.id}`)
-  and its per-tenant allocation are gone.
+- **A builder's account is their allocation in the platform default app.** Builders join it as users, keyed
+  by their PymtHouse user id: when they mint a network key, and otherwise on first need (an owner's token, a
+  top-up), while the default app is on M4. An operator's suspension of that user stands, and the account is
+  never reactivated on need. An owner's token, from any of their apps, is paid from this allocation, so an
+  owner has one balance. The separate owner actor (`owner-{users.id}`) and its per-tenant allocation are gone.
+- **Builders pay PymtHouse.** A builder adds credit with `POST /api/v1/me/credits/top-up`: a Checkout on the
+  platform Stripe account, crediting their allocation through the prepaid saga. The default app's billing
+  plane must be the platform key's (409 otherwise), so the credit lands in the tenant the builder spends from. The webhook
+  accepts an end user's payment collected on the platform account for the platform default app only; every
+  other app's users pay through its Connected Account.
 - **The token is the payer's.** `tenant_id`, `sub`, `client_id`, `external_user_id` and `billing_subject_key`
   all name the payer and the payer's app. The requesting app only authorizes. An owner's usage of their app
   is therefore attributed to their builder account, not to that app.
@@ -93,7 +99,7 @@ two tenants move to Enterprise Demo, their one M4 app.
 
 - **Owner tokens wait for the default app.** The platform default app is on OpenMeter, on staging and
   production, so an owner's token is refused (400 `invalid_target`) until it moves to M4 (unified plan PR 5).
-  That move must also give every app owner a builder account, since only network-key holders have one today.
+  Builder accounts are made on first need, so the move needs no backfill of app owners.
 - An owner with several M4 apps funds each app's sandbox grant separately. The billing page lists each app's
   grant by name and plane, and the sidebar shows what is held for users per plane, leaving out a plane when
   any of its grants cannot be read, so it never shows too little.
