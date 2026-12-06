@@ -13,6 +13,41 @@ import { m4BalanceAppProblem } from "@/lib/billing/m4-balance-problem";
 import { isM4BalanceApp } from "@/lib/clearinghouse/authority";
 import { grantAllowanceUsdMicros } from "@/lib/openmeter/grant-allowance";
 
+type RefusedGrant = Extract<ReturnType<typeof decideAppUserCreditGrant>, { ok: false }>;
+
+/** The problem+json answer for a grant the app's billing mode refuses. */
+function refusedGrantProblem(decision: RefusedGrant): NextResponse {
+  if (decision.code === "owner_wire_not_end_user") {
+    return NextResponse.json(
+      {
+        type: "https://pymthouse.com/problems/owner-wire-not-end-user",
+        title: "Owner wire subject not allowed",
+        status: 400,
+        code: decision.code,
+        error: decision.error,
+      },
+      {
+        status: 400,
+        headers: { "Content-Type": "application/problem+json" },
+      },
+    );
+  }
+  return NextResponse.json(
+    {
+      type: "https://pymthouse.com/problems/owner-rollup-credit-owner",
+      title: "Credit the owner wallet",
+      status: 409,
+      code: decision.code,
+      ownerUserId: decision.ownerUserId,
+      error: decision.error,
+    },
+    {
+      status: 409,
+      headers: { "Content-Type": "application/problem+json" },
+    },
+  );
+}
+
 /**
  * POST /api/v1/admin/billing/apps/[appId]/users/[externalUserId]/grants
  *
@@ -60,35 +95,7 @@ export const POST = withAdminGuardParams<{
     externalUserId,
   });
   if (!decision.ok) {
-    if (decision.code === "owner_wire_not_end_user") {
-      return NextResponse.json(
-        {
-          type: "https://pymthouse.com/problems/owner-wire-not-end-user",
-          title: "Owner wire subject not allowed",
-          status: 400,
-          code: decision.code,
-          error: decision.error,
-        },
-        {
-          status: 400,
-          headers: { "Content-Type": "application/problem+json" },
-        },
-      );
-    }
-    return NextResponse.json(
-      {
-        type: "https://pymthouse.com/problems/owner-rollup-credit-owner",
-        title: "Credit the owner wallet",
-        status: 409,
-        code: decision.code,
-        ownerUserId: decision.ownerUserId,
-        error: decision.error,
-      },
-      {
-        status: 409,
-        headers: { "Content-Type": "application/problem+json" },
-      },
-    );
+    return refusedGrantProblem(decision);
   }
 
   const grantExternalUserId =
