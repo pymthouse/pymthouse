@@ -3,7 +3,7 @@ import { NextResponse } from "next/server";
 import { withAdminGuardParams } from "@/lib/api-guards";
 import { createCorrelationId, writeAuditLog } from "@/lib/audit";
 import { parseAdminGrantBody } from "@/lib/billing/admin-grant-body";
-import { buildGrantIdempotencyKey } from "@/lib/billing/admin-grant-idempotency";
+import { adminGrantKey, buildGrantIdempotencyKey } from "@/lib/billing/admin-grant-idempotency";
 import {
   decideAppUserCreditGrant,
   loadAppCreditContext,
@@ -102,15 +102,13 @@ export const POST = withAdminGuardParams<{
       payerId: grantExternalUserId,
       amountUsdMicros: parsed.value.amountUsdMicros,
       note: parsed.value.note,
-      key:
-        request.headers.get("Idempotency-Key")?.trim() ||
-        buildGrantIdempotencyKey({
-          adminId: context.admin.id,
-          ownerUserId: grantExternalUserId,
-          amountUsdMicros: parsed.value.amountUsdMicros.toString(),
-          source: parsed.value.source,
-          note: parsed.value.note,
-        }),
+      key: adminGrantKey(request.headers.get("Idempotency-Key"), {
+        adminId: context.admin.id,
+        ownerUserId: grantExternalUserId,
+        amountUsdMicros: parsed.value.amountUsdMicros.toString(),
+        source: parsed.value.source,
+        note: parsed.value.note,
+      }),
       auditMetadata: { appId: app.id, requestedExternalUserId: externalUserId, source: parsed.value.source },
     });
   }

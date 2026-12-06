@@ -23,3 +23,15 @@ export function buildGrantIdempotencyKey(input: {
     String(bucket),
   ].join(":");
 }
+
+/**
+ * The caller's `Idempotency-Key` header when it sent one; otherwise the derived key, so the same admin
+ * asking for the same credit within a minute is one credit.
+ */
+export function adminGrantKey(
+  idempotencyKeyHeader: string | null,
+  derived: Parameters<typeof buildGrantIdempotencyKey>[0],
+): string {
+  return idempotencyKeyHeader?.trim() || buildGrantIdempotencyKey(derived);
+}
+

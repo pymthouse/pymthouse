@@ -117,7 +117,8 @@ export const drizzlePromoLedger: PromoLedger = {
   reserveDraw: (entry) =>
     db.transaction(async (tx) => {
       // One reservation at a time per plane, so two draws cannot both spend the last of the promo.
-      await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`platform-promo:${entry.livemode}`}))`);
+      const lockKey = `platform-promo:${entry.livemode}`;
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${lockKey}))`);
       const existing = await byRef(tx, entry.operationRef);
       if (existing && existing.status !== "failed") return { kind: "reserved", entry: existing };
       const { availableUsdMicros } = await totalsWith(tx, entry.livemode);

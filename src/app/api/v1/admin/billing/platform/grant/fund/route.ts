@@ -3,7 +3,7 @@ import { NextResponse } from "next/server";
 import { withAdminGuard } from "@/lib/api-guards";
 import { createCorrelationId, writeAuditLog } from "@/lib/audit";
 import { parseAdminGrantBody } from "@/lib/billing/admin-grant-body";
-import { buildGrantIdempotencyKey } from "@/lib/billing/admin-grant-idempotency";
+import { adminGrantKey } from "@/lib/billing/admin-grant-idempotency";
 import { platformGrantProblem, promoEntryJson } from "@/lib/billing/platform-promo-http";
 import { fundPlatformGrant } from "@/lib/clearinghouse/platform-grant";
 
@@ -26,15 +26,13 @@ export const POST = withAdminGuard(async (request, context) => {
     return NextResponse.json({ error: parsed.error }, { status: 400 });
   }
   const { amountUsdMicros, note } = parsed.value;
-  const key =
-    request.headers.get("Idempotency-Key")?.trim() ||
-    buildGrantIdempotencyKey({
-      adminId: context.admin.id,
-      ownerUserId: "platform-grant",
-      amountUsdMicros: amountUsdMicros.toString(),
-      source: "fund",
-      note,
-    });
+  const key = adminGrantKey(request.headers.get("Idempotency-Key"), {
+    adminId: context.admin.id,
+    ownerUserId: "platform-grant",
+    amountUsdMicros: amountUsdMicros.toString(),
+    source: "fund",
+    note,
+  });
   const correlationId = createCorrelationId();
   const audit = (status: "success" | "error", metadata: Record<string, unknown>) =>
     writeAuditLog({

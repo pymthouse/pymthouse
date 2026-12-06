@@ -6,7 +6,7 @@ import { developerApps, oidcClients, users } from "@/db/schema";
 import { withAdminGuardParams } from "@/lib/api-guards";
 import { createCorrelationId, writeAuditLog } from "@/lib/audit";
 import { parseAdminGrantBody } from "@/lib/billing/admin-grant-body";
-import { buildGrantIdempotencyKey } from "@/lib/billing/admin-grant-idempotency";
+import { adminGrantKey, buildGrantIdempotencyKey } from "@/lib/billing/admin-grant-idempotency";
 import { adminPromoCreditResponse } from "@/lib/billing/admin-promo-credit";
 import { m4BalanceAppProblem } from "@/lib/billing/m4-balance-problem";
 import { clearinghouseBuilderAccountApp, ensureBuilderAccount } from "@/lib/clearinghouse/builder-account";
@@ -84,15 +84,13 @@ export const POST = withAdminGuardParams<{ userId: string }>(
         payerId: userId,
         amountUsdMicros,
         note,
-        key:
-          request.headers.get("Idempotency-Key")?.trim() ||
-          buildGrantIdempotencyKey({
-            adminId: context.admin.id,
-            ownerUserId: userId,
-            amountUsdMicros: amountUsdMicros.toString(),
-            source,
-            note,
-          }),
+        key: adminGrantKey(request.headers.get("Idempotency-Key"), {
+          adminId: context.admin.id,
+          ownerUserId: userId,
+          amountUsdMicros: amountUsdMicros.toString(),
+          source,
+          note,
+        }),
         auditMetadata: { ownerUserId: userId, source },
       });
     }
