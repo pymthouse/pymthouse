@@ -5,6 +5,8 @@ import type { OpenMeter } from "@openmeter/sdk";
 import { db } from "@/db/index";
 import { appBillingConfig, developerApps, oidcClients, plans } from "@/db/schema";
 import { calendarMonthBoundsUtc, resolveBillingCycle } from "@/lib/billing-utils";
+import type { OwnerGrantRead } from "@/lib/balance/owner-grant-view";
+import { readOwnerGrants } from "@/lib/balance/owner-grants";
 import { authOptions } from "@/lib/next-auth-options";
 import {
   getHostedAdminClient,
@@ -105,6 +107,11 @@ export type OwnerBillingPayload = {
   userId: string;
   cycle: { start: string; end: string };
   creditAllowance: CreditAllowanceSummary | null;
+  /**
+   * What the clearinghouse holds for the owner's M4 apps, per plane they have a tenant on (live first).
+   * Separate from `creditAllowance`, the OpenMeter owner wallet, which it never feeds.
+   */
+  clearinghouseGrants: OwnerGrantRead[];
   /** Every attached Stripe payment method (Plane A), default flagged. */
   paymentMethods: OwnerPaymentMethodListItem[];
   /**
@@ -842,6 +849,7 @@ export async function getOwnerBillingData(
     invoicesResult,
     stripeInvoices,
     creditGrants,
+    clearinghouseGrants,
   ] = await Promise.all([
       getOwnerPrepaidCreditBalance(userId).catch((err) => {
         console.warn(
@@ -906,6 +914,14 @@ export async function getOwnerBillingData(
           ledgerInputsDegraded = true;
         },
       ),
+      // Each plane has its own deadline inside the read; only the tenant lookup can fail here.
+      readOwnerGrants(userId).catch((err) => {
+        console.warn(
+          "owner-billing: clearinghouse grant lookup failed",
+          err instanceof Error ? err.message : String(err),
+        );
+        return [] as OwnerGrantRead[];
+      }),
     ]);
 
   const dailyUsage = await withSoftTimeout(
@@ -996,6 +1012,7 @@ export async function getOwnerBillingData(
       userId,
       cycle,
       creditAllowance,
+      clearinghouseGrants,
       paymentMethods,
       hasChargeableBillingMethod: chargeableLookup === true,
       subscriptions: displaySubscriptions,

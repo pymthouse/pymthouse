@@ -1,0 +1,68 @@
+import CreditUsageBar from "@/components/CreditUsageBar";
+import InfoTooltip from "@/components/InfoTooltip";
+import type { OwnerGrantRead } from "@/lib/balance/owner-grant-view";
+import { formatUsedPercent, usedPercent } from "@/lib/credit-usage";
+import { formatUsdMicrosSummary } from "@/lib/format-usd-micros";
+
+type ClearinghouseGrantStripProps = Readonly<{ read: OwnerGrantRead }>;
+
+const PLANE_LABEL = { live: "Live", sandbox: "Sandbox" } as const;
+
+const GRANT_TIP =
+  "What the clearinghouse holds for your apps that bill through it, on this plane. Your users' payments " +
+  "fund their own allocations; your own top-ups stay unallotted until they are allotted. Spent is what " +
+  "jobs have used.";
+
+function Heading({ read }: ClearinghouseGrantStripProps) {
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <p className="font-mono text-[10.5px] font-medium uppercase tracking-[0.06em] text-zinc-500">
+        Held for your app users
+      </p>
+      <span className="rounded border border-white/[0.08] px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-wide text-zinc-400">
+        {PLANE_LABEL[read.plane]}
+      </span>
+      <InfoTooltip label={GRANT_TIP} wide />
+    </div>
+  );
+}
+
+/** One plane of what the clearinghouse holds for an owner's apps (`readOwnerGrants`). */
+export default function ClearinghouseGrantStrip({ read }: ClearinghouseGrantStripProps) {
+  if (read.kind === "unavailable") {
+    return (
+      <div className="mb-5 flex flex-col gap-2 rounded-lg border border-white/[0.06] bg-black/20 px-4 py-3.5">
+        <Heading read={read} />
+        <p className="text-[12px] text-zinc-500">The clearinghouse balance can&apos;t be read right now.</p>
+      </div>
+    );
+  }
+
+  const { grant } = read;
+  const held = BigInt(grant.heldUsdMicros);
+  const pct = usedPercent(BigInt(grant.spentUsdMicros), BigInt(grant.paidInUsdMicros));
+
+  return (
+    <div className="mb-5 flex flex-col gap-3 rounded-lg border border-white/[0.06] bg-black/20 px-4 py-3.5">
+      <Heading read={read} />
+      <span className="font-mono text-[15px] tabular-nums leading-none text-zinc-400">
+        <b className="mr-0.5 text-[22px] font-medium tracking-[-0.01em] text-zinc-100">
+          {formatUsdMicrosSummary(grant.heldUsdMicros)}
+        </b>
+        <span className="text-zinc-500"> held of {formatUsdMicrosSummary(grant.paidInUsdMicros)} paid in</span>
+      </span>
+      <CreditUsageBar pct={pct} hasBalance={held > 0n} label="Clearinghouse balance spent" />
+      <div className="flex flex-wrap items-baseline justify-between gap-4 text-[12px] text-zinc-500">
+        <span className="font-mono">
+          <b className="font-medium text-zinc-300">{formatUsdMicrosSummary(grant.allottedUsdMicros)}</b> in users&apos;
+          allocations
+          {" · "}
+          <b className="font-medium text-zinc-300">{formatUsdMicrosSummary(grant.unallottedUsdMicros)}</b> unallotted
+          {" · "}
+          <b className="font-medium text-zinc-300">{formatUsdMicrosSummary(grant.spentUsdMicros)}</b> spent
+        </span>
+        <span className="font-mono text-[11.5px] text-zinc-600">{formatUsedPercent(pct)}% spent</span>
+      </div>
+    </div>
+  );
+}
