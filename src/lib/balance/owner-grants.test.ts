@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import type { M4Grant, M4Result } from "@/lib/clearinghouse/m4-client";
-import { isDisplayableGrant } from "@/lib/balance/owner-grant-view";
+import { isDisplayableGrant, sidebarGrantLines } from "@/lib/balance/owner-grant-view";
 import { readOwnerGrants, type OwnerTenantRef } from "@/lib/balance/owner-grants";
 
 /** Staging's sandbox grant on 2026-12-06: $95 paid in by end users, nearly all still in their allocations. */
@@ -99,5 +99,38 @@ test("a plane that doesn't answer in time is unavailable, and the other plane st
       ["live", "unavailable"],
       ["sandbox", "ok"],
     ],
+  );
+});
+
+test("the sidebar shows each funded grant it could read, live first, and leaves out an unreadable one", async () => {
+  const { deps: d } = deps(
+    [
+      { livemode: false, tenantId: "t_sandbox" },
+      { livemode: true, tenantId: "t_live" },
+      { livemode: true, tenantId: "t_empty" },
+    ],
+    {
+      t_sandbox: { kind: "applied", value: SANDBOX },
+      t_live: { kind: "transient", detail: "M4 unreachable" },
+    },
+  );
+  const reads = await readOwnerGrants("owner_1", d);
+  assert.deepEqual(sidebarGrantLines(reads), [{ plane: "sandbox", heldUsdMicros: "94955665" }]);
+  assert.deepEqual(
+    sidebarGrantLines([
+      {
+        plane: "live",
+        kind: "ok",
+        grant: {
+          status: "active",
+          heldUsdMicros: "0",
+          paidInUsdMicros: "0",
+          spentUsdMicros: "0",
+          allottedUsdMicros: "0",
+          unallottedUsdMicros: "0",
+        },
+      },
+    ]),
+    [],
   );
 });

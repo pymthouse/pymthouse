@@ -23,3 +23,16 @@ export type OwnerGrantRead =
 export function isDisplayableGrant(read: OwnerGrantRead): boolean {
   return read.kind === "unavailable" || BigInt(read.grant.paidInUsdMicros) > 0n;
 }
+
+/** A grant as the sidebar shows it: the amount held on one plane. */
+export type SidebarGrantLine = { plane: OwnerGrantPlane; heldUsdMicros: string };
+
+/**
+ * The sidebar's quiet lines: each funded grant that could be read, live first. An unreadable plane is left
+ * out of the sidebar (the billing page says it can't be read), so it never shows as $0.
+ */
+export function sidebarGrantLines(reads: readonly OwnerGrantRead[]): SidebarGrantLine[] {
+  return reads.flatMap((read) =>
+    read.kind === "ok" && isDisplayableGrant(read) ? [{ plane: read.plane, heldUsdMicros: read.grant.heldUsdMicros }] : [],
+  );
+}
