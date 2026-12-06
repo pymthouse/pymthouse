@@ -1,6 +1,6 @@
 /**
  * Token requests PymtHouse answers itself, before node-oidc-provider sees them: router
- * tokens, programmatic refresh-token rotation, the signer token mints, and RFC 8693 token
+ * tokens (by the M2M client or by an app user's API key), programmatic refresh-token rotation, the signer token mints, and RFC 8693 token
  * exchange. Each is recognised from the request's form, parsed once by the route, in this
  * order; anything else (and a refresh token this layer does not know) goes on to the provider.
  */
@@ -30,7 +30,12 @@ import { rotateProgrammaticRefreshToken } from "@/lib/oidc/programmatic-tokens";
 import { assertSignJobNotMixedWithAdmin, SignJobScopeExclusivityError } from "@/lib/oidc/scopes";
 import { handleSignerJwtTokenExchange, isSignerJwtTokenExchangeRequest } from "@/lib/oidc/signer-jwt-token-exchange";
 import { handleTokenExchange, isTokenExchangeGrant, TokenExchangeError } from "@/lib/oidc/token-exchange";
-import { handleRouterTokenRequest, isRouterTokenRequest, RouterTokenError } from "@/lib/oidc/mint-router-token";
+import {
+  handleRouterTokenRequest,
+  RouterTokenError,
+  routerTokenRequest,
+  type RouterTokenRequest,
+} from "@/lib/oidc/mint-router-token";
 import { clientCredentialsFromTokenRequest } from "@/lib/oidc/token-request-client-credentials";
 
 const NO_STORE = { "Cache-Control": "no-store", Pragma: "no-cache" } as const;
@@ -97,22 +102,14 @@ async function signerMint(form: TokenForm, label: string, mint: () => Promise<un
 }
 
 /** A router token (mint-router-token.ts), or its refusal. */
-async function routerTokenResponse(form: TokenForm): Promise<NextResponse> {
+async function routerTokenResponse(request: RouterTokenRequest): Promise<NextResponse> {
   try {
-    return noStore(
-      await handleRouterTokenRequest({
-        clientId: form.clientId,
-        clientSecret: form.clientSecret,
-        externalUserId: form.params.get("external_user_id"),
-        resource: form.params.getAll("resource"),
-      }),
-    );
+    return noStore(await handleRouterTokenRequest(request));
   } catch (err) {
     if (err instanceof RouterTokenError) {
-      return NextResponse.json(
-        { error: err.code, error_description: err.message },
-        { status: err.status, headers: { "Cache-Control": "no-store" } },
-      );
+      const headers: Record<string, string> = { ...NO_STORE };
+      if (err.status === 401) headers["WWW-Authenticate"] = 'Basic realm="token"';
+      return NextResponse.json({ error: err.code, error_description: err.message }, { status: err.status, headers });
     }
     console.error("[OIDC] router token error:", err);
     return NextResponse.json(
@@ -238,10 +235,12 @@ export async function interceptTokenRequest(
   params: URLSearchParams,
 ): Promise<NextResponse | null> {
   const grantType = params.get("grant_type") || "";
-  const form: TokenForm = { params, grantType, ...clientCredentialsFromTokenRequest(request, params) };
+  const client = clientCredentialsFromTokenRequest(request, params);
+  const form: TokenForm = { params, grantType, ...client };
 
-  if (isRouterTokenRequest(params)) {
-    return routerTokenResponse(form);
+  const router = routerTokenRequest(params, client);
+  if (router) {
+    return routerTokenResponse(router);
   }
   if (grantType === "refresh_token") {
     const refreshed = await refreshResponse(form);

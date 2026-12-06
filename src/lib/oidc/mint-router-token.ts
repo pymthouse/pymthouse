@@ -3,16 +3,24 @@
  * runs an app's jobs (src/lib/workers), a builder-core work engine that picks the
  * tenant from the token. The platform worker serves every owner's M4 tenant (D89).
  *
- * An app's M2M client asks with `grant_type=client_credentials` and
- * `resource=<the worker's audience>` (RFC 8707), for one of its users
- * (`external_user_id`) or, without one, for the app owner. The tenant is the app
- * owner's for the app's Stripe plane, derived here and never taken from the request,
- * and so is the worker: a resource naming any other worker is refused.
+ * Two requests get one, each with `resource=<the worker's audience>` (RFC 8707):
+ * - an app's M2M client with `grant_type=client_credentials`, for one of its users
+ *   (`external_user_id`) or, without one, for the app owner;
+ * - an RFC 8693 exchange of an app user's API key (`subject_token_type=…:api_key`),
+ *   for that user. The key is the credential, as in the API-key signer exchange:
+ *   a worker exchanges the key an editor sends it (OpenAI-compatible clients hold
+ *   one static key), and so can the user's own code. Client credentials are optional;
+ *   when given they must be valid.
+ * Both share one mint (`mintRouterToken`), so they make the same checks. The tenant is
+ * the app owner's for the app's Stripe plane, derived here and never taken from the
+ * request, and so is the worker: a resource naming any other worker is refused.
  * The actor's allocation is allotted through the worker on every request (a repeat
  * replays it), so a token always names an actor whose allocation key the worker holds:
  * never a payment route's actor, which an app's backend can register.
  *
  * Every check comes before anything is made, allotted or signed:
+ * - a key must be an active app user's (`resolveActiveAppApiKeyFromBearer`), else
+ *   `invalid_grant`;
  * - the owner's token (no `external_user_id`) needs `sign:job` on the M2M client and
  *   the app's public client, as the owner's signer mint does;
  * - a user's token needs `sign:mint_user_token` and an active user of this app
@@ -35,6 +43,7 @@ import { v4 as uuidv4 } from "uuid";
 
 import { db } from "@/db/index";
 import { appUsers } from "@/db/schema";
+import { resolveActiveAppApiKeyFromBearer } from "@/lib/app-api-keys";
 import {
   loadAppBalanceBinding,
   loadAppLivemode,
@@ -44,6 +53,10 @@ import { allotEndUser } from "@/lib/clearinghouse/end-user-allocations";
 import { ensureOwnerAllocation, OwnerTenantError } from "@/lib/clearinghouse/owner-tenants";
 import { adoptAllottedRoute, PaymentRouteError } from "@/lib/clearinghouse/payment-routes";
 import { sanitizeForLog } from "@/lib/sanitize-for-log";
+import {
+  GRANT_TYPE_TOKEN_EXCHANGE,
+  isApiKeySubjectTokenType,
+} from "@/lib/oidc/app-scoped-signer-token-exchange";
 import { validateClientSecret } from "@/lib/oidc/clients";
 import { getIssuer } from "@/lib/oidc/issuer-urls";
 import { ACCESS_TOKEN_JWT_TYP, ensureSigningKey } from "@/lib/oidc/jwks";
@@ -66,7 +79,13 @@ const MAX_TTL_SECONDS = 3600; // builder-core refuses a longer token (LPB_JWT_MA
 
 export class RouterTokenError extends Error {
   constructor(
-    readonly code: "invalid_client" | "invalid_request" | "invalid_scope" | "invalid_target" | "temporarily_unavailable",
+    readonly code:
+      | "invalid_client"
+      | "invalid_grant"
+      | "invalid_request"
+      | "invalid_scope"
+      | "invalid_target"
+      | "temporarily_unavailable",
     message: string,
     readonly status: number,
   ) {
@@ -80,15 +99,54 @@ export function routerTokenTtlSeconds(): number {
   return Math.min(Math.max(Math.floor(raw), 60), MAX_TTL_SECONDS);
 }
 
-/** A client_credentials request whose resource is a worker. */
-export function isRouterTokenRequest(params: URLSearchParams): boolean {
-  return params.get("grant_type") === "client_credentials" && params.getAll("resource").some(isWorkerAudience);
+const ISSUED_ACCESS_TOKEN_TYPE = "urn:ietf:params:oauth:token-type:access_token";
+
+/** A request for a router token, by the M2M client or by an app user's API key. */
+export type RouterTokenRequest =
+  | {
+      grant: "client_credentials";
+      clientId: string;
+      clientSecret: string;
+      externalUserId: string | null;
+      resource: string[];
+    }
+  | { grant: "api_key"; subjectToken: string; clientId: string; clientSecret: string; resource: string[] };
+
+export type RouterTokenResponse = {
+  access_token: string;
+  token_type: "Bearer";
+  expires_in: number;
+  scope: string;
+  /** RFC 8693: present on an exchange's answer. */
+  issued_token_type?: typeof ISSUED_ACCESS_TOKEN_TYPE;
+};
+
+/**
+ * The router token request a token form asks for, or null when it asks for something
+ * else: client_credentials or an API-key exchange, with a worker as its resource.
+ */
+export function routerTokenRequest(
+  params: URLSearchParams,
+  client: { clientId: string; clientSecret: string },
+): RouterTokenRequest | null {
+  const resource = params.getAll("resource");
+  if (!resource.some(isWorkerAudience)) return null;
+  const grantType = params.get("grant_type");
+  if (grantType === "client_credentials") {
+    return { grant: "client_credentials", ...client, externalUserId: params.get("external_user_id"), resource };
+  }
+  if (grantType === GRANT_TYPE_TOKEN_EXCHANGE && isApiKeySubjectTokenType(params.get("subject_token_type") ?? "")) {
+    return { grant: "api_key", subjectToken: params.get("subject_token") ?? "", ...client, resource };
+  }
+  return null;
 }
 
 type Actor = { tenantId: string; actorId: string };
 
 export type RouterTokenDeps = {
   authenticate: (clientId: string, clientSecret: string) => Promise<boolean>;
+  /** The app user an active API key belongs to, or null for any other credential. */
+  apiKey: (subjectToken: string) => Promise<{ developerAppId: string; publicClientId: string; externalUserId: string } | null>;
   linkedApp: typeof resolveLinkedM2mApp;
   m2mScopes: (clientId: string) => Promise<Set<string>>;
   /** Refuses (MintUserSignerTokenError) an M2M client that may not run paid work as the app owner. */
@@ -137,6 +195,7 @@ export type RouterTokenClaims = {
 
 export const defaultRouterTokenDeps: RouterTokenDeps = {
   authenticate: validateClientSecret,
+  apiKey: resolveActiveAppApiKeyFromBearer,
   linkedApp: resolveLinkedM2mApp,
   m2mScopes: loadM2mAllowedScopes,
   assertOwnerSignJob: assertM2mCanMintOwnerSignJob,
@@ -238,21 +297,56 @@ async function authorizedSubject(
   return named;
 }
 
-/** The token response for a router token request (see the module comment). */
-export async function handleRouterTokenRequest(
-  input: { clientId: string; clientSecret: string; externalUserId: string | null; resource: string[] },
-  deps: RouterTokenDeps = defaultRouterTokenDeps,
-): Promise<{ access_token: string; token_type: "Bearer"; expires_in: number; scope: string }> {
+/** The app and the payer a token is for: `externalUserId` null is the app owner. */
+type RouterSubject = {
+  app: { developerAppId: string; publicClientId: string };
+  binding: AppBalanceBinding;
+  externalUserId: string | null;
+};
+
+/** The app's binding, which must be on the M4 clearinghouse. */
+async function m4Binding(appId: string, deps: RouterTokenDeps): Promise<AppBalanceBinding> {
+  const binding = await deps.loadBinding(appId);
+  if (binding?.authority !== "m4") {
+    throw new RouterTokenError("invalid_target", "The app's balance is not on the M4 clearinghouse", 400);
+  }
+  return binding;
+}
+
+/** The M2M client's subject: the owner, or an active user of its app it may mint for. */
+async function m2mSubject(
+  input: Extract<RouterTokenRequest, { grant: "client_credentials" }>,
+  deps: RouterTokenDeps,
+): Promise<RouterSubject> {
   if (!input.clientId || !(await deps.authenticate(input.clientId, input.clientSecret))) {
     throw new RouterTokenError("invalid_client", "Invalid client credentials", 401);
   }
   const app = await deps.linkedApp(input.clientId);
   if (!app) throw new RouterTokenError("invalid_client", "Router tokens are for an app's M2M client", 401);
-  const binding = await deps.loadBinding(app.developerAppId);
-  if (binding?.authority !== "m4") {
-    throw new RouterTokenError("invalid_target", "The app's balance is not on the M4 clearinghouse", 400);
+  const binding = await m4Binding(app.developerAppId, deps);
+  return { app, binding, externalUserId: await authorizedSubject(input, app, deps) };
+}
+
+/** The API key's subject: the active app user it belongs to. */
+async function apiKeySubject(
+  input: Extract<RouterTokenRequest, { grant: "api_key" }>,
+  deps: RouterTokenDeps,
+): Promise<RouterSubject> {
+  if (input.clientId && !(await deps.authenticate(input.clientId, input.clientSecret))) {
+    throw new RouterTokenError("invalid_client", "Invalid client credentials", 401);
   }
-  const externalUserId = await authorizedSubject(input, app, deps);
+  const key = input.subjectToken.trim() ? await deps.apiKey(input.subjectToken) : null;
+  if (!key) throw new RouterTokenError("invalid_grant", "subject_token is not an active API key of an app user", 400);
+  const binding = await m4Binding(key.developerAppId, deps);
+  return { app: key, binding, externalUserId: key.externalUserId };
+}
+
+/** Sign the subject's token for the worker that runs the app's jobs (see the module comment). */
+async function mintRouterToken(
+  { app, binding, externalUserId }: RouterSubject,
+  resource: string[],
+  deps: RouterTokenDeps,
+): Promise<RouterTokenResponse> {
   const livemode = await deps.livemode(app.developerAppId);
   if (livemode === null) {
     throw new RouterTokenError(
@@ -265,11 +359,11 @@ export async function handleRouterTokenRequest(
   if (!worker) {
     throw new RouterTokenError("temporarily_unavailable", "No worker runs this app's jobs yet", 503);
   }
-  if (!input.resource.includes(worker.audience)) {
+  if (!resource.includes(worker.audience)) {
     throw new RouterTokenError("invalid_target", `This app's jobs run on the worker ${worker.audience}`, 400);
   }
   const actor = await actorFor(binding, externalUserId, livemode, deps);
-  const subject = externalUserId ?? app.ownerId;
+  const subject = externalUserId ?? binding.ownerId;
   const ttl = routerTokenTtlSeconds();
   const iat = Math.floor(deps.now().getTime() / 1000);
   const scope = ROUTER_TOKEN_SCOPES.join(" ");
@@ -287,4 +381,16 @@ export async function handleRouterTokenRequest(
   };
   const accessToken = await deps.sign(claims, worker.audience);
   return { access_token: accessToken, token_type: "Bearer", expires_in: ttl, scope };
+}
+
+/** The token response for a router token request (see the module comment). */
+export async function handleRouterTokenRequest(
+  input: RouterTokenRequest,
+  deps: RouterTokenDeps = defaultRouterTokenDeps,
+): Promise<RouterTokenResponse> {
+  if (input.grant === "client_credentials") {
+    return mintRouterToken(await m2mSubject(input, deps), input.resource, deps);
+  }
+  const minted = await mintRouterToken(await apiKeySubject(input, deps), input.resource, deps);
+  return { ...minted, issued_token_type: ISSUED_ACCESS_TOKEN_TYPE };
 }
