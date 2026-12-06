@@ -16,7 +16,7 @@ export type OrchestratorMatch = {
   observed_at: string | null;
 };
 
-function match(address: string, runner: DiscoveredRunner): OrchestratorMatch {
+function orchestratorMatch(address: string, runner: DiscoveredRunner): OrchestratorMatch {
   return {
     address,
     capability: runner.capability,
@@ -52,10 +52,10 @@ export function queryOrchestrators(
     if (!canonical) continue;
     const keys = capabilityAllowKeys([{ pipeline: canonical.pipeline, modelId: canonical.modelId }]);
     keys.add(canonical.raw);
-    const matches = orchestrators.flatMap((o) =>
-      o.runners.filter((r) => isCapabilityAllowed(r.capability, keys)).map((r) => match(o.address, r)),
+    const offering = orchestrators.flatMap((o) =>
+      o.runners.filter((r) => isCapabilityAllowed(r.capability, keys)).map((r) => orchestratorMatch(o.address, r)),
     );
-    results[requested] = matches.sort(byAvailabilityThenPrice).slice(0, topN);
+    results[requested] = offering.sort(byAvailabilityThenPrice).slice(0, topN);
   }
   return results;
 }
