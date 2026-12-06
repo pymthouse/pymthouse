@@ -104,5 +104,8 @@ two tenants move to Enterprise Demo, their one M4 app.
   grant by name and plane, and the sidebar shows what is held for users per plane, leaving out a plane when
   any of its grants cannot be read, so it never shows too little.
 - **Follow-on work:** owner-funded sandbox top-ups, and refusing test-mode grant funding in production;
-  removing owner roll-up and subscriptions from M4 apps; the builder balance on the billing page read from
-  the default app's allocation; an engine request for returning part of an allocation to its grant.
+  removing owner roll-up and subscriptions from M4 apps; an engine request for returning part of an
+  allocation to its grant.
+- **The billing page and the sidebar show the builder account** once the default app is on M4. It sits beside
+  the OpenMeter owner wallet, which stays until that owner's balance is moved. "Held for your app users"
+  leaves out the default app's grant, which holds builders' own money.

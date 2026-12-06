@@ -4,9 +4,11 @@ import { redirect } from "next/navigation";
 import { getServerSession } from "next-auth";
 
 import FundAccountOnRampPanel from "@/components/apps/FundAccountOnRampPanel";
+import BuilderAccountSection from "@/components/billing/BuilderAccountSection";
 import OwnerBillingView from "@/components/OwnerBillingView";
 import OwnerPaymentMethodButton from "@/components/OwnerPaymentMethodButton";
 import OwnerPromoteDefaultPaymentMethod from "@/components/OwnerPromoteDefaultPaymentMethod";
+import { readBuilderAccountJson } from "@/lib/balance/builder-balance";
 import { authOptions } from "@/lib/next-auth-options";
 import { ownerEligibleForPaidUpgrade } from "@/lib/billing/owner-paid-upgrade-eligibility";
 import { OWNER_STARTER_PLAN_NAME } from "@/lib/openmeter/owner-starter-key";
@@ -22,16 +24,29 @@ function isTurnkeyFundingConfigured(): boolean {
 export default async function BillingPage({
   searchParams,
 }: Readonly<{
-  searchParams: Promise<{ pm?: string; cycle?: string }>;
+  searchParams: Promise<{ pm?: string; cycle?: string; topup?: string }>;
 }>) {
   const params = await searchParams;
-  const result = await getOwnerBillingData(undefined, { cycleKey: params.cycle });
+  const session = await getServerSession(authOptions);
+  const sessionUser = session?.user as Record<string, unknown> | undefined;
+  const userId = typeof sessionUser?.id === "string" ? sessionUser.id.trim() : "";
+  if (!userId) {
+    redirect("/login");
+  }
+  const [result, builderAccount] = await Promise.all([
+    getOwnerBillingData(userId, { cycleKey: params.cycle }),
+    readBuilderAccountJson(userId),
+  ]);
+  const builderAccountPanel = builderAccount ? (
+    <BuilderAccountSection account={builderAccount} returnedFromCheckout={params.topup === "succeeded"} />
+  ) : null;
   if (!result.ok) {
     if (result.reason === "no_session") {
       redirect("/login");
     }
     return (
       <OwnerBillingView
+        builderAccountPanel={builderAccountPanel}
         data={{
           userId: "",
           cycle: { start: new Date().toISOString(), end: new Date().toISOString() },
@@ -55,8 +70,6 @@ export default async function BillingPage({
   }
 
   const { data } = result;
-  const session = await getServerSession(authOptions);
-  const sessionUser = session?.user as Record<string, unknown> | undefined;
   const isAdmin = sessionUser?.role === "admin";
   const fundingClientId = data.fundingClientId?.trim() || null;
   const adminFundAvailable = Boolean(
@@ -82,6 +95,7 @@ export default async function BillingPage({
       ) : null}
       <OwnerBillingView
         data={data}
+        builderAccountPanel={builderAccountPanel}
         paymentMethodPanel={
           data.openMeterConfigured ? (
             <OwnerPaymentMethodButton
