@@ -5,10 +5,13 @@ import { eq } from "drizzle-orm";
 import { db } from "@/db/index";
 import { platformBillingSettings, users } from "@/db/schema";
 import {
+  DEFAULT_BUILDER_STARTER_CREDIT_USD_MICROS,
   PLATFORM_BILLING_SETTINGS_ID,
   coerceOwnerStarterPlanName,
   normalizeOwnerStarterPlanName,
+  resolveBuilderStarterCredit,
   resolvePlatformOwnerStarterDefault,
+  setBuilderStarterCredit,
   setPlatformOwnerStarterIncludedUsdMicros,
 } from "@/lib/billing/platform-owner-starter-default";
 import { test } from "@/test-utils/db-guard";
@@ -113,4 +116,29 @@ nodeTest("normalizeOwnerStarterPlanName falls back and rejects overlong names", 
 nodeTest("coerceOwnerStarterPlanName truncates overlong stored names", () => {
   assert.equal(coerceOwnerStarterPlanName(""), "Owner Sandbox Starter");
   assert.equal(coerceOwnerStarterPlanName("x".repeat(81)).length, 80);
+});
+
+test("builders' starter credit is $5 until set, and setting it leaves the Owner Starter default alone", async (t) => {
+  const adminId = await createTestUser({ role: "admin" });
+  t.after(async () => {
+    await db.delete(platformBillingSettings).where(eq(platformBillingSettings.id, PLATFORM_BILLING_SETTINGS_ID));
+    await db.delete(users).where(eq(users.id, adminId));
+  });
+  await db.delete(platformBillingSettings).where(eq(platformBillingSettings.id, PLATFORM_BILLING_SETTINGS_ID));
+  assert.deepEqual(await resolveBuilderStarterCredit(), {
+    builderStarterCreditUsdMicros: DEFAULT_BUILDER_STARTER_CREDIT_USD_MICROS,
+    source: "fallback",
+  });
+  assert.equal(DEFAULT_BUILDER_STARTER_CREDIT_USD_MICROS, 5_000_000n);
+
+  // With no row yet, the Owner Starter default stays what it was without one.
+  await setBuilderStarterCredit({ builderStarterCreditUsdMicros: "2500000", updatedBy: adminId });
+  assert.deepEqual(await resolveBuilderStarterCredit(), { builderStarterCreditUsdMicros: 2_500_000n, source: "db" });
+  assert.equal((await resolvePlatformOwnerStarterDefault()).ownerStarterIncludedUsdMicros, "0");
+
+  await setPlatformOwnerStarterIncludedUsdMicros({ ownerStarterIncludedUsdMicros: "7000000", updatedBy: adminId });
+  await setBuilderStarterCredit({ builderStarterCreditUsdMicros: "0", updatedBy: adminId });
+  assert.equal((await resolveBuilderStarterCredit()).builderStarterCreditUsdMicros, 0n, "$0 turns it off");
+  assert.equal((await resolvePlatformOwnerStarterDefault()).ownerStarterIncludedUsdMicros, "7000000");
+  await assert.rejects(setBuilderStarterCredit({ builderStarterCreditUsdMicros: "-1", updatedBy: adminId }), /non-negative/);
 });

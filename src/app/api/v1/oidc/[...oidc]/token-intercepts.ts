@@ -4,7 +4,7 @@
  * exchange. Each is recognised from the request's form, parsed once by the route, in this
  * order; anything else (and a refresh token this layer does not know) goes on to the provider.
  */
-import { NextRequest, NextResponse } from "next/server";
+import { after, NextRequest, NextResponse } from "next/server";
 
 import { createCorrelationId } from "@/lib/audit";
 import {
@@ -30,7 +30,9 @@ import { rotateProgrammaticRefreshToken } from "@/lib/oidc/programmatic-tokens";
 import { assertSignJobNotMixedWithAdmin, SignJobScopeExclusivityError } from "@/lib/oidc/scopes";
 import { handleSignerJwtTokenExchange, isSignerJwtTokenExchangeRequest } from "@/lib/oidc/signer-jwt-token-exchange";
 import { handleTokenExchange, isTokenExchangeGrant, TokenExchangeError } from "@/lib/oidc/token-exchange";
+import { grantStarterCreditOnUse } from "@/lib/clearinghouse/starter-credit";
 import {
+  defaultRouterTokenDeps,
   handleRouterTokenRequest,
   RouterTokenError,
   routerTokenRequest,
@@ -104,7 +106,13 @@ async function signerMint(form: TokenForm, label: string, mint: () => Promise<un
 /** A router token (mint-router-token.ts), or its refusal. */
 async function routerTokenResponse(request: RouterTokenRequest): Promise<NextResponse> {
   try {
-    return noStore(await handleRouterTokenRequest(request));
+    return noStore(
+      await handleRouterTokenRequest(request, {
+        ...defaultRouterTokenDeps,
+        // A builder's first paid use earns their starter credit, granted after the response.
+        onPaidBy: (payer) => after(() => grantStarterCreditOnUse(payer)),
+      }),
+    );
   } catch (err) {
     if (err instanceof RouterTokenError) {
       const headers: Record<string, string> = { ...NO_STORE };

@@ -428,6 +428,13 @@
       "when": 1788300000000,
       "tag": "0059_platform_promo_ledger",
       "breakpoints": true
+    },
+    {
+      "idx": 61,
+      "version": "7",
+      "when": 1788400000000,
+      "tag": "0060_builder_starter_credit",
+      "breakpoints": true
     }
   ]
 }

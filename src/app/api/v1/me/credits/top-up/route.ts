@@ -1,10 +1,12 @@
-import { NextRequest, NextResponse } from "next/server";
+import { after, NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 
 import { readJsonObjectBody } from "@/lib/billing/owner-wallet-m2m-auth";
 import { walletUpstreamErrorResponse } from "@/lib/billing/wallet-http";
 import { PaymentRouteError } from "@/lib/clearinghouse/payment-routes";
+import { grantStarterCredit } from "@/lib/clearinghouse/starter-credit";
 import { authOptions } from "@/lib/next-auth-options";
+import { sanitizeForLog } from "@/lib/sanitize-for-log";
 import { BuilderTopUpError, createBuilderTopUpCheckout } from "@/lib/stripe/builder-topup-checkout";
 import { parseTopUpAmountUsd } from "@/lib/stripe/topup-checkout";
 
@@ -33,6 +35,12 @@ export async function POST(request: NextRequest) {
       amountUsdMicros: amount.amountUsdMicros,
       idempotencyKey: request.headers.get("Idempotency-Key")?.trim() || undefined,
     });
+    // A builder's first use of their account earns their starter credit, granted after the response.
+    after(() =>
+      grantStarterCredit(userId).catch((err: unknown) =>
+        console.error("starter credit after top-up failed:", sanitizeForLog(err instanceof Error ? err.message : String(err))),
+      ),
+    );
     return NextResponse.json(checkout);
   } catch (err) {
     if (err instanceof BuilderTopUpError || err instanceof PaymentRouteError) {

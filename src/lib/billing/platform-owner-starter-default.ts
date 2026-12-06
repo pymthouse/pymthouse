@@ -161,3 +161,56 @@ export async function setPlatformOwnerStarterIncludedUsdMicros(input: {
     updatedAt: now,
   };
 }
+
+/** Builders' starter credit when no setting is stored: $5 (owner decision, 2026-12-06). */
+export const DEFAULT_BUILDER_STARTER_CREDIT_USD_MICROS = 5_000_000n;
+
+export type ResolvedBuilderStarterCredit = {
+  builderStarterCreditUsdMicros: bigint;
+  source: PlatformOwnerStarterSource;
+};
+
+/** The platform's starter credit for each builder's M4 account (a builder's owner override comes first). */
+export async function resolveBuilderStarterCredit(): Promise<ResolvedBuilderStarterCredit> {
+  const [row] = await db
+    .select({ micros: platformBillingSettings.builderStarterCreditUsdMicros })
+    .from(platformBillingSettings)
+    .where(eq(platformBillingSettings.id, PLATFORM_BILLING_SETTINGS_ID))
+    .limit(1);
+  const stored = normalizeMicros(row?.micros);
+  return stored === null
+    ? { builderStarterCreditUsdMicros: DEFAULT_BUILDER_STARTER_CREDIT_USD_MICROS, source: "fallback" }
+    : { builderStarterCreditUsdMicros: BigInt(stored), source: "db" };
+}
+
+/**
+ * Store the platform's starter credit for builders. Applies to builders granted after this; a builder's
+ * starter credit is granted once. Leaves the Owner Starter (OpenMeter) settings as they are.
+ */
+export async function setBuilderStarterCredit(input: {
+  builderStarterCreditUsdMicros: string;
+  updatedBy: string;
+}): Promise<ResolvedBuilderStarterCredit> {
+  const micros = normalizeMicros(input.builderStarterCreditUsdMicros);
+  if (!micros) {
+    throw new Error("builderStarterCreditUsdMicros must be a non-negative integer string");
+  }
+  const updatedBy = input.updatedBy.trim() || null;
+  const now = new Date().toISOString();
+  await db
+    .insert(platformBillingSettings)
+    .values({
+      id: PLATFORM_BILLING_SETTINGS_ID,
+      // A first row keeps the Owner Starter default it had without one ("0").
+      ownerStarterIncludedUsdMicros: "0",
+      builderStarterCreditUsdMicros: micros,
+      updatedBy,
+      updatedAt: now,
+    })
+    .onConflictDoUpdate({
+      target: platformBillingSettings.id,
+      set: { builderStarterCreditUsdMicros: micros, updatedBy, updatedAt: now },
+    });
+  return { builderStarterCreditUsdMicros: BigInt(micros), source: "db" };
+}
+

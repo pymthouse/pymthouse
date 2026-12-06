@@ -189,6 +189,8 @@ export type RouterTokenDeps = {
     allocation: Actor & { allocationId: string },
   ) => Promise<unknown>;
   sign: (claims: RouterTokenClaims, audience: string) => Promise<string>;
+  /** Told who pays for a token once it is signed, for work after the response (a builder's starter credit). */
+  onPaidBy: (payer: { developerAppId: string; externalUserId: string }) => void;
   now: () => Date;
 };
 
@@ -228,6 +230,7 @@ export const defaultRouterTokenDeps: RouterTokenDeps = {
   endUserActor: allotEndUser,
   adoptRoute: adoptAllottedRoute,
   sign: signRouterToken,
+  onPaidBy: () => undefined,
   now: () => new Date(),
 };
 
@@ -401,6 +404,12 @@ async function mintRouterToken(payer: Payer, resource: string[], deps: RouterTok
     exp: iat + ttl,
   };
   const accessToken = await deps.sign(claims, worker.audience);
+  try {
+    deps.onPaidBy({ developerAppId: payer.app.developerAppId, externalUserId: payer.externalUserId });
+  } catch (err) {
+    // Work after the response never costs the caller their token.
+    console.error("[router-token] after-mint work not scheduled:", sanitizeForLog(err instanceof Error ? err.message : String(err)));
+  }
   return { access_token: accessToken, token_type: "Bearer", expires_in: ttl, scope };
 }
 
