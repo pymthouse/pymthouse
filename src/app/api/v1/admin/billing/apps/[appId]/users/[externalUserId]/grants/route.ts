@@ -8,6 +8,7 @@ import {
   decideAppUserCreditGrant,
   loadAppCreditContext,
 } from "@/lib/billing/admin-app-rollup";
+import { adminPromoCreditResponse } from "@/lib/billing/admin-promo-credit";
 import { m4BalanceAppProblem } from "@/lib/billing/m4-balance-problem";
 import { isM4BalanceApp } from "@/lib/clearinghouse/authority";
 import { grantAllowanceUsdMicros } from "@/lib/openmeter/grant-allowance";
@@ -16,7 +17,9 @@ import { grantAllowanceUsdMicros } from "@/lib/openmeter/grant-allowance";
  * POST /api/v1/admin/billing/apps/[appId]/users/[externalUserId]/grants
  *
  * Merchant (and platform-default self-wallet) M2M grants. Owner-rollup apps
- * reject with 409 owner_rollup_credit_owner — credit the owner instead.
+ * reject with 409 owner_rollup_credit_owner — credit the owner instead. A
+ * platform-default user (a builder or an agent) on the clearinghouse is credited
+ * with promo from the platform grant (409 when promo is short).
  */
 export const POST = withAdminGuardParams<{
   appId: string;
@@ -34,7 +37,8 @@ export const POST = withAdminGuardParams<{
       { status: 400 },
     );
   }
-  if (await isM4BalanceApp(app.publicClientId)) {
+  const onClearinghouse = await isM4BalanceApp(app.publicClientId);
+  if (onClearinghouse && !app.isPlatformDefault) {
     return m4BalanceAppProblem(app.publicClientId);
   }
 
@@ -91,6 +95,25 @@ export const POST = withAdminGuardParams<{
     decision.mode === "self_owner_wallet"
       ? decision.ownerUserId
       : externalUserId;
+  if (onClearinghouse) {
+    return adminPromoCreditResponse({
+      adminId: context.admin.id,
+      clientId: app.publicClientId,
+      payerId: grantExternalUserId,
+      amountUsdMicros: parsed.value.amountUsdMicros,
+      note: parsed.value.note,
+      key:
+        request.headers.get("Idempotency-Key")?.trim() ||
+        buildGrantIdempotencyKey({
+          adminId: context.admin.id,
+          ownerUserId: grantExternalUserId,
+          amountUsdMicros: parsed.value.amountUsdMicros.toString(),
+          source: parsed.value.source,
+          note: parsed.value.note,
+        }),
+      auditMetadata: { appId: app.id, requestedExternalUserId: externalUserId, source: parsed.value.source },
+    });
+  }
   const correlationId = createCorrelationId();
   const idempotencyKey = buildGrantIdempotencyKey({
     adminId: context.admin.id,

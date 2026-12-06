@@ -862,6 +862,32 @@ export const platformBillingSettings = pgTable("platform_billing_settings", {
 });
 
 /**
+ * Promotional credit from the platform default app's grant (migration 0059): the admin's funding of it,
+ * and the starter and customer-service credits drawn from it into builders' allocations.
+ */
+export const platformPromoLedger = pgTable(
+  "platform_promo_ledger",
+  {
+    id: text("id").primaryKey(),
+    livemode: boolean("livemode").notNull(),
+    kind: text("kind").$type<"fund" | "starter" | "credit">().notNull(),
+    payerId: text("payer_id"),
+    amountUsdMicros: bigint("amount_usd_micros", { mode: "bigint" }).notNull(),
+    operationRef: text("operation_ref").notNull().unique(),
+    status: text("status").$type<"pending" | "applied" | "failed">().notNull(),
+    note: text("note"),
+    createdBy: text("created_by").references(() => users.id),
+    lastError: text("last_error"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("platform_promo_starter_once").on(t.payerId, t.livemode).where(sql`${t.kind} = 'starter'`),
+    index("platform_promo_ledger_pending").on(t.createdAt).where(sql`${t.status} = 'pending'`),
+  ],
+);
+
+/**
  * Platform Owner Paid subscription tiers (flat monthly fee + included usage).
  * Sandbox Starter remains separate; these are Upgrade targets only.
  */

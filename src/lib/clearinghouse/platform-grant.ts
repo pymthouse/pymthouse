@@ -1,0 +1,257 @@
+/**
+ * The platform grant (docs/adr-app-tenants.md, "Platform promo"): the platform default app's grant on its
+ * plane, which holds builders' own accounts. The PymtHouse admin also manages promotional money in it:
+ * - funds it from the platform's own money, with no payment (`fund`);
+ * - moves promo from it into a builder's allocation: their starter credit, or a customer-service credit.
+ *
+ * Every operation is recorded in the promo ledger before the clearinghouse is asked, under an operation
+ * ref derived only from the entry, so a repeat after a crash replays and never pays twice. A draw is
+ * refused when promo is short, so a payer's own money in the grant is never spent on promo.
+ */
+import { createHash, randomUUID } from "node:crypto";
+
+import { loadAppBalanceBinding, loadAppLivemode, type AppBalanceBinding } from "@/lib/clearinghouse/authority";
+import { builderAccountApp, type BuilderAccountApp } from "@/lib/clearinghouse/builder-account";
+import { ensureAppTenant, AppTenantError } from "@/lib/clearinghouse/app-tenants";
+import type { M4Failure, M4Grant, M4Port } from "@/lib/clearinghouse/m4-client";
+import { m4Client } from "@/lib/clearinghouse/m4-client";
+import { buildOperationRef, operationRefPlane } from "@/lib/clearinghouse/operation-refs";
+import { ensureEndUserRoute, PaymentRouteError, type PaymentRoute } from "@/lib/clearinghouse/payment-routes";
+import {
+  drizzlePromoLedger,
+  type PromoEntry,
+  type PromoLedger,
+  type PromoTotals,
+} from "@/lib/clearinghouse/platform-promo-ledger";
+
+export type PlatformGrantErrorCode =
+  | "not_on_clearinghouse"
+  | "no_plane"
+  | "insufficient_promo"
+  | "key_reused"
+  | "refused"
+  | "unavailable";
+
+const STATUS: Record<PlatformGrantErrorCode, number> = {
+  not_on_clearinghouse: 409,
+  no_plane: 409,
+  insufficient_promo: 409,
+  key_reused: 409,
+  refused: 422,
+  unavailable: 503,
+};
+
+export class PlatformGrantError extends Error {
+  readonly status: number;
+  constructor(
+    readonly code: PlatformGrantErrorCode,
+    message: string,
+  ) {
+    super(message);
+    this.name = "PlatformGrantError";
+    this.status = STATUS[code];
+  }
+}
+
+export type PlatformGrantDeps = {
+  builderAccountApp: () => Promise<BuilderAccountApp | null>;
+  loadBinding: (appId: string) => Promise<AppBalanceBinding | null>;
+  livemode: (appId: string) => Promise<boolean | null>;
+  /** The app's tenant on the plane, made on first need. */
+  tenant: (app: { appId: string; ownerId: string }, livemode: boolean) => Promise<{ tenantId: string }>;
+  /** The payer's allocation route in the app's tenant, allotted on first need. */
+  route: (binding: AppBalanceBinding, payerId: string, livemode: boolean) => Promise<PaymentRoute>;
+  m4: Pick<M4Port, "fundGrant" | "fundAllocation" | "getGrant">;
+  ledger: PromoLedger;
+  newId: () => string;
+};
+
+export const defaultPlatformGrantDeps: PlatformGrantDeps = {
+  builderAccountApp,
+  loadBinding: loadAppBalanceBinding,
+  livemode: loadAppLivemode,
+  tenant: (app, livemode) => ensureAppTenant(app, livemode),
+  route: (binding, payerId, livemode) => ensureEndUserRoute(binding, payerId, livemode),
+  m4: m4Client,
+  ledger: drizzlePromoLedger,
+  newId: randomUUID,
+};
+
+type PlatformGrant = { binding: AppBalanceBinding; livemode: boolean };
+
+async function platformGrant(deps: PlatformGrantDeps): Promise<PlatformGrant> {
+  const app = await deps.builderAccountApp();
+  if (!app) throw new PlatformGrantError("unavailable", "There is no platform default app");
+  const binding = await deps.loadBinding(app.developerAppId);
+  if (binding?.authority !== "m4") {
+    throw new PlatformGrantError("not_on_clearinghouse", "The platform default app is not on the clearinghouse yet");
+  }
+  const livemode = await deps.livemode(app.developerAppId);
+  if (livemode === null) {
+    throw new PlatformGrantError("no_plane", "The platform default app has no billing configuration, so no Stripe plane");
+  }
+  return { binding, livemode };
+}
+
+async function tenantOf(grant: PlatformGrant, deps: PlatformGrantDeps): Promise<string> {
+  try {
+    return (await deps.tenant({ appId: grant.binding.appId, ownerId: grant.binding.ownerId }, grant.livemode)).tenantId;
+  } catch (err) {
+    if (err instanceof AppTenantError) throw new PlatformGrantError("unavailable", err.message);
+    throw err;
+  }
+}
+
+/** An opaque, colon-free id for a ref: the same input always gives the same id. */
+function refId(...parts: string[]): string {
+  return createHash("sha256").update(parts.join("\u0000")).digest("hex").slice(0, 40);
+}
+
+/** A repeat must ask for the same thing: a key reused for another amount or payer is refused. */
+function assertRepeatOf(entry: PromoEntry, amountUsdMicros: bigint, payerId: string | null): void {
+  if (entry.amountUsdMicros !== amountUsdMicros || entry.payerId !== payerId) {
+    throw new PlatformGrantError("key_reused", "This key was already used for another amount or payer");
+  }
+}
+
+/** Settle the entry by the clearinghouse's answer. A transient failure leaves it pending for a retry. */
+async function settle(entry: PromoEntry, failure: M4Failure | null, deps: PlatformGrantDeps): Promise<PromoEntry> {
+  if (!failure) {
+    await deps.ledger.settle(entry.id, "applied", null);
+    return { ...entry, status: "applied", lastError: null };
+  }
+  if (failure.kind === "transient") {
+    throw new PlatformGrantError("unavailable", `The clearinghouse did not confirm it; it will be retried: ${failure.detail}`);
+  }
+  await deps.ledger.settle(entry.id, "failed", failure.detail);
+  throw new PlatformGrantError("refused", `The clearinghouse refused it: ${failure.detail}`);
+}
+
+async function applyFund(entry: PromoEntry, grant: PlatformGrant, deps: PlatformGrantDeps): Promise<PromoEntry> {
+  const tenantId = await tenantOf(grant, deps);
+  const result = await deps.m4.fundGrant(tenantId, entry.amountUsdMicros, entry.operationRef);
+  return settle(entry, result.kind === "applied" ? null : result, deps);
+}
+
+async function applyDraw(entry: PromoEntry, grant: PlatformGrant, deps: PlatformGrantDeps): Promise<PromoEntry> {
+  if (!entry.payerId) throw new Error("A promo draw names its payer");
+  let route: PaymentRoute;
+  try {
+    route = await deps.route(grant.binding, entry.payerId, grant.livemode);
+  } catch (err) {
+    if (err instanceof PaymentRouteError && err.code === "clearinghouse_unavailable") {
+      throw new PlatformGrantError("unavailable", err.message);
+    }
+    throw err;
+  }
+  if (!route.actorId || !route.allocationId) throw new PlatformGrantError("unavailable", "The payer has no allocation yet");
+  const result = await deps.m4.fundAllocation(
+    route.tenantId,
+    route.actorId,
+    route.allocationId,
+    entry.amountUsdMicros,
+    entry.operationRef,
+  );
+  return settle(entry, result.kind === "applied" ? null : result, deps);
+}
+
+/** Fund the platform grant from the platform's own money. `key` makes a repeat the same fund. */
+export async function fundPlatformGrant(
+  input: { amountUsdMicros: bigint; key: string; note: string; adminId: string },
+  deps: PlatformGrantDeps = defaultPlatformGrantDeps,
+): Promise<PromoEntry> {
+  const grant = await platformGrant(deps);
+  const plane = operationRefPlane(grant.livemode);
+  const entry = await deps.ledger.openFund({
+    id: deps.newId(),
+    livemode: grant.livemode,
+    kind: "fund",
+    payerId: null,
+    amountUsdMicros: input.amountUsdMicros,
+    operationRef: buildOperationRef({ kind: "promo-grant", plane, scope: "platform", id: refId(input.adminId, input.key) }),
+    note: input.note,
+    createdBy: input.adminId,
+  });
+  assertRepeatOf(entry, input.amountUsdMicros, null);
+  return entry.status === "pending" ? applyFund(entry, grant, deps) : entry;
+}
+
+export type PromoDraw =
+  | { kind: "starter"; payerId: string; amountUsdMicros: bigint }
+  | { kind: "credit"; payerId: string; amountUsdMicros: bigint; key: string; note: string; adminId: string };
+
+/**
+ * Move promo from the platform grant into a default-app user's allocation: a builder's starter credit
+ * (once per plane), or a customer-service credit (`key` makes a repeat the same credit).
+ */
+export async function drawPlatformPromo(
+  draw: PromoDraw,
+  deps: PlatformGrantDeps = defaultPlatformGrantDeps,
+): Promise<PromoEntry> {
+  const grant = await platformGrant(deps);
+  const plane = operationRefPlane(grant.livemode);
+  const id =
+    draw.kind === "starter" ? refId(draw.payerId) : refId(draw.adminId, draw.payerId, draw.key);
+  const reservation = await deps.ledger.reserveDraw({
+    id: deps.newId(),
+    livemode: grant.livemode,
+    kind: draw.kind,
+    payerId: draw.payerId,
+    amountUsdMicros: draw.amountUsdMicros,
+    operationRef: buildOperationRef({ kind: "promo-alloc", plane, scope: draw.kind, id }),
+    note: draw.kind === "credit" ? draw.note : null,
+    createdBy: draw.kind === "credit" ? draw.adminId : null,
+  });
+  if (reservation.kind === "insufficient") {
+    throw new PlatformGrantError(
+      "insufficient_promo",
+      `The platform grant has ${reservation.availableUsdMicros} USD micros of promo left; fund it first`,
+    );
+  }
+  const { entry } = reservation;
+  // A starter credit is once per builder: its amount is the one first reserved, whatever the setting is now.
+  if (draw.kind === "credit") assertRepeatOf(entry, draw.amountUsdMicros, draw.payerId);
+  return entry.status === "pending" ? applyDraw(entry, grant, deps) : entry;
+}
+
+export type PlatformGrantView = {
+  livemode: boolean;
+  tenantId: string;
+  /** Null when the clearinghouse could not be read now: unknown, never $0. */
+  grant: M4Grant | null;
+  promo: PromoTotals;
+};
+
+/** The platform grant on its plane, with what promo was funded, drawn and is left. */
+export async function readPlatformGrant(deps: PlatformGrantDeps = defaultPlatformGrantDeps): Promise<PlatformGrantView> {
+  const grant = await platformGrant(deps);
+  const tenantId = await tenantOf(grant, deps);
+  const [read, promo] = await Promise.all([deps.m4.getGrant(tenantId), deps.ledger.totals(grant.livemode)]);
+  return { livemode: grant.livemode, tenantId, grant: read.kind === "applied" ? read.value : null, promo };
+}
+
+export type PromoRetryResult = { applied: number; failed: number; stillPending: number };
+
+/** Ask the clearinghouse again for entries it never confirmed (same refs, so nothing is paid twice). */
+export async function retryPendingPromo(
+  limit: number,
+  deps: PlatformGrantDeps = defaultPlatformGrantDeps,
+): Promise<PromoRetryResult> {
+  const grant = await platformGrant(deps);
+  const result: PromoRetryResult = { applied: 0, failed: 0, stillPending: 0 };
+  for (const entry of await deps.ledger.pending(limit)) {
+    if (entry.livemode !== grant.livemode) {
+      result.stillPending += 1;
+      continue;
+    }
+    try {
+      await (entry.kind === "fund" ? applyFund(entry, grant, deps) : applyDraw(entry, grant, deps));
+      result.applied += 1;
+    } catch (err) {
+      if (!(err instanceof PlatformGrantError)) throw err;
+      if (err.code === "refused") result.failed += 1;
+      else result.stillPending += 1;
+    }
+  }
+  return result;
+}

@@ -75,6 +75,18 @@ a user's allocation in one of them.
   draws on unallocated), and is refused or held when the owner's funds run out. Separate sandbox and live
   grants keep owner money and user money apart. Staging, which has no live Stripe, gets a setting that lets
   test payments fund grants; it is never on in production.
+- **Platform promo.** The PymtHouse admin manages promotional money in the platform default app's grant
+  (owner decision, 2026-12-06).
+  - **Funding.** The admin funds it from the platform's own money, with no payment
+    (`POST /api/v1/admin/billing/platform/grant/fund`).
+  - **Drawing.** The admin moves promo from it into builders' allocations: as starter credit, or as a
+    customer-service credit (the existing `owners/{userId}/grants` and `apps/{appId}/users/{id}/grants`
+    routes, once the default app is on M4).
+  - **The ledger.** `platform_promo_ledger` records every fund and draw before the clearinghouse is asked,
+    under a ref derived from the entry alone.
+  - **The rule.** Promo draws never exceed what was funded. A payer's own top-up passes through the same
+    grant's unallotted balance on its way to their allocation, so a draw is reserved against the promo
+    funded, not against the grant's unallotted figure.
 - **Subscriptions are disabled for M4 apps; top-up only**, auto-top-up included. A plan can come back as a
   recurring top-up whose credit rolls over. An allowance that expires each period needs the clearinghouse to
   return part of an allocation to its grant; it can only revoke a whole allocation, which returns everything
