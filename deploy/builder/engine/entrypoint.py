@@ -8,13 +8,21 @@ to asyncpg's ssl parameter, and drops channel_binding. The password is left
 unchanged and is not logged. The rewritten URL is passed as a settings value
 to the server and as an explicit environment to the `lpb` subprocesses; the
 process environment is not changed.
+
+A work engine with PYMTHOUSE_TOKEN_URL set also takes PymtHouse API keys, which it
+exchanges for router tokens (pymthouse_engine/api_key_exchange.py).
 """
 
 import asyncio
+import contextlib
 import os
 import subprocess
 import sys
+from typing import TYPE_CHECKING
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
+if TYPE_CHECKING:
+    from livepeer_builder import EngineSettings
 
 ASYNCPG_SCHEME = "postgresql+asyncpg://"
 
@@ -80,6 +88,15 @@ def migrate() -> int:
     return lpb("revision")
 
 
+async def run(settings: "EngineSettings") -> None:
+    from livepeer_builder.http import serve
+
+    from pymthouse_engine.supply import engine_supply
+
+    async with contextlib.AsyncExitStack() as stack:
+        await serve(settings, supply=engine_supply(settings, os.environ, stack))
+
+
 def main() -> None:
     # Railway may pass the pre-deploy command as the sole argument, or as a
     # full `python3 -u entrypoint.py migrate` invocation appended to ENTRYPOINT.
@@ -88,7 +105,6 @@ def main() -> None:
     if sys.argv[1:] not in ([], ["serve"]):
         sys.exit("usage: entrypoint.py [serve|migrate]")
     from livepeer_builder import EngineSettings
-    from livepeer_builder.http import serve
 
     settings = EngineSettings.from_env().model_copy(update={"database_url": database_url()})
     # LPB_AUTO_MIGRATE=false: refuse a database that is not at package head
@@ -97,7 +113,7 @@ def main() -> None:
         code = lpb("revision")
         if code != 0:
             sys.exit(code)
-    asyncio.run(serve(settings))
+    asyncio.run(run(settings))
 
 
 if __name__ == "__main__":

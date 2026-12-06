@@ -1,0 +1,55 @@
+name: Engine parts
+
+# The parts PymtHouse supplies to the builder-core engine it deploys (deploy/builder/engine):
+# typed, linted and tested against builder-core at config/railway/stack.json's builderCore.ref,
+# the build the engine image is made from.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - deploy/builder/engine/**
+      - config/railway/stack.json
+      - .github/workflows/engine-parts.yml
+  pull_request:
+    paths:
+      - deploy/builder/engine/**
+      - config/railway/stack.json
+      - .github/workflows/engine-parts.yml
+
+concurrency:
+  group: engine-parts-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: deploy/builder/engine
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install builder-core at the deployed ref
+        run: |
+          repo="$(jq -r '.builderCore.repo' ../../../config/railway/stack.json)"
+          ref="$(jq -r '.builderCore.ref' ../../../config/railway/stack.json)"
+          python -m pip install --quiet "livepeer-builder[server] @ git+https://github.com/${repo}@${ref}" \
+            pytest mypy ruff
+
+      - name: Lint
+        run: ruff check . && ruff format --check .
+
+      - name: Type check
+        run: mypy --strict pymthouse_engine
+
+      - name: Test
+        run: pytest -q

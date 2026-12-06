@@ -75,6 +75,23 @@ and `livepeer_job_output_tokens` (from the delivered event's `$.usage`), defined
 `docker/openmeter/config*.yaml` take them from there). They were tried against the self-hosted
 OpenMeter (v1.0.0-beta.232); Konnect's ingest route has not been tried with them yet.
 
+**PymtHouse API keys on the worker.** OpenAI-compatible clients (Cursor, opencode) hold one static key, and
+the worker takes JWTs only. So the entrypoint supplies the engine an authenticator
+(`engine/pymthouse_engine/api_key_exchange.py`) that exchanges an app user's PymtHouse API key
+(`app_…` or `pmth_…`) for the router token it stands for, at PymtHouse's token endpoint (RFC 8693, with the
+worker's `LPB_JWT_AUDIENCE` as the resource), and verifies that token with the engine's own JWT
+authenticator. The user's jobs then carry the same actor, tenant and attributes as with a router token.
+`lpk_` keys and JWTs are unchanged.
+
+| Variable | Value |
+|---|---|
+| `PYMTHOUSE_TOKEN_URL` | PymtHouse's token endpoint, `https://pymthouse.com/api/v1/oidc/token` (`https://staging.pymthouse.com/…` in preview). Unset: the worker takes no PymtHouse API key. Work role only, with `LPB_AUTH` including `jwt` |
+| `PYMTHOUSE_KEY_CACHE_S` | How long an exchanged token is reused, 1 to 900 seconds (default 300), never past 30 s before it expires. It bounds how long a revoked key still works |
+
+A refusal is kept for 30 s. A failure to reach PymtHouse answers 503 and is not kept. The parts are tested
+against `builderCore.ref` by `.github/workflows/engine-parts.yml`
+(`cd deploy/builder/engine && pytest`, with builder-core installed).
+
 **Signer key.** The signer keeps PymtHouse's Turnkey automation.
 - At each start, `signer-turnkey-bootstrap` exports the wallet account into a keystore under
   `/run/signer-key`, never the volume. The keystore is encrypted with a password made for that start.

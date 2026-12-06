@@ -56,3 +56,9 @@ src/lib/proto-generated.*
 
 certificates
 .env*
+
+# Python (deploy/builder, e2e)
+__pycache__/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
