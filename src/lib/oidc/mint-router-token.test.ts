@@ -63,6 +63,7 @@ async function refuseSignJob(): Promise<never> {
 
 function arrange(overrides: Partial<RouterTokenDeps> = {}) {
   const signed: RouterTokenClaims[] = [];
+  const paidBy: { developerAppId: string; externalUserId: string }[] = [];
   const audiences: string[] = [];
   const deps: RouterTokenDeps = {
     authenticate: async (id, secret) => id === "m2m_1" && secret === "s",
@@ -74,6 +75,7 @@ function arrange(overrides: Partial<RouterTokenDeps> = {}) {
     isAppUser: async (app, externalUserId) => app === "app_1" && externalUserId === "u1",
     builderAccountApp: async () => BUILDERS,
     builderAccount: async (app, userId) => app === BUILDERS && userId === "owner_1",
+    onPaidBy: (payer) => paidBy.push(payer),
     loadBinding: async (appId) => (appId === "app_default" ? BUILDERS_BINDING : BINDING),
     // The default app is live; the developer's app is in sandbox.
     livemode: async (appId) => appId === "app_default",
@@ -95,7 +97,7 @@ function arrange(overrides: Partial<RouterTokenDeps> = {}) {
     now: () => NOW,
     ...overrides,
   };
-  return { deps, signed, audiences };
+  return { deps, signed, audiences, paidBy };
 }
 
 test("a router token request is client_credentials or an API-key exchange, with a worker as its resource", (t) => {
@@ -154,7 +156,7 @@ test("a user's token names their actor and the app's tenant, with the attribute 
 
 test("the owner's token is paid from their builder account, the same whichever of their apps asks", async () => {
   const workersAsked: [string, boolean][] = [];
-  const { deps, signed } = arrange({
+  const { deps, signed, paidBy } = arrange({
     worker: async (ownerId, livemode) => {
       workersAsked.push([ownerId, livemode]);
       return WORKER;
@@ -173,6 +175,17 @@ test("the owner's token is paid from their builder account, the same whichever o
   });
   // The tenant is served by the worker of its operator, the default app's owner, on its plane.
   assert.deepEqual(workersAsked, [["admin_1", true]]);
+  // Told who paid once the token is signed: the owner's builder account.
+  assert.deepEqual(paidBy, [{ developerAppId: "app_default", externalUserId: "owner_1" }]);
+  // Work after the response that cannot be scheduled never costs the token.
+  const unscheduled = {
+    ...deps,
+    onPaidBy: () => {
+      throw new Error("after() outside a request");
+    },
+  };
+  const minted = await handleRouterTokenRequest({ grant: "client_credentials", clientId: "m2m_1", clientSecret: "s", resource: [AUDIENCE], externalUserId: null }, unscheduled);
+  assert.equal(minted.token_type, "Bearer");
 
   // Another app of the same owner pays from the same account, even one not on M4.
   const other = arrange({
@@ -187,7 +200,7 @@ test("the owner's token is paid from their builder account, the same whichever o
 test("the owner's token is refused, before anything is made, unless their builder account is on M4 and active", async () => {
   let worked = 0;
   let accounts = 0;
-  const { deps, signed } = arrange({
+  const { deps, signed, paidBy } = arrange({
     endUserActor: async () => {
       worked += 1;
       return { tenantId: "t", actorId: "a", allocationId: "x" };
@@ -215,6 +228,7 @@ test("the owner's token is refused, before anything is made, unless their builde
   assert.deepEqual([suspended.code, suspended.status], ["invalid_request", 400]);
   assert.match(suspended.message, /suspended/);
   assert.equal(worked, 0);
+  assert.equal(paidBy.length, 0, "a refused token is paid by no one");
   assert.equal(signed.length, 0);
 });
 

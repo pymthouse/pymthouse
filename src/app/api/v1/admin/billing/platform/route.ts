@@ -3,7 +3,9 @@ import { NextResponse } from "next/server";
 import { withAdminGuard } from "@/lib/api-guards";
 import {
   normalizeOwnerStarterPlanName,
+  resolveBuilderStarterCredit,
   resolvePlatformOwnerStarterDefault,
+  setBuilderStarterCredit,
 } from "@/lib/billing/platform-owner-starter-default";
 import { republishPlatformOwnerAllowancePlans } from "@/lib/billing/republish-platform-owner-allowance-plans";
 import { readOptionalStringField } from "@/lib/billing/owner-tier-body";
@@ -13,14 +15,31 @@ import {
 } from "@/lib/openmeter/owner-paid-plan";
 import { OWNER_STARTER_PLAN_KEY } from "@/lib/openmeter/owner-starter-key";
 
+/** A non-negative integer string of USD micros, or null when the value is not one. */
+function readMicros(raw: unknown): string | null {
+  let micros: string | null = null;
+  if (typeof raw === "string") {
+    micros = raw.trim();
+  } else if (typeof raw === "number" && Number.isFinite(raw)) {
+    micros = String(Math.trunc(raw));
+  }
+  return micros && /^\d+$/.test(micros) ? micros : null;
+}
+
 /**
  * GET /api/v1/admin/billing/platform
- * Resolved Owner Starter platform default + Owner Paid published snapshot.
+ * Resolved Owner Starter platform default + Owner Paid published snapshot, and builders' starter credit
+ * (granted once into each builder's M4 account; a builder's owner override comes first).
  */
 export const GET = withAdminGuard(async () => {
-  const resolved = await resolvePlatformOwnerStarterDefault();
-  const paid = await peekOwnerPaidPlanPublished();
+  const [resolved, paid, builderStarter] = await Promise.all([
+    resolvePlatformOwnerStarterDefault(),
+    peekOwnerPaidPlanPublished(),
+    resolveBuilderStarterCredit(),
+  ]);
   return NextResponse.json({
+    builderStarterCreditUsdMicros: builderStarter.builderStarterCreditUsdMicros.toString(),
+    builderStarterCreditSource: builderStarter.source,
     ownerStarterIncludedUsdMicros: resolved.ownerStarterIncludedUsdMicros,
     ownerStarterPlanName: resolved.ownerStarterPlanName,
     source: resolved.source,
@@ -35,8 +54,11 @@ export const GET = withAdminGuard(async () => {
 
 /**
  * PATCH /api/v1/admin/billing/platform
- * Persist a new Developer wallet default and republish Owner Starter + Owner Paid.
- * Pass `resync: true` to also migrate subscribers still on the shared Starter base key.
+ * Either or both of:
+ * - `ownerStarterIncludedUsdMicros`: persist a new Developer wallet default and republish Owner Starter +
+ *   Owner Paid. Pass `resync: true` to also migrate subscribers still on the shared Starter base key.
+ * - `builderStarterCreditUsdMicros`: builders' starter credit in their M4 accounts ("0" turns it off).
+ *   Applies to builders granted after this; nothing is republished.
  */
 export const PATCH = withAdminGuard(async (request, context) => {
   let body: Record<string, unknown>;
@@ -46,17 +68,25 @@ export const PATCH = withAdminGuard(async (request, context) => {
     return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
   }
 
-  const raw = body.ownerStarterIncludedUsdMicros;
-  let micros: string | null = null;
-  if (typeof raw === "string") {
-    micros = raw.trim();
-  } else if (typeof raw === "number" && Number.isFinite(raw)) {
-    micros = String(Math.trunc(raw));
+  const ownerStarterGiven = body.ownerStarterIncludedUsdMicros !== undefined;
+  const builderStarterGiven = body.builderStarterCreditUsdMicros !== undefined;
+  if (!ownerStarterGiven && !builderStarterGiven) {
+    return NextResponse.json(
+      { error: "Set ownerStarterIncludedUsdMicros, builderStarterCreditUsdMicros, or both" },
+      { status: 400 },
+    );
   }
-
-  if (!micros || !/^\d+$/.test(micros)) {
+  const micros = readMicros(body.ownerStarterIncludedUsdMicros);
+  if (ownerStarterGiven && !micros) {
     return NextResponse.json(
       { error: "ownerStarterIncludedUsdMicros must be a non-negative integer string" },
+      { status: 400 },
+    );
+  }
+  const builderMicros = readMicros(body.builderStarterCreditUsdMicros);
+  if (builderStarterGiven && !builderMicros) {
+    return NextResponse.json(
+      { error: "builderStarterCreditUsdMicros must be a non-negative integer string" },
       { status: 400 },
     );
   }
@@ -76,6 +106,26 @@ export const PATCH = withAdminGuard(async (request, context) => {
 
   const resyncSubscribers = body.resync === true || body.resyncSubscribers === true;
 
+  let builderStarter: Record<string, unknown> = {};
+  if (builderMicros) {
+    try {
+      const stored = await setBuilderStarterCredit({
+        builderStarterCreditUsdMicros: builderMicros,
+        updatedBy: context.admin.id,
+      });
+      builderStarter = {
+        builderStarterCreditUsdMicros: stored.builderStarterCreditUsdMicros.toString(),
+        builderStarterCreditSource: stored.source,
+      };
+    } catch {
+      console.error("Admin platform builder starter credit PATCH failed");
+      return NextResponse.json({ error: "Failed to update builders' starter credit" }, { status: 500 });
+    }
+  }
+  if (!micros) {
+    return NextResponse.json(builderStarter);
+  }
+
   try {
     const result = await republishPlatformOwnerAllowancePlans({
       ownerStarterIncludedUsdMicros: micros,
@@ -84,6 +134,7 @@ export const PATCH = withAdminGuard(async (request, context) => {
       resyncSubscribers,
     });
     return NextResponse.json({
+      ...builderStarter,
       ownerStarterIncludedUsdMicros: result.ownerStarterIncludedUsdMicros,
       ownerStarterPlanName: result.ownerStarterPlanName,
       source: "db" as const,

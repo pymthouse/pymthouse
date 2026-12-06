@@ -84,6 +84,12 @@ a user's allocation in one of them.
     routes, once the default app is on M4).
   - **The ledger.** `platform_promo_ledger` records every fund and draw before the clearinghouse is asked,
     under a ref derived from the entry alone.
+  - **Starter credit.** Each builder gets starter credit once per plane: their owner billing override
+    (`starterIncludedUsdMicros`, set by customer service) or else the platform's
+    `builderStarterCreditUsdMicros` ($5 by default, $0 turns it off), both on the existing admin APIs.
+    - It is granted after their first paid use (a router token their account pays for, or a top-up).
+    - Builders already using the platform get it from `POST /api/v1/admin/billing/platform/starter-credits`.
+    - Agents of the default app are not builders and get none.
   - **The rule.** Promo draws never exceed what was funded. A payer's own top-up passes through the same
     grant's unallotted balance on its way to their allocation, so a draw is reserved against the promo
     funded, not against the grant's unallotted figure.

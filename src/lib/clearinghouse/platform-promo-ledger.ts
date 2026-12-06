@@ -114,8 +114,11 @@ async function insertPending(tx: Executor, entry: NewPromoEntry): Promise<PromoE
 export const drizzlePromoLedger: PromoLedger = {
   openFund: (entry) => insertPending(db, entry),
 
-  reserveDraw: (entry) =>
-    db.transaction(async (tx) => {
+  reserveDraw: async (entry) => {
+    // A draw already recorded (a starter credit asked for again) answers without taking the lock.
+    const recorded = await byRef(db, entry.operationRef);
+    if (recorded && recorded.status !== "failed") return { kind: "reserved", entry: recorded };
+    return db.transaction(async (tx) => {
       // One reservation at a time per plane, so two draws cannot both spend the last of the promo.
       const lockKey = `platform-promo:${entry.livemode}`;
       await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${lockKey}))`);
@@ -130,7 +133,8 @@ export const drizzlePromoLedger: PromoLedger = {
         .where(eq(platformPromoLedger.id, existing.id))
         .returning();
       return { kind: "reserved", entry: entryOf(row) };
-    }),
+    });
+  },
 
   settle: async (id, status, lastError) => {
     await db
