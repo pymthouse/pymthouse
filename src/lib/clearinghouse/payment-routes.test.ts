@@ -156,13 +156,17 @@ test("registration rejects a mismatched or revoked actor", async () => {
   assert.equal(repository.rows.size, 0);
 });
 
-test("registration rejects apps without an M4 tenant and owner payers", async () => {
+test("registration rejects apps without an M4 tenant, owner payers and retired owner actors", async () => {
   const unbound = deps({ ...m4App, m4Tenants: { live: null, sandbox: null } });
   await rejectsWith(registerEndUserRoute(request, unbound.d), "tenant_unbound");
   assert.equal(unbound.m4.calls.length, 0);
   await rejectsWith(registerEndUserRoute(request, deps(null).d), "app_not_found");
   const { d } = deps();
   await rejectsWith(registerEndUserRoute({ ...request, externalUserId: "owner:owner_1" }, d), "invalid_request");
+  // A retired owner allocation still exists at M4, but an owner now pays from their builder account.
+  const retired = deps();
+  await rejectsWith(registerEndUserRoute({ ...request, actorId: "owner-owner_1" }, retired.d), "invalid_request");
+  assert.equal(retired.m4.calls.length, 0, "refused before asking the clearinghouse");
   const err = await registerEndUserRoute(request, unbound.d).catch((e) => e);
   assert.equal(err.status, 409);
 });
