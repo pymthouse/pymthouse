@@ -76,7 +76,6 @@ jobs:
       VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
       DEPLOY_BRANCH: ${{ inputs.branch || github.ref_name }}
       NEXTAUTH_SECRET: ${{ secrets.NEXTAUTH_SECRET }}
-      AUTH_TOKEN_PEPPER: ${{ secrets.AUTH_TOKEN_PEPPER }}
       # Branch-scoped Preview vars are not always present in `vercel pull` during CI
       # prebuild — inject the canonical staging URL so validate:env passes.
       NEXTAUTH_URL: https://staging.pymthouse.com
@@ -106,6 +105,28 @@ jobs:
 
       - name: Pull Vercel project settings
         run: vercel pull --yes --environment=preview --git-branch="$DEPLOY_BRANCH" --token="$VERCEL_TOKEN"
+
+      # AUTH_TOKEN_PEPPER lives only in Vercel's Preview environment (Sensitive), which supplies it to
+      # the functions at runtime; `vercel pull` returns it empty, so check that it is set by name.
+      - name: Require runtime secrets in Vercel
+        run: |
+          set -euo pipefail
+          # The project token cannot run `vercel env ls`; read the project's variables through the API.
+          # Values are not decrypted, and nothing from the response is printed.
+          envs_file=$(mktemp)
+          status=$(curl -sS -o "$envs_file" -w '%{http_code}' \
+            "https://api.vercel.com/v10/projects/${VERCEL_PROJECT_ID}/env?teamId=${VERCEL_ORG_ID}" \
+            -H "Authorization: Bearer ${VERCEL_TOKEN}")
+          if [[ "$status" != "200" ]]; then
+            echo "::error::Listing Vercel environment variables failed (HTTP ${status})"
+            exit 1
+          fi
+          for name in AUTH_TOKEN_PEPPER; do
+            if ! jq -e --arg k "$name" '[.envs[] | select(.key == $k and (.target | index("preview")))] | length > 0' "$envs_file" >/dev/null; then
+              echo "::error::${name} is not set in Vercel's Preview environment"
+              exit 1
+            fi
+          done
 
       - name: Build
         run: vercel build --token="$VERCEL_TOKEN"

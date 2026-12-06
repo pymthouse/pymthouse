@@ -58,9 +58,14 @@ const optionalVars = {
   ACTIVATION_GATE_MODE: "",
 };
 
-/** Vercel build skips db:prepare; DATABASE_URL is only required at runtime. */
+/**
+ * Vercel build skips db:prepare; DATABASE_URL is only required at runtime.
+ * AUTH_TOKEN_PEPPER is a Sensitive Vercel variable that only the functions read, at runtime (and
+ * token hashing fails closed without it). `vercel pull` returns it empty, so a build cannot see it;
+ * the deploy workflow checks that it is set in the Vercel environment instead.
+ */
 const isVercelBuild = process.env.VERCEL === "1";
-const buildOptionalOnVercel = new Set(["DATABASE_URL", "NEXTAUTH_URL"]);
+const buildOptionalOnVercel = new Set(["DATABASE_URL", "NEXTAUTH_URL", "AUTH_TOKEN_PEPPER"]);
 
 /**
  * `vercel pull` redacts Sensitive env vars as the literal "[SENSITIVE]"
