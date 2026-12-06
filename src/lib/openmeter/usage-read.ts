@@ -123,10 +123,24 @@ export function millisToSecsString(millis: bigint): string {
   return `${sign}${whole.toString()}.${fracStr}`;
 }
 
+/** Where a usage response's rows were read from. */
+export type UsageSource = "openmeter" | "job_events";
+
+/**
+ * What builder-core job events measure beyond requests and spend: a token-priced job's input and output
+ * tokens, and a delivered job's run time. Present only on rows read from job events.
+ */
+export type JobUsageMeasures = {
+  inputTokens: number;
+  outputTokens: number;
+  deliveredMs: number;
+};
+
 export type OpenMeterUsageRow = {
   externalUserId: string;
   requestCount: number;
   networkFeeUsdMicros: string;
+  measures?: JobUsageMeasures;
 };
 
 export type OpenMeterPipelineModelRow = {
@@ -134,6 +148,7 @@ export type OpenMeterPipelineModelRow = {
   modelId: string;
   requestCount: number;
   networkFeeUsdMicros: string;
+  measures?: JobUsageMeasures;
 };
 
 export type OpenMeterUserPipelineModelRow = OpenMeterPipelineModelRow & {
@@ -146,6 +161,7 @@ export type OpenMeterDailyPipelineRow = {
   date: string;
   requestCount: number;
   networkFeeUsdMicros: string;
+  measures?: JobUsageMeasures;
 };
 
 /** Daily usage for one identity (app × identity chart dimension). */
@@ -448,7 +464,7 @@ async function resolveUsageMeterSubjectsForMany(input: {
   return [...all];
 }
 
-function buildMeterQuery(input: {
+export function buildMeterQuery(input: {
   startDate?: string | null;
   endDate?: string | null;
   windowSize: MeterWindowSize;
@@ -1966,6 +1982,7 @@ function mapOpenMeterUserRows(input: {
       networkFeeUsdMicros: row.networkFeeUsdMicros,
       ownerChargeUsdMicros: row.networkFeeUsdMicros,
       requestCount: row.requestCount,
+      ...row.measures,
     };
     if (input.includeRetail && input.retailByPipelineModel) {
       const retail = input.retailByPipelineModel.get("*|*");
@@ -1993,6 +2010,7 @@ function mapOpenMeterPipelineModelRows(input: {
       requestCount: row.requestCount,
       networkFeeUsdMicros: row.networkFeeUsdMicros,
       ownerChargeUsdMicros: row.networkFeeUsdMicros,
+      ...row.measures,
     };
     if (input.includeRetail && retail) {
       return {
@@ -2020,13 +2038,26 @@ function sumRetailBillableUsdMicros(
   return totalRetail;
 }
 
+/** Every row's job measures summed; rows without them count as none. */
+function sumJobUsageMeasures(rows: OpenMeterUsageRow[]): JobUsageMeasures {
+  const total: JobUsageMeasures = { inputTokens: 0, outputTokens: 0, deliveredMs: 0 };
+  for (const { measures } of rows) {
+    if (!measures) continue;
+    total.inputTokens += measures.inputTokens;
+    total.outputTokens += measures.outputTokens;
+    total.deliveredMs += measures.deliveredMs;
+  }
+  return total;
+}
+
 /**
- * Build Builder API usage response from OpenMeter meter rows.
- * Retail (`endUserBillableUsdMicros`) is omitted until OM plan invoicing is queried;
- * network cost is authoritative from the signer-backed meter.
+ * Build Builder API usage response from meter rows: signed-ticket meters (`source: "openmeter"`) or, for
+ * an M4 app, builder-core job-event meters (`source: "job_events"`, whose totals and rows also carry
+ * `JobUsageMeasures`). Retail (`endUserBillableUsdMicros`) is omitted until OM plan invoicing is queried.
  */
 export function buildOpenMeterUsageResponse(input: {
   clientId: string;
+  source?: UsageSource;
   startDate?: string | null;
   endDate?: string | null;
   groupBy: string;
@@ -2050,9 +2081,10 @@ export function buildOpenMeterUsageResponse(input: {
     totalRequestCount += row.requestCount;
   }
 
+  const source = input.source ?? "openmeter";
   const response: Record<string, unknown> = {
     clientId: input.clientId,
-    source: "openmeter",
+    source,
     period: { start: input.startDate || null, end: input.endDate || null },
     totals: {
       requestCount: totalRequestCount,
@@ -2060,6 +2092,7 @@ export function buildOpenMeterUsageResponse(input: {
       networkFeeUsdMicros: totalNetworkFeeUsdMicros.toString(),
       ownerChargeUsdMicros: totalNetworkFeeUsdMicros.toString(),
       platformFeeUsdMicros: "0",
+      ...(source === "job_events" ? sumJobUsageMeasures(input.rows) : {}),
     },
   };
 
@@ -2081,6 +2114,7 @@ export function buildOpenMeterUsageResponse(input: {
       currency: usageCurrency,
       networkFeeUsdMicros: row.networkFeeUsdMicros,
       ownerChargeUsdMicros: row.networkFeeUsdMicros,
+      ...row.measures,
     }));
   }
 

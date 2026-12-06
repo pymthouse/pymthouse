@@ -2,10 +2,8 @@ import { eq } from "drizzle-orm";
 
 import { db } from "@/db/index";
 import { apiKeys, appUsers, developerApps, oidcClients } from "@/db/schema";
-import {
-  queryOpenMeterIdentityTotals,
-  type OpenMeterIdentityTotalsRow,
-} from "@/lib/usage/query-openmeter";
+import type { OpenMeterIdentityTotalsRow } from "@/lib/usage/query-openmeter";
+import { usageReaderForApp } from "@/lib/usage/readers/usage-reader-for-app";
 
 /** API key bound to an identity (`api_keys.app_user_id`). */
 export type IdentityApiKeySummary = {
@@ -169,6 +167,25 @@ export async function resolveAppPublicClientId(appId: string): Promise<string> {
   return rows[0]?.clientId?.trim() || appId;
 }
 
+/** The app's per-identity usage from its `UsageReader`; none, logged, when the meters can't be read. */
+async function identityUsageTotals(input: {
+  clientId: string;
+  startDate: string;
+  endDate: string;
+}): Promise<OpenMeterIdentityTotalsRow[]> {
+  try {
+    const reader = await usageReaderForApp(input.clientId);
+    return await reader.identityTotals({ appId: input.clientId, startDate: input.startDate, endDate: input.endDate });
+  } catch (err) {
+    console.warn(
+      "identity-rollup: identity usage totals failed",
+      input.clientId,
+      err instanceof Error ? err.message : String(err),
+    );
+    return [];
+  }
+}
+
 /**
  * Identities for one app over a billing cycle, sorted by network fee desc.
  * `clientId` is `developer_apps.id` (the meter client id is resolved downstream).
@@ -179,18 +196,7 @@ export async function listAppIdentities(input: {
   endDate: string;
 }): Promise<AppIdentityRow[]> {
   const [meterRows, appUserRows, apiKeyRows] = await Promise.all([
-    queryOpenMeterIdentityTotals({
-      clientId: input.clientId,
-      startDate: input.startDate,
-      endDate: input.endDate,
-    }).catch((err) => {
-      console.warn(
-        "identity-rollup: OpenMeter identity totals failed",
-        input.clientId,
-        err instanceof Error ? err.message : String(err),
-      );
-      return [] as OpenMeterIdentityTotalsRow[];
-    }),
+    identityUsageTotals(input),
     db
       .select({
         id: appUsers.id,

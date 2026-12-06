@@ -1,0 +1,27 @@
+/**
+ * The port every usage read goes through. An app's usage is read from the meters its money is spent
+ * against: signed-ticket meters for an OpenMeter app, builder-core job-event meters for an M4 app
+ * (`usageReaderForApp` makes that choice, once).
+ */
+import type { OpenMeterIdentityTotalsRow } from "@/lib/openmeter/usage-read";
+import type { AppUsageQuery } from "@/lib/usage/build-app-usage-response";
+
+export type AppUsageRead =
+  | { kind: "ok"; body: Record<string, unknown> }
+  /** The meters this app is read from are not configured. */
+  | { kind: "not_configured" }
+  /** The grouping does not exist in these meters (job events have no manifest). */
+  | { kind: "unsupported_group_by"; groupBy: string };
+
+export type IdentityTotalsRange = {
+  appId: string;
+  startDate: string;
+  endDate: string;
+};
+
+export type UsageReader = {
+  /** The usage API's body (`/apps/{id}/usage` and its end-user mounts). */
+  appUsage(query: AppUsageQuery): Promise<AppUsageRead>;
+  /** Per-payer totals for the identities page; empty when the meters are not configured. */
+  identityTotals(range: IdentityTotalsRange): Promise<OpenMeterIdentityTotalsRow[]>;
+};
