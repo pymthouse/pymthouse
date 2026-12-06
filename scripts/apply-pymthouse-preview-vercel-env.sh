@@ -20,7 +20,7 @@ fi
 
 STAGING_URL="${STAGING_URL:-https://staging.pymthouse.com}"
 STAGING_URL="${STAGING_URL%/}"
-SIGNER_BASE="${SIGNER_BASE:-https://pymthouse-preview.up.railway.app}"
+SIGNER_BASE="${SIGNER_BASE:-https://signer-preview.pymthouse.com}"
 _git_branch="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
 if [[ -z "${PREVIEW_GIT_BRANCH:-}" ]]; then
   if [[ -z "$_git_branch" || "$_git_branch" == "HEAD" ]]; then

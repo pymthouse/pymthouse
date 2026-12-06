@@ -19,7 +19,7 @@ set -a && source .env.local && set +a
 
 STAGING_URL="${STAGING_URL:-https://pymthouse-staging.vercel.app}"
 STAGING_URL="${STAGING_URL%/}"
-SIGNER_BASE="${SIGNER_BASE:-https://pymthouse-preview.up.railway.app}"
+SIGNER_BASE="${SIGNER_BASE:-https://signer-preview.pymthouse.com}"
 
 add_env() {
   local key="$1" val="$2"

@@ -1,7 +1,7 @@
 /**
  * The one place PymtHouse reads the network's discovery: `DISCOVERY_URL`, the full
  * `/discover-orchestrators` address of the signer that fronts PymtHouse's discovery service
- * (preview: `https://signer-preview-….up.railway.app/discover-orchestrators`). Without it, the client
+ * (preview: `https://signer-preview.pymthouse.com/discover-orchestrators`). Without it, the client
  * signer's own `/discover-orchestrators`, as before.
  *
  * The plans page catalog and the hosted MCP's network tools read through here.

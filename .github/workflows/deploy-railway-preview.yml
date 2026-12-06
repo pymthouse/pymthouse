@@ -56,7 +56,7 @@ jobs:
     timeout-minutes: 45
     environment:
       name: railway / preview
-      url: ${{ vars.RAILWAY_PREVIEW_SIGNER_URL || 'https://pymthouse-preview.up.railway.app' }}
+      url: ${{ vars.RAILWAY_PREVIEW_SIGNER_URL || 'https://signer-preview.pymthouse.com' }}
     env:
       RAILWAY_API_TOKEN: ${{ secrets.RAILWAY_API_TOKEN }}
       RAILWAY_ENVIRONMENT: preview

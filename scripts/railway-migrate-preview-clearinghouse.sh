@@ -121,6 +121,6 @@ echo "Deploying clearinghouse stack ..."
 bash "$ROOT/scripts/railway-deploy-stack.sh" "$ENV"
 
 echo "=== Preview migration complete ==="
-echo "Signer: https://pymthouse-preview.up.railway.app"
+echo "Signer: https://signer-preview.pymthouse.com"
 echo "Point Vercel preview OPENMETER_URL at: $OPENMETER_URL"
 echo "Ensure Vercel preview WEBHOOK_SECRET matches Railway pymthouse WEBHOOK_SECRET."
