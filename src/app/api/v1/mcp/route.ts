@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 
 import { handleHostedMcpHttpRequest } from "@/lib/mcp/handle-http";
-import { readDiscoveryServiceUrl } from "@/lib/mcp/config";
+import { readDiscoveryUrl } from "@/lib/discovery/discovery-source";
 import { getIssuer } from "@/lib/oidc/issuer-urls";
 
 export const runtime = "nodejs";
@@ -34,7 +34,7 @@ function metadataResponse(request: NextRequest) {
       "User-scoped Livepeer MCP for the PymtHouse platform. Authenticate as developer, end-user, or M2M. Network tools follow each app's discovery settings. For run_capability / start_stream / call_live_runner, use the local client in livepeer-python-gateway/examples/comfypeer-mcp.",
     mcp_url: mcpUrl,
     issuer_url: issuerUrl,
-    discovery_service_url: readDiscoveryServiceUrl(),
+    discovery_service_url: readDiscoveryUrl(),
     docs_path: "docs/livepeer-mcp.md",
     auth: {
       type: "http",
