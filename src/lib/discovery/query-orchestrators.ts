@@ -55,7 +55,7 @@ export function queryOrchestrators(
     const offering = orchestrators.flatMap((o) =>
       o.runners.filter((r) => isCapabilityAllowed(r.capability, keys)).map((r) => orchestratorMatch(o.address, r)),
     );
-    results[requested] = offering.sort(byAvailabilityThenPrice).slice(0, topN);
+    results[requested] = offering.toSorted(byAvailabilityThenPrice).slice(0, topN);
   }
   return results;
 }

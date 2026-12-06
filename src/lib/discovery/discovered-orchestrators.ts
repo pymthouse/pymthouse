@@ -59,15 +59,18 @@ function capabilityOnly(capability: unknown): DiscoveredRunner | null {
   return { capability: name, version: null, mode: null, capacityAvailable: null, priceUsd: null, priceUnit: null, observedAt: null };
 }
 
+/** The signer's runner rows, else the older bare capability names. */
+function runnersFrom(o: Record<string, unknown>): Array<DiscoveredRunner | null> {
+  if (Array.isArray(o.runners)) return o.runners.map(runnerFrom);
+  if (Array.isArray(o.capabilities)) return o.capabilities.map(capabilityOnly);
+  return [];
+}
+
 function orchestratorFrom(raw: unknown): DiscoveredOrchestrator | null {
   if (!raw || typeof raw !== "object") return null;
   const o = raw as Record<string, unknown>;
   const address = text(o.address) ?? text(o.url) ?? "";
-  const runners = Array.isArray(o.runners)
-    ? o.runners.map(runnerFrom)
-    : Array.isArray(o.capabilities)
-      ? o.capabilities.map(capabilityOnly)
-      : [];
+  const runners = runnersFrom(o);
   return {
     address,
     lastSeen: text(o.last_seen),
