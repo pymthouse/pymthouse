@@ -62,6 +62,8 @@ test("a builder's top-up is collected by PymtHouse, on the platform key's plane,
   assert.equal("owner_user_id" in checkout.metadata, false, "never an owner-wallet payment");
   assert.equal(checkout.successUrl, "https://pymthouse.test/billing?topup=succeeded");
   assert.match(checkout.idempotencyKey, /^pymthouse-builder-topup:builder_1:25000000:/);
+  await createBuilderTopUpCheckout({ userId: "builder_1", amountUsdMicros: 25_000_000n, idempotencyKey: " k1 " }, deps);
+  assert.equal(checkouts[1].idempotencyKey, "pymthouse-builder-topup:builder_1:k1");
 });
 
 test("a builder's top-up is refused before Stripe is asked unless their account can take it", async () => {

@@ -67,7 +67,8 @@ export const defaultBuilderTopUpDeps: BuilderTopUpDeps = {
 };
 
 /**
- * A Checkout Session for the builder's own account. Refused while builders' accounts are not on
+ * A Checkout Session for the builder's own account. The account needs no activation check: the
+ * platform default app may always provision its users (app-activation.ts). Refused while builders' accounts are not on
  * the clearinghouse (the platform default app is on OpenMeter): their credit is then the owner
  * wallet's, which this does not fund.
  */
@@ -100,13 +101,14 @@ export async function createBuilderTopUpCheckout(
     livemode: platform.livemode,
   });
   const origin = deps.origin();
+  // A caller's key is scoped to the builder, so it never replays another builder's session.
+  const callerKey = input.idempotencyKey?.trim() || [input.amountUsdMicros, randomUUID()].join(":");
   return deps.checkout({
     apiKey: platform.apiKey,
     amountUsdMicros: input.amountUsdMicros,
     metadata: { client_id: app.publicClientId, external_user_id: userId, ...routing },
     successUrl: `${origin}/billing?topup=succeeded`,
     cancelUrl: `${origin}/billing`,
-    idempotencyKey:
-      input.idempotencyKey?.trim() || `pymthouse-builder-topup:${userId}:${input.amountUsdMicros}:${randomUUID()}`,
+    idempotencyKey: `pymthouse-builder-topup:${userId}:${callerKey}`,
   });
 }
