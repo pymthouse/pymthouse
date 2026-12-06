@@ -100,6 +100,88 @@ function stripeSecretKeyOrNull(): string | null {
   return resolveStripePlatformSecretKeyOrNull(true);
 }
 
+/** The platform Stripe key and its plane (true: live), or null when none is configured. */
+export function platformStripeKey(): { apiKey: string; livemode: boolean } | null {
+  const apiKey = stripeSecretKeyOrNull();
+  return apiKey ? { apiKey, livemode: !isStripeTestModeKey(apiKey) } : null;
+}
+
+/** Refuses an amount outside [$1, $10,000] or not in whole cents. */
+export function assertTopUpAmount(amountUsdMicros: bigint): void {
+  if (amountUsdMicros < TOP_UP_MIN_USD_MICROS || amountUsdMicros > TOP_UP_MAX_USD_MICROS) {
+    throw new Error("amountUsdMicros out of range");
+  }
+  if (amountUsdMicros % 10_000n !== 0n) {
+    throw new Error("amountUsdMicros must be a whole-cent amount");
+  }
+}
+
+/**
+ * A payment-mode Checkout Session on the platform account for one prepaid top-up. The metadata is
+ * copied to the PaymentIntent, and carries the top-up flag and amount the webhook checks.
+ */
+export async function createPlatformTopUpCheckout(input: {
+  apiKey: string;
+  amountUsdMicros: bigint;
+  /** Where the credit goes: identity fields and the authority's routing (prepaidPaymentMetadata). */
+  metadata: Record<string, string>;
+  successUrl: string;
+  cancelUrl: string;
+  idempotencyKey: string;
+  stripeCustomerId?: string | null;
+}): Promise<TopUpCheckoutResult> {
+  const amountCents = (input.amountUsdMicros / 10_000n).toString();
+  const body = new URLSearchParams({
+    mode: "payment",
+    success_url: input.successUrl,
+    cancel_url: input.cancelUrl,
+    "line_items[0][price_data][currency]": "usd",
+    "line_items[0][price_data][product_data][name]": "PymtHouse prepaid credits",
+    "line_items[0][price_data][unit_amount]": amountCents,
+    "line_items[0][quantity]": "1",
+  });
+  const metadata = {
+    [TOP_UP_METADATA_FLAG]: "1",
+    amount_usd_micros: input.amountUsdMicros.toString(),
+    ...input.metadata,
+  };
+  for (const [key, value] of Object.entries(metadata)) {
+    body.set(`metadata[${key}]`, value);
+    body.set(`payment_intent_data[metadata][${key}]`, value);
+  }
+  if (input.stripeCustomerId) {
+    body.set("customer", input.stripeCustomerId);
+  }
+  const response = await fetch(toStripeApiUrl("/v1/checkout/sessions"), {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${input.apiKey}`,
+      "Content-Type": "application/x-www-form-urlencoded",
+      "Idempotency-Key": input.idempotencyKey,
+    },
+    body: body.toString(),
+    signal: AbortSignal.timeout(CHECKOUT_BUDGET_MS),
+  });
+  if (!response.ok) {
+    const detail = (await response.text().catch(() => "")).slice(0, 200);
+    console.error(
+      "topup-checkout: Stripe session create failed",
+      sanitizeForLog(response.status),
+      sanitizeForLog(detail),
+    );
+    throw new Error("STRIPE_CHECKOUT_CREATE_FAILED");
+  }
+  const session = (await response.json()) as { id?: string; url?: string };
+  if (!session.url) {
+    throw new Error("Stripe checkout session URL unavailable");
+  }
+  return {
+    checkoutUrl: session.url,
+    sessionId: session.id?.trim() || null,
+    amountUsdMicros: input.amountUsdMicros.toString(),
+  };
+}
+
 /**
  * Best-effort resolution of the owner wallet's platform Stripe customer so the
  * top-up charge lands on the same customer OpenMeter auto-debits. Returns null
@@ -166,28 +248,19 @@ export async function createOwnerTopUpCheckoutSession(input: {
   if (!ownerUserId || !publicClientId) {
     throw new Error("ownerUserId and publicClientId are required");
   }
-  if (
-    input.amountUsdMicros < TOP_UP_MIN_USD_MICROS ||
-    input.amountUsdMicros > TOP_UP_MAX_USD_MICROS
-  ) {
-    throw new Error("amountUsdMicros out of range");
-  }
-  if (input.amountUsdMicros % 10_000n !== 0n) {
-    throw new Error("amountUsdMicros must be a whole-cent amount");
-  }
-  const apiKey = stripeSecretKeyOrNull();
-  if (!apiKey) {
+  assertTopUpAmount(input.amountUsdMicros);
+  const platform = platformStripeKey();
+  if (!platform) {
     throw new Error("STRIPE_SECRET_KEY not configured");
   }
   if (!isHostedAdminClientAvailable()) {
     throw new Error("OpenMeter not configured");
   }
   // Owner top-ups run on the platform key; its mode is the payment's plane.
-  const livemode = !isStripeTestModeKey(apiKey);
   const creditRouting = await prepaidPaymentMetadata({
     app: publicClientId,
     payer: { ownerUserId },
-    livemode,
+    livemode: platform.livemode,
   });
 
   const client = getHostedAdminClient();
@@ -200,65 +273,17 @@ export async function createOwnerTopUpCheckoutSession(input: {
   });
 
   const origin = getPublicOrigin();
-  const success = resolveTopUpReturnUrl(
-    input.successUrl,
-    `${origin}/billing?topup=succeeded`,
-  );
-  const cancel = resolveTopUpReturnUrl(input.cancelUrl, `${origin}/billing`);
-
-  const amountCents = (input.amountUsdMicros / 10_000n).toString();
-  const body = new URLSearchParams({
-    mode: "payment",
-    success_url: success,
-    cancel_url: cancel,
-    "line_items[0][price_data][currency]": "usd",
-    "line_items[0][price_data][product_data][name]": "PymtHouse prepaid credits",
-    "line_items[0][price_data][unit_amount]": amountCents,
-    "line_items[0][quantity]": "1",
+  return createPlatformTopUpCheckout({
+    apiKey: platform.apiKey,
+    amountUsdMicros: input.amountUsdMicros,
+    metadata: { owner_user_id: ownerUserId, client_id: publicClientId, ...creditRouting },
+    successUrl: resolveTopUpReturnUrl(input.successUrl, `${origin}/billing?topup=succeeded`),
+    cancelUrl: resolveTopUpReturnUrl(input.cancelUrl, `${origin}/billing`),
+    idempotencyKey:
+      input.idempotencyKey?.trim() ||
+      `pymthouse-topup:${ownerUserId}:${publicClientId}:${input.amountUsdMicros}:${randomUUID()}`,
+    stripeCustomerId,
   });
-  const metadata = {
-    [TOP_UP_METADATA_FLAG]: "1", owner_user_id: ownerUserId, client_id: publicClientId,
-    amount_usd_micros: input.amountUsdMicros.toString(), ...creditRouting,
-  };
-  for (const [key, value] of Object.entries(metadata)) {
-    body.set(`metadata[${key}]`, value);
-    body.set(`payment_intent_data[metadata][${key}]`, value);
-  }
-  if (stripeCustomerId) {
-    body.set("customer", stripeCustomerId);
-  }
-
-  const idempotencyKey =
-    input.idempotencyKey?.trim() ||
-    `pymthouse-topup:${ownerUserId}:${publicClientId}:${input.amountUsdMicros}:${randomUUID()}`;
-  const response = await fetch(toStripeApiUrl("/v1/checkout/sessions"), {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      "Content-Type": "application/x-www-form-urlencoded",
-      "Idempotency-Key": idempotencyKey,
-    },
-    body: body.toString(),
-    signal: AbortSignal.timeout(CHECKOUT_BUDGET_MS),
-  });
-  if (!response.ok) {
-    const detail = (await response.text().catch(() => "")).slice(0, 200);
-    console.error(
-      "topup-checkout: Stripe session create failed",
-      sanitizeForLog(response.status),
-      sanitizeForLog(detail),
-    );
-    throw new Error("STRIPE_CHECKOUT_CREATE_FAILED");
-  }
-  const session = (await response.json()) as { id?: string; url?: string };
-  if (!session.url) {
-    throw new Error("Stripe checkout session URL unavailable");
-  }
-  return {
-    checkoutUrl: session.url,
-    sessionId: session.id?.trim() || null,
-    amountUsdMicros: input.amountUsdMicros.toString(),
-  };
 }
 
 export type TopUpCompletedPayload = {

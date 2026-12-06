@@ -65,6 +65,7 @@ function harness(overrides: Partial<PrepaidWebhookDeps> = {}) {
     loadBinding: async () => binding,
     ownerDenial: async () => null,
     connectPlane: async (_app, account) => (account === "acct_merchant" ? { livemode: false } : null),
+    isBuilderAccountApp: async (appId) => appId === "default_app",
     credit: creditDeps(store, m4.port, clock),
     ...overrides,
   };
@@ -174,7 +175,24 @@ test("end-user payments must be Connect-signed from the app's account on this pl
   assert.equal((await post(piEvent(endUserMeta), "platform"))?.status, 400);
   assert.equal((await post(piEvent(endUserMeta, {}, "acct_other")))?.status, 400);
   assert.equal((await post(piEvent(endUserMeta, {}, null)))?.status, 400);
+  // A platform-collected payment is a builder's, for the platform default app only.
+  assert.equal((await post(piEvent(endUserMeta, {}, null), "platform"))?.status, 400);
   assert.equal(m4.calls.length, 0);
+});
+
+test("a builder's payment to PymtHouse funds their account in the platform default app", async () => {
+  const { post, m4, store } = harness({ loadBinding: async () => ({ ...binding, appId: "default_app" }) });
+  const response = await post(piEvent(endUserMeta, {}, null), "platform");
+  assert.equal(response?.status, 200);
+  assert.equal(response?.body.credited, true);
+  assert.deepEqual(m4.calls.map((c) => c.op), ["getActor", "fundGrant", "fundAllocation"]);
+  const [receipt] = [...store.rows.values()];
+  assert.equal(receipt.stripeAccountId, "platform");
+  assert.equal(receipt.appId, "default_app");
+  // The default app has no Connected Account: a Connect-signed payment for it is refused.
+  const other = harness({ loadBinding: async () => ({ ...binding, appId: "default_app" }) });
+  assert.equal((await other.post(piEvent(endUserMeta, {}, "acct_other")))?.status, 400);
+  assert.equal(other.m4.calls.length, 0);
 });
 
 test("owner top-up funds the grant only", async () => {

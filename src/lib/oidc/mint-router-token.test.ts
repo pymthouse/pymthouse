@@ -71,9 +71,9 @@ function arrange(overrides: Partial<RouterTokenDeps> = {}) {
     linkedApp: async (id) => (id === "m2m_1" ? APP : null),
     m2mScopes: async () => new Set([SIGN_MINT_USER_TOKEN_SCOPE]),
     assertOwnerSignJob: async () => undefined,
-    isAppUser: async (app, externalUserId) =>
-      (app === "app_1" && externalUserId === "u1") || (app === "app_default" && externalUserId === "owner_1"),
+    isAppUser: async (app, externalUserId) => app === "app_1" && externalUserId === "u1",
     builderAccountApp: async () => BUILDERS,
+    builderAccount: async (app, userId) => app === BUILDERS && userId === "owner_1",
     loadBinding: async (appId) => (appId === "app_default" ? BUILDERS_BINDING : BINDING),
     // The default app is live; the developer's app is in sandbox.
     livemode: async (appId) => appId === "app_default",
@@ -184,8 +184,9 @@ test("the owner's token is paid from their builder account, the same whichever o
   assert.deepEqual(other.signed[0].tenant_id, "t_builders");
 });
 
-test("the owner's token is refused, before anything is made, without a builder account on M4", async () => {
+test("the owner's token is refused, before anything is made, unless their builder account is on M4 and active", async () => {
   let worked = 0;
+  let accounts = 0;
   const { deps, signed } = arrange({
     endUserActor: async () => {
       worked += 1;
@@ -201,12 +202,18 @@ test("the owner's token is refused, before anything is made, without a builder a
   assert.deepEqual([noDefaultApp.code, noDefaultApp.status], ["temporarily_unavailable", 503]);
   const onOpenMeter = await refusal({
     ...deps,
+    builderAccount: async () => {
+      accounts += 1;
+      return true;
+    },
     loadBinding: async (appId) => (appId === "app_default" ? { ...BUILDERS_BINDING, authority: "openmeter" as const } : BINDING),
   });
   assert.deepEqual([onOpenMeter.code, onOpenMeter.status], ["invalid_target", 400]);
   assert.match(onOpenMeter.message, /builder account/);
-  const noAccount = await refusal({ ...deps, isAppUser: async () => false });
-  assert.deepEqual([noAccount.code, noAccount.status], ["invalid_request", 400]);
+  assert.equal(accounts, 0, "no account is made for a default app on OpenMeter");
+  const suspended = await refusal({ ...deps, builderAccount: async () => false });
+  assert.deepEqual([suspended.code, suspended.status], ["invalid_request", 400]);
+  assert.match(suspended.message, /suspended/);
   assert.equal(worked, 0);
   assert.equal(signed.length, 0);
 });
