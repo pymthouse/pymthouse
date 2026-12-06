@@ -421,6 +421,13 @@
       "when": 1788200000000,
       "tag": "0058_app_clearinghouse_tenants",
       "breakpoints": true
+    },
+    {
+      "idx": 60,
+      "version": "7",
+      "when": 1788300000000,
+      "tag": "0059_platform_promo_ledger",
+      "breakpoints": true
     }
   ]
 }

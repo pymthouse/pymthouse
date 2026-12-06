@@ -3,20 +3,58 @@ import { NextResponse } from "next/server";
 import { withAdminGuardParams } from "@/lib/api-guards";
 import { createCorrelationId, writeAuditLog } from "@/lib/audit";
 import { parseAdminGrantBody } from "@/lib/billing/admin-grant-body";
-import { buildGrantIdempotencyKey } from "@/lib/billing/admin-grant-idempotency";
+import { adminGrantKey, buildGrantIdempotencyKey } from "@/lib/billing/admin-grant-idempotency";
 import {
   decideAppUserCreditGrant,
   loadAppCreditContext,
 } from "@/lib/billing/admin-app-rollup";
+import { adminPromoCreditResponse } from "@/lib/billing/admin-promo-credit";
 import { m4BalanceAppProblem } from "@/lib/billing/m4-balance-problem";
 import { isM4BalanceApp } from "@/lib/clearinghouse/authority";
 import { grantAllowanceUsdMicros } from "@/lib/openmeter/grant-allowance";
+
+type RefusedGrant = Extract<ReturnType<typeof decideAppUserCreditGrant>, { ok: false }>;
+
+/** The problem+json answer for a grant the app's billing mode refuses. */
+function refusedGrantProblem(decision: RefusedGrant): NextResponse {
+  if (decision.code === "owner_wire_not_end_user") {
+    return NextResponse.json(
+      {
+        type: "https://pymthouse.com/problems/owner-wire-not-end-user",
+        title: "Owner wire subject not allowed",
+        status: 400,
+        code: decision.code,
+        error: decision.error,
+      },
+      {
+        status: 400,
+        headers: { "Content-Type": "application/problem+json" },
+      },
+    );
+  }
+  return NextResponse.json(
+    {
+      type: "https://pymthouse.com/problems/owner-rollup-credit-owner",
+      title: "Credit the owner wallet",
+      status: 409,
+      code: decision.code,
+      ownerUserId: decision.ownerUserId,
+      error: decision.error,
+    },
+    {
+      status: 409,
+      headers: { "Content-Type": "application/problem+json" },
+    },
+  );
+}
 
 /**
  * POST /api/v1/admin/billing/apps/[appId]/users/[externalUserId]/grants
  *
  * Merchant (and platform-default self-wallet) M2M grants. Owner-rollup apps
- * reject with 409 owner_rollup_credit_owner — credit the owner instead.
+ * reject with 409 owner_rollup_credit_owner — credit the owner instead. A
+ * platform-default user (a builder or an agent) on the clearinghouse is credited
+ * with promo from the platform grant (409 when promo is short).
  */
 export const POST = withAdminGuardParams<{
   appId: string;
@@ -34,7 +72,8 @@ export const POST = withAdminGuardParams<{
       { status: 400 },
     );
   }
-  if (await isM4BalanceApp(app.publicClientId)) {
+  const onClearinghouse = await isM4BalanceApp(app.publicClientId);
+  if (onClearinghouse && !app.isPlatformDefault) {
     return m4BalanceAppProblem(app.publicClientId);
   }
 
@@ -56,41 +95,30 @@ export const POST = withAdminGuardParams<{
     externalUserId,
   });
   if (!decision.ok) {
-    if (decision.code === "owner_wire_not_end_user") {
-      return NextResponse.json(
-        {
-          type: "https://pymthouse.com/problems/owner-wire-not-end-user",
-          title: "Owner wire subject not allowed",
-          status: 400,
-          code: decision.code,
-          error: decision.error,
-        },
-        {
-          status: 400,
-          headers: { "Content-Type": "application/problem+json" },
-        },
-      );
-    }
-    return NextResponse.json(
-      {
-        type: "https://pymthouse.com/problems/owner-rollup-credit-owner",
-        title: "Credit the owner wallet",
-        status: 409,
-        code: decision.code,
-        ownerUserId: decision.ownerUserId,
-        error: decision.error,
-      },
-      {
-        status: 409,
-        headers: { "Content-Type": "application/problem+json" },
-      },
-    );
+    return refusedGrantProblem(decision);
   }
 
   const grantExternalUserId =
     decision.mode === "self_owner_wallet"
       ? decision.ownerUserId
       : externalUserId;
+  if (onClearinghouse) {
+    return adminPromoCreditResponse({
+      adminId: context.admin.id,
+      clientId: app.publicClientId,
+      payerId: grantExternalUserId,
+      amountUsdMicros: parsed.value.amountUsdMicros,
+      note: parsed.value.note,
+      key: adminGrantKey(request.headers.get("Idempotency-Key"), {
+        adminId: context.admin.id,
+        ownerUserId: grantExternalUserId,
+        amountUsdMicros: parsed.value.amountUsdMicros.toString(),
+        source: parsed.value.source,
+        note: parsed.value.note,
+      }),
+      auditMetadata: { appId: app.id, requestedExternalUserId: externalUserId, source: parsed.value.source },
+    });
+  }
   const correlationId = createCorrelationId();
   const idempotencyKey = buildGrantIdempotencyKey({
     adminId: context.admin.id,

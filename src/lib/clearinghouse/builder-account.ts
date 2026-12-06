@@ -13,6 +13,7 @@ import { v4 as uuidv4 } from "uuid";
 
 import { db } from "@/db/index";
 import { appUsers } from "@/db/schema";
+import { loadAppBalanceBinding } from "@/lib/clearinghouse/authority";
 import { getPlatformDefaultApp } from "@/lib/platform-default-app";
 
 /** The app whose users are builders, each with their own account. */
@@ -50,4 +51,11 @@ export async function ensureBuilderAccount(app: BuilderAccountApp, userId: strin
     .where(and(eq(appUsers.clientId, app.developerAppId), eq(appUsers.externalUserId, externalUserId)))
     .limit(1);
   return row?.status === "active";
+}
+
+/** The platform default app when builders' accounts are on the clearinghouse (`m4`), else null. */
+export async function clearinghouseBuilderAccountApp(): Promise<BuilderAccountApp | null> {
+  const app = await builderAccountApp();
+  if (!app) return null;
+  return (await loadAppBalanceBinding(app.developerAppId))?.authority === "m4" ? app : null;
 }

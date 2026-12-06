@@ -6,8 +6,10 @@ import { developerApps, oidcClients, users } from "@/db/schema";
 import { withAdminGuardParams } from "@/lib/api-guards";
 import { createCorrelationId, writeAuditLog } from "@/lib/audit";
 import { parseAdminGrantBody } from "@/lib/billing/admin-grant-body";
-import { buildGrantIdempotencyKey } from "@/lib/billing/admin-grant-idempotency";
+import { adminGrantKey, buildGrantIdempotencyKey } from "@/lib/billing/admin-grant-idempotency";
+import { adminPromoCreditResponse } from "@/lib/billing/admin-promo-credit";
 import { m4BalanceAppProblem } from "@/lib/billing/m4-balance-problem";
+import { clearinghouseBuilderAccountApp, ensureBuilderAccount } from "@/lib/clearinghouse/builder-account";
 import { isM4BalanceApp } from "@/lib/clearinghouse/authority";
 import { grantAllowanceUsdMicros } from "@/lib/openmeter/grant-allowance";
 import { getPlatformDefaultApp } from "@/lib/platform-default-app";
@@ -46,7 +48,9 @@ async function resolveGrantClientId(ownerUserId: string): Promise<string | null>
 
 /**
  * POST /api/v1/admin/billing/owners/[userId]/grants
- * Manual prepaid credit grant (customer-service). Admin-only free mint path.
+ * Manual prepaid credit grant (customer-service). Once builders' accounts are on the clearinghouse, the
+ * credit is promo moved from the platform grant into the builder's own account (409 when promo is short);
+ * before that, an OpenMeter grant to the owner wallet (admin-only free mint path).
  */
 export const POST = withAdminGuardParams<{ userId: string }>(
   async (request, routeContext, context) => {
@@ -68,6 +72,28 @@ export const POST = withAdminGuardParams<{ userId: string }>(
       return NextResponse.json({ error: parsed.error }, { status: 400 });
     }
     const { amountUsdMicros, note, source } = parsed.value;
+
+    const builderApp = await clearinghouseBuilderAccountApp();
+    if (builderApp) {
+      if (!(await ensureBuilderAccount(builderApp, userId))) {
+        return NextResponse.json({ error: "This builder account is suspended" }, { status: 409 });
+      }
+      return adminPromoCreditResponse({
+        adminId: context.admin.id,
+        clientId: builderApp.publicClientId,
+        payerId: userId,
+        amountUsdMicros,
+        note,
+        key: adminGrantKey(request.headers.get("Idempotency-Key"), {
+          adminId: context.admin.id,
+          ownerUserId: userId,
+          amountUsdMicros: amountUsdMicros.toString(),
+          source,
+          note,
+        }),
+        auditMetadata: { ownerUserId: userId, source },
+      });
+    }
 
     const clientId = await resolveGrantClientId(userId);
     if (!clientId) {
