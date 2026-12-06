@@ -427,6 +427,10 @@ def test_pymthouses_router_token_through_the_engines_jwt_verifier_gives_the_user
         ),
         JwksCache(jwks_client, issuer, "https://pymthouse.example.test/jwks"),
     )
+    # The engine tries the JWT authenticator first: it must pass over a PymtHouse key, not refuse it, or the
+    # chain would stop at 401 before the exchange.
+    for key in (KEY, "pmth_bare-secret"):
+        assert asyncio.run(verifier.authenticate(request_with(f"Bearer {key}"))) is None
     answer = {"access_token": token, "token_type": "Bearer", "expires_in": 900}
     exchange = exchanger(lambda _: httpx.Response(200, json=answer))
     auth = ExchangedKeyAuthenticator(exchange, verifier)
