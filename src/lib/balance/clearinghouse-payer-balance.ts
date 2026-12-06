@@ -47,7 +47,7 @@ export async function readClearinghousePayerBalance<View>(
     return { kind: "unavailable", detail: read.detail };
   }
   const { allowance } = read.value;
-  if (!allowance || allowance.availableUsdMicros === null) {
+  if (allowance?.availableUsdMicros == null) {
     return { kind: "unavailable", detail: "the clearinghouse could not read the payment provider" };
   }
   return {
