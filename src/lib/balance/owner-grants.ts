@@ -6,9 +6,10 @@
  * - `spent` is what jobs have spent from allocations, and `held` is what is left: allotted + unallotted.
  *
  * An owner whose apps have no tenant has no grant to read and costs no clearinghouse call. A grant that
- * cannot be read is `unavailable`, never $0.
+ * cannot be read is `unavailable`, never $0. The platform default app's grant is left out: it holds
+ * builders' own accounts (builder-balance.ts), not money held for an app's users.
  */
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 
 import { db } from "@/db/index";
 import { appClearinghouseTenants, developerApps } from "@/db/schema";
@@ -37,7 +38,7 @@ export const defaultOwnerGrantDeps: OwnerGrantDeps = {
       })
       .from(appClearinghouseTenants)
       .innerJoin(developerApps, eq(developerApps.id, appClearinghouseTenants.appId))
-      .where(eq(developerApps.ownerId, ownerId));
+      .where(and(eq(developerApps.ownerId, ownerId), eq(developerApps.isPlatformDefault, 0)));
     return rows.map((row) => ({
       app: { id: row.appId, name: row.appName },
       livemode: row.livemode,

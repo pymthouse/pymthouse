@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useEffect, useState, type ReactNode } from "react";
 
+import type { BuilderAccountJson } from "@/lib/balance/builder-balance";
 import type { SidebarGrantLine } from "@/lib/balance/owner-grant-view";
 import { formatUsdMicrosSummary } from "@/lib/format-usd-micros";
 
@@ -20,6 +21,8 @@ type CreditPayload = {
   billingPressure?: "solvent" | "blocked" | "chargeable";
   /** What the clearinghouse holds for the owner's M4 apps, per plane. Omitted on older responses. */
   clearinghouseHeld?: SidebarGrantLine[];
+  /** The builder's own account in the platform default app; null or omitted while it is on OpenMeter. */
+  builderAccount?: BuilderAccountJson | null;
 };
 
 function hasDisplayableCredit(allowance: CreditPayload["creditAllowance"]): boolean {
@@ -45,15 +48,29 @@ function HeldLine({ line }: Readonly<{ line: SidebarGrantLine }>) {
   );
 }
 
+/** The builder's own account: its balance, or that it can't be read (never $0). */
+function AccountLine({ account }: Readonly<{ account: BuilderAccountJson }>) {
+  return (
+    <Link href="/billing" className={LINK_CLASS} title="Your PymtHouse account balance">
+      Account{" "}
+      <span className="font-mono tabular-nums text-zinc-400">
+        {account.state === "ok" ? formatUsdMicrosSummary(account.availableUsdMicros) : "unavailable"}
+      </span>
+    </Link>
+  );
+}
+
 /**
  * Quiet credit balance lines for the dashboard sidebar user panel, from GET /api/v1/me/credits:
- * the shared owner wallet (or, when Starter spendable is exhausted without a card, a blocked nudge),
- * then what the clearinghouse holds for the owner's M4 app users on each plane.
+ * the builder's own account, when it is on the clearinghouse; the shared owner wallet (or, when Starter
+ * spendable is exhausted without a card, a blocked nudge); then what the clearinghouse holds for the
+ * owner's M4 app users on each plane.
  */
 export default function SidebarCreditPreview() {
   const [balanceLabel, setBalanceLabel] = useState<string | null>(null);
   const [blocked, setBlocked] = useState(false);
   const [held, setHeld] = useState<SidebarGrantLine[]>([]);
+  const [account, setAccount] = useState<BuilderAccountJson | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -69,6 +86,7 @@ export default function SidebarCreditPreview() {
         const body = (await res.json()) as CreditPayload;
         if (cancelled) return;
         setHeld(body.clearinghouseHeld ?? []);
+        setAccount(body.builderAccount ?? null);
         if (body.billingPressure === "blocked") {
           setBlocked(true);
           setBalanceLabel(null);
@@ -110,10 +128,11 @@ export default function SidebarCreditPreview() {
     );
   }
 
-  if (!wallet && held.length === 0) return null;
+  if (!account && !wallet && held.length === 0) return null;
 
   return (
     <>
+      {account ? <AccountLine account={account} /> : null}
       {wallet}
       {held.map((line) => (
         <HeldLine key={line.plane} line={line} />

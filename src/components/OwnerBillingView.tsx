@@ -431,8 +431,11 @@ export default function OwnerBillingView({
   data,
   paymentMethodPanel,
   adminFundPanel,
+  builderAccountPanel,
 }: Readonly<{
   data: OwnerBillingPayload;
+  /** The builder's own account in the platform default app; shown whether or not OpenMeter is configured. */
+  builderAccountPanel?: ReactNode;
   /** Stripe Checkout (setup) to attach a payment method for plan fee & overage. */
   paymentMethodPanel?: ReactNode;
   /** Admin-only MoonPay signer refill tooling (hidden from normal owners). */
@@ -500,6 +503,8 @@ export default function OwnerBillingView({
           </p>
         )}
       </div>
+
+      {builderAccountPanel}
 
       {data.openMeterConfigured ? (
         <>

@@ -30,6 +30,17 @@ const STATUS: Record<BuilderTopUpErrorCode, number> = {
   unavailable: 503,
 };
 
+/**
+ * Builders' tokens and balances use the default app's plane; a top-up is paid on the platform
+ * key's. They must be one plane, or the credit lands in a tenant the builder never spends from.
+ */
+export function topUpPlaneMatches(
+  appLivemode: boolean | null,
+  platform: { livemode: boolean } | null,
+): platform is { livemode: boolean } {
+  return platform !== null && appLivemode === platform.livemode;
+}
+
 /** Refused before Stripe is asked, so nothing is charged. */
 export class BuilderTopUpError extends Error {
   readonly status: number;
@@ -87,9 +98,7 @@ export async function createBuilderTopUpCheckout(
   }
   const platform = deps.platformStripeKey();
   if (!platform) throw new BuilderTopUpError("unavailable", "Payments are not available right now");
-  // Builders' tokens and balances use the default app's plane; the payment is on the platform
-  // key's. They must be one plane, or the credit lands in a tenant the builder never spends from.
-  if ((await deps.livemode(app.developerAppId)) !== platform.livemode) {
+  if (!topUpPlaneMatches(await deps.livemode(app.developerAppId), platform)) {
     throw new BuilderTopUpError("plane_mismatch", "The platform default app's Stripe plane is not the platform account's");
   }
   if (!(await deps.builderAccount(app, userId))) {
