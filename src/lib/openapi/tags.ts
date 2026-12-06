@@ -78,7 +78,6 @@ const BUILDER_OPERATION_KEYS = new Set([
   "GET /api/v1/apps/{clientId}/billing/wallet/payment-methods",
   "POST /api/v1/apps/{clientId}/billing/wallet/payment-methods",
   "GET /api/v1/apps/{clientId}/plans",
-  "GET /api/v1/apps/{clientId}/manifest",
   "GET /api/v1/apps/{clientId}/discovery-profiles",
   "GET /api/v1/apps/{clientId}/discovery-profiles/{profileId}",
   "GET /api/v1/network/register/challenge",
@@ -130,7 +129,6 @@ const INTERNAL_OPERATION_KEYS = new Set([
   "POST /api/v1/internal/apps/{clientId}/discovery-profiles",
   "PUT /api/v1/internal/apps/{clientId}/discovery-profiles/{profileId}",
   "DELETE /api/v1/internal/apps/{clientId}/discovery-profiles/{profileId}",
-  "PUT /api/v1/internal/apps/{clientId}/manifest",
   "GET /api/v1/internal/apps/{clientId}/billing/stripe",
   "DELETE /api/v1/internal/apps/{clientId}/billing/stripe",
   "POST /api/v1/internal/apps/{clientId}/billing/stripe/connect",
@@ -215,7 +213,7 @@ export const BUILDER_TAG_DEFINITIONS: Array<{
   },
   {
     name: OPENAPI_TAGS.discovery,
-    description: "Read discovery profiles and app manifest.",
+    description: "Read discovery profiles.",
   },
   {
     name: OPENAPI_TAGS.marketplace,
@@ -284,7 +282,7 @@ export const INTERNAL_TAG_DEFINITIONS: Array<{
   },
   {
     name: OPENAPI_TAGS.appDiscovery,
-    description: "Mutate discovery profiles and manifest.",
+    description: "Mutate discovery profiles.",
   },
   {
     name: OPENAPI_TAGS.merchantBilling,

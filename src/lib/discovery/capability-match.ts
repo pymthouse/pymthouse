@@ -1,13 +1,12 @@
 /**
- * App-manifest capability allow matching for the hosted MCP.
+ * Matching a requested capability against what discovery offers, in any spelling a caller may use.
  *
- * Wire capabilities from discovery-service are either `pipeline/model`
- * (`livepeer-example/hello-world`, `transcode/ffmpeg`) or a bare token where the
- * pipeline is the model (`streamdiffusion-sdxl`). The manifest stores the
- * structured `{ pipeline, modelId }` split produced by `splitCapability`, so
- * allow keys are emitted in every spelling a caller may legitimately use —
- * canonical slash, bare token, and the legacy `|` / `:` picker forms — and
- * requests are matched by literal lookup.
+ * Discovery's capabilities (a runner's `app`) are either `pipeline/model`
+ * (`livepeer-example/hello-world`, `blueclaw/chat/qwen4-35b-a3b`) or a bare token where the
+ * pipeline is the model (`text-to-image`). A request is split the same way (`splitCapability`),
+ * and match keys are emitted in every spelling a caller may legitimately use —
+ * canonical slash, bare token, and the legacy `|` / `:` forms — and matched by literal lookup;
+ * `pipeline/*` matches every model of a pipeline.
  *
  * The requested string is never rewritten. Colons are legal *inside* capability
  * names in this ecosystem (`openai:images.generations`, `video:transcode`), so a
@@ -17,37 +16,38 @@
 
 import { splitCapability } from "@/lib/network-catalog";
 
-export type ManifestCapability = {
+export type CapabilityParts = {
   pipeline: string;
   modelId: string;
 };
 
-/** Manifest `modelId` meaning "every model under this pipeline". */
+/** A `modelId` meaning "every model under this pipeline". */
 export const CAPABILITY_WILDCARD = "*";
 
 const SEPARATORS = ["/", "|", ":"] as const;
 
-/** Every allow-key spelling a single manifest entry answers to. */
-function allowKeysForManifestCapability(
+/** Every key spelling one capability answers to. */
+function matchKeysForCapability(
   pipeline: string,
   modelId: string,
 ): string[] {
   const keys: string[] = SEPARATORS.map((sep) => `${pipeline}${sep}${modelId}`);
   // Bare wire token: `splitCapability` yields pipeline === model for names with
-  // no separating slash, so the manifest round-trips to the original token.
+  // no separating slash, so the parts round-trip to the original token.
   if (pipeline === modelId) keys.push(pipeline);
   return keys;
 }
 
-export function capabilityAllowKeys(
-  capabilities: ManifestCapability[],
+/** The keys a set of capabilities answers to, for `capabilityMatches`. */
+export function capabilityMatchKeys(
+  capabilities: CapabilityParts[],
 ): Set<string> {
   const keys = new Set<string>();
   for (const capability of capabilities ?? []) {
     const pipeline = capability?.pipeline?.trim();
     const modelId = capability?.modelId?.trim();
     if (!pipeline || !modelId) continue;
-    for (const key of allowKeysForManifestCapability(pipeline, modelId)) {
+    for (const key of matchKeysForCapability(pipeline, modelId)) {
       keys.add(key);
     }
   }
@@ -61,7 +61,7 @@ export type CanonicalCapability = {
   pipeline: string;
   modelId: string;
   /**
-   * Pipelines this request could belong to, for `modelId: "*"` manifest rows.
+   * Pipelines this request could belong to, for `modelId: "*"` keys.
    * Canonical split first, then the legacy `|` and `:` prefixes. The colon
    * prefix is additive only: `openai:images.generations` matches its literal
    * key first and is never mangled into pipeline `openai`.
@@ -102,46 +102,32 @@ export function canonicalizeCapability(
   };
 }
 
-export function isCapabilityAllowed(
+/** Whether `capability` answers to any of `keys` (from `capabilityMatchKeys`). */
+export function capabilityMatches(
   capability: string,
-  allow: Set<string>,
+  keys: Set<string>,
 ): boolean {
   const canonical = canonicalizeCapability(capability);
   if (!canonical) return false;
 
   // 1. Literal request string. Covers slash, bare-token, `|` and `:` spellings,
   //    including capability names that legitimately contain colons.
-  if (allow.has(canonical.raw)) return true;
+  if (keys.has(canonical.raw)) return true;
 
   // 2. Canonical split re-spelled into the other separators, so a slash request
-  //    still resolves against a manifest key stored in a legacy spelling.
+  //    still resolves against a key in a legacy spelling.
   for (const sep of SEPARATORS) {
-    if (allow.has(`${canonical.pipeline}${sep}${canonical.modelId}`)) {
+    if (keys.has(`${canonical.pipeline}${sep}${canonical.modelId}`)) {
       return true;
     }
   }
 
-  // 3. Wildcard manifest rows (`modelId: "*"`), last so literals always win.
+  // 3. Wildcard keys (`modelId: "*"`), last so literals always win.
   for (const pipeline of canonical.pipelineCandidates) {
     for (const sep of SEPARATORS) {
-      if (allow.has(`${pipeline}${sep}${CAPABILITY_WILDCARD}`)) return true;
+      if (keys.has(`${pipeline}${sep}${CAPABILITY_WILDCARD}`)) return true;
     }
   }
 
   return false;
-}
-
-/**
- * Filter requested capabilities against the app manifest.
- *
- * CONTRACT: returns the caller's ORIGINAL strings, unmodified. The
- * discovery-service `QueryResponse.results` map is keyed by the exact request
- * string, so rewriting here would break result lookup in `query_orchestrators`.
- */
-export function filterAllowedCapabilities(
-  requested: string[],
-  manifestCapabilities: ManifestCapability[],
-): string[] {
-  const allow = capabilityAllowKeys(manifestCapabilities);
-  return requested.filter((c) => isCapabilityAllowed(c, allow));
 }

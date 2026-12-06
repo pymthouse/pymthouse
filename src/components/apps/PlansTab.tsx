@@ -5,14 +5,6 @@ import PipelineModelPicker from "@/components/PipelineModelPicker";
 
 import type { PipelineCatalogEntry } from "@/components/PipelineModelPicker";
 import InfoTooltip from "@/components/InfoTooltip";
-import {
-  excludedDocumentFromPickerValues,
-  expandDocumentToConcreteKeys,
-  fullCatalogConcreteKeys,
-  isDiscoveryDocumentEmpty,
-  normalizeDiscoveryAllowlistDoc,
-  pickerValuesFromExcludedDocument,
-} from "@/lib/discovery-allowlist";
 import { planDisplayName } from "@/lib/network-default-plan-display";
 import {
   isStarterPlanEnabled,
@@ -61,7 +53,6 @@ interface PlanRow {
   discoveryProfileId?: string | null;
   isNetworkDefault?: boolean;
   isStarterDefault?: boolean;
-  discoveryExcludedCapabilities?: { capabilities: unknown[] } | null;
   openmeterPlanId?: string | null;
   openmeterPlanVersion?: number | null;
   lastSyncedAt?: string | null;
@@ -98,7 +89,6 @@ function planSyncFailureMessage(plan: PlanRow): string | null {
   return null;
 }
 
-type CatalogLite = { id: string; models: string[] };
 
 interface PlanDraft {
   name: string;
@@ -210,35 +200,8 @@ function DollarCentsInput({
   );
 }
 
-function catalogLiteFrom(catalog: PipelineCatalogEntry[]): CatalogLite[] {
-  return catalog.map((e) => ({ id: e.id, models: e.models }));
-}
-
 function allCatalogPickerValues(catalog: PipelineCatalogEntry[]): string[] {
   return catalog.map((e) => e.id);
-}
-
-function discoverablePickerValuesForCatalog(
-  catalog: PipelineCatalogEntry[],
-  blockedConcreteKeys: ReadonlySet<string>,
-): string[] {
-  const out: string[] = [];
-  for (const e of catalog) {
-    const blockedModels = e.models.filter((m) =>
-      blockedConcreteKeys.has(`${e.id}|${m}`),
-    );
-    if (blockedModels.length === e.models.length) continue;
-    if (blockedModels.length === 0) {
-      out.push(e.id);
-      continue;
-    }
-    for (const m of e.models) {
-      if (!blockedConcreteKeys.has(`${e.id}|${m}`)) {
-        out.push(`${e.id}|${m}`);
-      }
-    }
-  }
-  return out;
 }
 
 function planCapabilitiesToPickerKeys(
@@ -672,7 +635,6 @@ function PlanDraftForm({
   onChange,
   catalog,
   catalogError,
-  blockedConcreteKeys,
   canEdit,
   idPrefix,
 }: Readonly<{
@@ -680,7 +642,6 @@ function PlanDraftForm({
   onChange: (d: PlanDraft) => void;
   catalog: PipelineCatalogEntry[];
   catalogError: string | null;
-  blockedConcreteKeys: Set<string>;
   canEdit: boolean;
   idPrefix: string;
 }>) {
@@ -870,17 +831,13 @@ function PlanDraftForm({
         )}
         {catalog.length > 0 ? (
           <>
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-xs text-zinc-500">Must stay within Network Price discovery</span>
+            <div className="flex flex-wrap items-center gap-2">
               <div className="flex flex-wrap gap-2">
                 <button
                   type="button"
                   disabled={!canEdit}
                   onClick={() => {
-                    const keys = discoverablePickerValuesForCatalog(
-                      catalog,
-                      blockedConcreteKeys,
-                    );
+                    const keys = allCatalogPickerValues(catalog);
                     onChange({
                       ...draft,
                       capabilityKeys: keys,
@@ -925,8 +882,6 @@ function PlanDraftForm({
               }
               disabled={!canEdit}
               showSelectedChips={false}
-              blockedConcreteKeys={blockedConcreteKeys}
-              blockedSelectionTitle="Excluded in Network Price — un-exclude there first."
             />
             <CapabilityPricingRules
               keys={draft.capabilityKeys}
@@ -1057,279 +1012,50 @@ function CollapsedPlanCardHitArea({
 // ── Network Price card ────────────────────────────────────────────────────────
 
 function NetworkPricePlanCard({
-  appId,
   plan,
   catalog,
   catalogError,
-  canEdit,
-  onSaved,
 }: Readonly<{
-  appId: string;
   plan: PlanRow;
   catalog: PipelineCatalogEntry[];
   catalogError: string | null;
-  canEdit: boolean;
-  onSaved: () => void | Promise<void>;
 }>) {
-  const catalogLite = useMemo(() => catalogLiteFrom(catalog), [catalog]);
-  const [expanded, setExpanded] = useState(false);
-  const [pickerValues, setPickerValues] = useState<string[]>([]);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [synced, setSynced] = useState(false);
-
-  const excludedDoc = useMemo(
-    () => normalizeDiscoveryAllowlistDoc(plan.discoveryExcludedCapabilities ?? null),
-    [plan.discoveryExcludedCapabilities],
-  );
-
-  const pickerReady = expanded && catalogLite.length > 0 && synced;
-
-  const excludesEntireCatalog = useMemo(() => {
-    if (!pickerReady) return false;
-    const doc = excludedDocumentFromPickerValues(catalogLite, pickerValues);
-    const normalized = normalizeDiscoveryAllowlistDoc({ capabilities: doc });
-    if (isDiscoveryDocumentEmpty(normalized)) return false;
-    const ex = expandDocumentToConcreteKeys(normalized!, catalogLite);
-    return ex.size === fullCatalogConcreteKeys(catalogLite).size;
-  }, [pickerReady, catalogLite, pickerValues]);
-
-  const discoverySummary = useMemo(() => {
-    if (!catalogLite.length) {
-      return "Pipeline catalog loading…";
-    }
-    if (isDiscoveryDocumentEmpty(excludedDoc)) {
-      const n = catalogLite.length;
-      return `All ${n} catalog pipeline${n === 1 ? "" : "s"} discoverable; new network capabilities are allowed by default`;
-    }
-    const excluded = expandDocumentToConcreteKeys(excludedDoc!, catalogLite);
-    const labels: string[] = [];
-    for (const e of catalog) {
-      const exModels = e.models.filter((m) => excluded.has(`${e.id}|${m}`));
-      if (exModels.length === e.models.length) {
-        labels.push(e.name);
-      } else {
-        for (const m of exModels) {
-          labels.push(`${e.name} · ${m}`);
-        }
-      }
-    }
-    const count = excluded.size;
-    const preview = labels.slice(0, 4).join(", ");
-    const more = labels.length > 4 ? ` +${labels.length - 4} more` : "";
-    return `${count} exclusion${count === 1 ? "" : "s"} — ${preview}${more}`;
-  }, [catalog, catalogLite, excludedDoc]);
-
-  useEffect(() => {
-    if (!expanded || !catalogLite.length) return;
-    setPickerValues(pickerValuesFromExcludedDocument(catalogLite, excludedDoc));
-    setSynced(true);
-  }, [expanded, catalogLite, excludedDoc]);
-
-  const openEdit = () => {
-    setError(null);
-    setSynced(false);
-    setExpanded(true);
-  };
-
-  const discard = () => {
-    setExpanded(false);
-    setSynced(false);
-    setError(null);
-  };
-
-  const saveDiscovery = async () => {
-    if (!canEdit) return;
-    setSaving(true);
-    setError(null);
-    try {
-      const excludedCapabilities = excludedDocumentFromPickerValues(
-        catalogLite,
-        pickerValues,
-      );
-      const res = await fetch(`/api/v1/apps/${appId}/manifest`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ excludedCapabilities }),
-      });
-      const data = await readFetchJson(res);
-      if (!data.ok) {
-        setError(
-          typeof data.body.error === "string"
-            ? data.body.error
-            : `Failed to save (${res.status})`,
-        );
-        return;
-      }
-      await onSaved();
-      setExpanded(false);
-      setSynced(false);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to save");
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const resetToDefault = async () => {
-    if (!canEdit) return;
-    setSaving(true);
-    setError(null);
-    try {
-      const res = await fetch(`/api/v1/apps/${appId}/manifest`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ excludedCapabilities: [] }),
-      });
-      const data = await readFetchJson(res);
-      if (!data.ok) {
-        setError(
-          typeof data.body.error === "string"
-            ? data.body.error
-            : `Failed to reset (${res.status})`,
-        );
-        return;
-      }
-      await onSaved();
-      setExpanded(false);
-      setSynced(false);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to reset");
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const exclusionCount = pickerReady
-    ? excludedDocumentFromPickerValues(catalogLite, pickerValues).length
-    : null;
-
-  const collapsedEditable = canEdit && !expanded;
-
+  const modelCount = catalog.reduce((n, e) => n + e.models.length, 0);
   return (
-    <article
-      className={`group relative rounded-xl border border-emerald-500/25 bg-zinc-900/40 p-5 space-y-3 transition-colors ${
-        collapsedEditable ? "hover:border-emerald-500/40 hover:bg-zinc-900/50" : ""
-      }`}
-    >
-      <CollapsedPlanCardHitArea
-        enabled={collapsedEditable}
-        ariaLabel="Edit network discovery"
-        onActivate={openEdit}
-      />
-      <div
-        className={`relative z-10 flex items-start justify-between gap-4 ${
-          collapsedEditable ? "pointer-events-none" : ""
-        }`}
-      >
-        <div className="min-w-0 flex-1">
-          <h3 className="text-base font-semibold text-zinc-100 flex flex-wrap items-center gap-2">
-            {planDisplayName({ name: plan.name, isNetworkDefault: true })}
-            <span className="text-[10px] font-medium uppercase tracking-wide text-emerald-400/90 border border-emerald-500/30 rounded px-1.5 py-0.5">
-              Default
-            </span>
-          </h3>
-          <p className="text-xs text-zinc-500 mt-1">
-            Choose which pipelines and models are discoverable for users of this app
-          </p>
-          {!expanded && (
-            <p className="text-sm text-zinc-300 mt-2">{discoverySummary}</p>
-          )}
-        </div>
-        {collapsedEditable && (
-          <span className="shrink-0 text-sm font-medium text-emerald-400 group-hover:text-emerald-300">
-            Edit discovery
+    <article className="rounded-xl border border-emerald-500/25 bg-zinc-900/40 p-5 space-y-3">
+      <div className="min-w-0">
+        <h3 className="text-base font-semibold text-zinc-100 flex flex-wrap items-center gap-2">
+          {planDisplayName({ name: plan.name, isNetworkDefault: true })}
+          <span className="text-[10px] font-medium uppercase tracking-wide text-emerald-400/90 border border-emerald-500/30 rounded px-1.5 py-0.5">
+            Default
           </span>
+        </h3>
+        <p className="text-xs text-zinc-500 mt-1">
+          Every pipeline and model on the network, at the live network rate
+        </p>
+        {catalog.length > 0 && (
+          <p className="text-sm text-zinc-300 mt-2">
+            {catalog.length} pipeline{catalog.length === 1 ? "" : "s"} and {modelCount} model
+            {modelCount === 1 ? "" : "s"} on the network now
+          </p>
         )}
       </div>
-
-      {error && (
-        <p className="text-sm text-red-400 bg-red-500/10 border border-red-500/20 rounded-lg px-3 py-2">
-          {error}
-        </p>
+      {catalog.length > 0 && (
+        <ul className="flex flex-wrap gap-1.5">
+          {catalog.map((entry) => (
+            <li
+              key={entry.id}
+              className="text-xs text-zinc-300 border border-zinc-700 rounded px-2 py-0.5"
+            >
+              {entry.id}
+            </li>
+          ))}
+        </ul>
       )}
       {catalogError && (
         <p className="text-xs text-amber-400">
           {catalogError} — reload when the catalog is reachable.
         </p>
-      )}
-      {excludesEntireCatalog && (
-        <p className="text-xs text-amber-300/90 bg-amber-500/10 border border-amber-500/25 rounded-lg px-3 py-2">
-          Every pipeline/model is excluded. Integrators stay fail-open until at least one remains
-          allowed.
-        </p>
-      )}
-
-      {expanded && (
-        <div className="space-y-3">
-          {catalog.length > 0 ? (
-            <>
-              <div className="flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  disabled={!canEdit || saving}
-                  onClick={() => setPickerValues(allCatalogPickerValues(catalog))}
-                  className="text-xs px-2.5 py-1 rounded-md border border-zinc-600 text-zinc-300 hover:bg-zinc-800 disabled:opacity-50"
-                >
-                  Select all
-                </button>
-                <button
-                  type="button"
-                  disabled={!canEdit || saving}
-                  onClick={() => setPickerValues([])}
-                  className="text-xs px-2.5 py-1 rounded-md border border-zinc-600 text-zinc-300 hover:bg-zinc-800 disabled:opacity-50"
-                >
-                  Unselect all
-                </button>
-              </div>
-              <div className="block text-xs text-zinc-500">
-                Pipelines &amp; models discoverable to integrators
-                <span className="block text-zinc-600 mt-0.5">
-                  Per-capability price limits coming soon.
-                </span>
-              </div>
-              <PipelineModelPicker
-                catalog={catalog}
-                values={pickerValues}
-                onChange={setPickerValues}
-                disabled={!canEdit || saving}
-              />
-              {pickerReady && exclusionCount != null && (
-                <p className="text-xs text-zinc-600">
-                  {exclusionCount} exclusion{exclusionCount === 1 ? "" : "s"} from full catalog.
-                </p>
-              )}
-            </>
-          ) : (
-            <p className="text-sm text-zinc-500">Catalog unavailable — cannot edit picker.</p>
-          )}
-          <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              onClick={() => void saveDiscovery()}
-              disabled={!canEdit || saving || !catalog.length || !synced}
-              className="px-4 py-2 rounded-lg bg-emerald-600 text-white text-sm hover:bg-emerald-500 disabled:opacity-50"
-            >
-              {saving ? "Saving…" : "Save discovery"}
-            </button>
-            <button
-              type="button"
-              onClick={discard}
-              disabled={saving}
-              className="px-4 py-2 rounded-lg border border-zinc-600 text-zinc-200 text-sm hover:bg-zinc-800 disabled:opacity-50"
-            >
-              Discard
-            </button>
-            <button
-              type="button"
-              onClick={() => void resetToDefault()}
-              disabled={!canEdit || saving}
-              className="px-4 py-2 rounded-lg border border-zinc-600 text-zinc-400 text-sm hover:bg-zinc-800 disabled:opacity-50"
-            >
-              Reset to all discoverable
-            </button>
-          </div>
-        </div>
       )}
     </article>
   );
@@ -1595,7 +1321,6 @@ function CustomPlanCard({
   plan,
   catalog,
   catalogError,
-  blockedConcreteKeys,
   replacementOptions,
   canEdit,
   isEditing,
@@ -1608,7 +1333,6 @@ function CustomPlanCard({
   plan: PlanRow;
   catalog: PipelineCatalogEntry[];
   catalogError: string | null;
-  blockedConcreteKeys: Set<string>;
   replacementOptions: Array<{ id: string; name: string }>;
   canEdit: boolean;
   isEditing: boolean;
@@ -1757,7 +1481,6 @@ function CustomPlanCard({
             onChange={setDraft}
             catalog={catalog}
             catalogError={catalogError}
-            blockedConcreteKeys={blockedConcreteKeys}
             canEdit={canEdit}
             idPrefix={`plan-${plan.id}`}
           />
@@ -1853,14 +1576,12 @@ function AddPlanPanel({
   appId,
   catalog,
   catalogError,
-  blockedConcreteKeys,
   canEdit,
   onCreated,
 }: Readonly<{
   appId: string;
   catalog: PipelineCatalogEntry[];
   catalogError: string | null;
-  blockedConcreteKeys: Set<string>;
   canEdit: boolean;
   onCreated: () => void | Promise<void>;
 }>) {
@@ -1945,7 +1666,6 @@ function AddPlanPanel({
             onChange={setDraft}
             catalog={catalog}
             catalogError={catalogError}
-            blockedConcreteKeys={blockedConcreteKeys}
             canEdit={canEdit}
             idPrefix="new-plan"
           />
@@ -1992,7 +1712,6 @@ export default function PlansTab({ appId, canEdit }: Readonly<PlansTabProps>) {
   const [planError, setPlanError] = useState<string | null>(null);
   const [editingPlanId, setEditingPlanId] = useState<string | null>(null);
 
-  const catalogLite = useMemo(() => catalogLiteFrom(catalog), [catalog]);
 
   const networkPlan = useMemo(
     () => plans.find((p) => p.isNetworkDefault === true),
@@ -2009,13 +1728,6 @@ export default function PlansTab({ appId, canEdit }: Readonly<PlansTabProps>) {
     [plans],
   );
 
-  const blockedConcreteKeys = useMemo(() => {
-    const doc = normalizeDiscoveryAllowlistDoc(
-      networkPlan?.discoveryExcludedCapabilities ?? null,
-    );
-    if (!doc || !catalogLite.length) return new Set<string>();
-    return expandDocumentToConcreteKeys(doc, catalogLite);
-  }, [networkPlan, catalogLite]);
 
   const fetchPlans = useCallback(async () => {
     try {
@@ -2135,11 +1847,6 @@ export default function PlansTab({ appId, canEdit }: Readonly<PlansTabProps>) {
     }
   };
 
-  const handleNetworkSaved = () => {
-    setEditingPlanId(null);
-    reloadPlans();
-  };
-
   const handleCustomPlanSaved = async () => {
     setEditingPlanId(null);
     await refreshCustomPlans();
@@ -2150,9 +1857,9 @@ export default function PlansTab({ appId, canEdit }: Readonly<PlansTabProps>) {
       <div className="mb-6">
         <h2 className="text-lg font-semibold text-zinc-100">Plans &amp; network discovery</h2>
         <p className="text-sm text-zinc-500 mt-1">
-          Control which pipelines and models are discoverable for your app&apos;s gateway clients.
-          Enabled capabilities are priced at the live network market rate. Use custom plans to apply
-          reseller markup on specific pipeline/model capabilities.
+          Your app&apos;s gateway clients can use every pipeline and model on the network, priced at
+          the live network market rate. Use custom plans to apply reseller markup on specific
+          pipeline/model capabilities.
         </p>
         {!canEdit && (
           <p className="text-sm text-amber-400/90 mt-2">
@@ -2172,12 +1879,9 @@ export default function PlansTab({ appId, canEdit }: Readonly<PlansTabProps>) {
         <div className="space-y-4">
           {networkPlan ? (
             <NetworkPricePlanCard
-              appId={appId}
               plan={networkPlan}
               catalog={catalog}
               catalogError={catalogError}
-              canEdit={canEdit}
-              onSaved={handleNetworkSaved}
             />
           ) : (
             <p className="text-sm text-amber-400">Network Price plan not found for this app.</p>
@@ -2201,7 +1905,6 @@ export default function PlansTab({ appId, canEdit }: Readonly<PlansTabProps>) {
               plan={plan}
               catalog={catalog}
               catalogError={catalogError}
-              blockedConcreteKeys={blockedConcreteKeys}
               replacementOptions={[
                 ...(starterPlan
                   ? [{ id: starterPlan.id, name: starterPlanDisplayName(starterPlan) }]
@@ -2223,7 +1926,6 @@ export default function PlansTab({ appId, canEdit }: Readonly<PlansTabProps>) {
             appId={appId}
             catalog={catalog}
             catalogError={catalogError}
-            blockedConcreteKeys={blockedConcreteKeys}
             canEdit={canEdit}
             onCreated={handleCustomPlanSaved}
           />

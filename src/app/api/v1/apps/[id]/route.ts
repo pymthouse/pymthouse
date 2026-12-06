@@ -71,9 +71,6 @@ export async function GET(
       status: app.status,
       billingPattern: billingPatternFromAllowedScopesString(allowedScopes),
       allowedScopes,
-      links: {
-        manifest: `/api/v1/apps/${encodeURIComponent(publicClientId)}/manifest`,
-      },
     });
   }
 

@@ -31,7 +31,7 @@ function metadataResponse(request: NextRequest) {
     name: "Livepeer MCP",
     mode: "hosted",
     description:
-      "User-scoped Livepeer MCP for the PymtHouse platform. Authenticate as developer, end-user, or M2M. Network tools follow each app's discovery settings. For run_capability / start_stream / call_live_runner, use the local client in livepeer-python-gateway/examples/comfypeer-mcp.",
+      "User-scoped Livepeer MCP for the PymtHouse platform. Authenticate as developer, end-user, or M2M. Network tools read the network's discovery. For run_capability / start_stream / call_live_runner, use the local client in livepeer-python-gateway/examples/comfypeer-mcp.",
     mcp_url: mcpUrl,
     issuer_url: issuerUrl,
     discovery_service_url: readDiscoveryUrl(),

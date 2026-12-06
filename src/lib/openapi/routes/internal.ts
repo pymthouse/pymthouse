@@ -118,7 +118,6 @@ registerMetadataRoutes([
   ["post", internalApp("/discovery-profiles"), OPENAPI_TAGS.appDiscovery, "Create discovery profile", "cv"],
   ["put", internalApp("/discovery-profiles/{profileId}"), OPENAPI_TAGS.appDiscovery, "Update discovery profile", "cdv"],
   ["delete", internalApp("/discovery-profiles/{profileId}"), OPENAPI_TAGS.appDiscovery, "Delete discovery profile", "cdv"],
-  ["put", internalApp("/manifest"), OPENAPI_TAGS.appDiscovery, "Update app manifest", "cv"],
   ["get", internalApp("/billing/stripe"), OPENAPI_TAGS.merchantBilling, "Get Stripe Connect status", "cv"],
   ["delete", internalApp("/billing/stripe"), OPENAPI_TAGS.merchantBilling, "Disconnect Stripe", "cv"],
   ["post", internalApp("/billing/stripe/connect"), OPENAPI_TAGS.merchantBilling, "Start Stripe Connect", "cv"],

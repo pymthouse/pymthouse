@@ -65,11 +65,10 @@ test("plans API: network default plan rules", async (t) => {
     );
     assert.equal(res.status, 200);
     const body = (await res.json()) as {
-      plans: Array<{ isNetworkDefault?: boolean; discoveryExcludedCapabilities?: unknown }>;
+      plans: Array<{ isNetworkDefault?: boolean }>;
     };
     const defaults = body.plans.filter((p) => p.isNetworkDefault);
     assert.equal(defaults.length, 1);
-    assert.ok("discoveryExcludedCapabilities" in defaults[0]!);
   });
 
   await t.test("POST rejects is_network_default", async (t) => {
@@ -164,37 +163,6 @@ test("plans API: network default plan rules", async (t) => {
     assert.ok(
       typeof r.body.error === "string" && r.body.error.includes("reserved"),
     );
-  });
-
-  await t.test("POST 400 when capability is excluded on Network Price plan", async (t) => {
-    const app = await seedDeveloperAppWithClient({ status: "approved" });
-    authorizedApp = app;
-    t.after(async () => {
-      authorizedApp = null;
-      await cleanupTestApp(app);
-    });
-
-    const defRows = await db
-      .select({ id: plans.id })
-      .from(plans)
-      .where(and(eq(plans.clientId, app.clientId), eq(plans.isNetworkDefault, true)))
-      .limit(1);
-    await db
-      .update(plans)
-      .set({
-        discoveryExcludedCapabilities: {
-          capabilities: [{ pipeline: "pipe-a", modelId: "m1" }],
-        },
-      })
-      .where(eq(plans.id, defRows[0]!.id));
-
-    const r = await postPlan(app.clientId, {
-      name: "Enterprise",
-      type: "free",
-      capabilities: [{ pipeline: "pipe-a", modelId: "m1" }],
-    });
-    assert.equal(r.status, 400);
-    assert.ok(Array.isArray((r.body as { conflicts?: unknown[] }).conflicts));
   });
 
   await t.test("PUT targeting network default plan returns 400", async (t) => {

@@ -603,7 +603,3 @@ defineRouteMetadata("get", "/api/v1/apps/{clientId}/discovery-profiles/{profileI
     404: { description: "Not found" },
   },
 });
-
-registerMetadataRoutes([
-  ["get", appPath("/manifest"), OPENAPI_TAGS.discovery, "App manifest"],
-]);

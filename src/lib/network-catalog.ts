@@ -1,6 +1,6 @@
 /**
  * Network pipeline catalog: discovery's capabilities (`fetchDiscoveredOrchestrators`), aggregated into
- * pipeline/model entries for the Plans / Network discovery UI and app manifests.
+ * pipeline/model entries for the Plans page.
  */
 
 import {
