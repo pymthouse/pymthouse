@@ -58,12 +58,14 @@ const optionalVars = {
   ACTIVATION_GATE_MODE: "",
 };
 
-/** Vercel build skips db:prepare; DATABASE_URL is only required at runtime. */
+/**
+ * Vercel build skips db:prepare; DATABASE_URL is only required at runtime.
+ * AUTH_TOKEN_PEPPER is a Sensitive Vercel variable that only the functions read, at runtime (and
+ * token hashing fails closed without it). `vercel pull` returns it empty, so a build cannot see it;
+ * the deploy workflow checks that it is set in the Vercel environment instead.
+ */
 const isVercelBuild = process.env.VERCEL === "1";
-const buildOptionalOnVercel = new Set(["DATABASE_URL", "NEXTAUTH_URL"]);
-
-/** What `vercel pull` writes in place of a Sensitive variable's value. */
-const REDACTED_SENSITIVE = "[SENSITIVE]";
+const buildOptionalOnVercel = new Set(["DATABASE_URL", "NEXTAUTH_URL", "AUTH_TOKEN_PEPPER"]);
 
 /**
  * `vercel pull` redacts Sensitive env vars as the literal "[SENSITIVE]"
@@ -92,14 +94,6 @@ let hasWarnings = false;
 console.log("📋 Required Variables:");
 for (const [key, config] of Object.entries(requiredVars)) {
   const value = process.env[key];
-
-  // A redacted value proves the variable is set in the Vercel environment, which supplies it to
-  // the functions at runtime; the build itself never reads these secrets. So a Sensitive secret
-  // lives only in Vercel, with no second copy in CI.
-  if (isVercelBuild && value?.trim() === REDACTED_SENSITIVE) {
-    console.log(`  ✅ ${key}: set in Vercel (Sensitive, supplied at runtime)`);
-    continue;
-  }
 
   if (isUnavailableEnvValue(value)) {
     if (isVercelBuild && buildOptionalOnVercel.has(key)) {

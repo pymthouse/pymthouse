@@ -106,6 +106,19 @@ jobs:
       - name: Pull Vercel project settings
         run: vercel pull --yes --environment=preview --git-branch="$DEPLOY_BRANCH" --token="$VERCEL_TOKEN"
 
+      # AUTH_TOKEN_PEPPER lives only in Vercel's Preview environment (Sensitive), which supplies it to
+      # the functions at runtime; `vercel pull` returns it empty, so check that it is set by name.
+      - name: Require runtime secrets in Vercel
+        run: |
+          set -euo pipefail
+          vars=$(vercel env ls preview --token="$VERCEL_TOKEN" 2>&1)
+          for name in AUTH_TOKEN_PEPPER; do
+            if ! grep -qE "^[[:space:]]*${name}[[:space:]]" <<<"$vars"; then
+              echo "::error::${name} is not set in Vercel's Preview environment"
+              exit 1
+            fi
+          done
+
       - name: Build
         run: vercel build --token="$VERCEL_TOKEN"
 
