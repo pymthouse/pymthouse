@@ -3,6 +3,8 @@ import { Suspense, type ReactNode } from "react";
 
 import AllowanceProgressBar from "@/components/AllowanceProgressBar";
 import AllowanceStrip from "@/components/AllowanceStrip";
+import ClearinghouseGrantStrip from "@/components/ClearinghouseGrantStrip";
+import { isDisplayableGrant } from "@/lib/balance/owner-grant-view";
 import CostWaterfall from "@/components/billing/CostWaterfall";
 import PlatformInvoicesTable from "@/components/billing/PlatformInvoicesTable";
 import TransactionsLedger from "@/components/billing/TransactionsLedger";
@@ -222,6 +224,9 @@ function OwnerPaymentCreditsSection({
             }, 0)}
           />
         ) : null}
+        {data.clearinghouseGrants.filter(isDisplayableGrant).map((read) => (
+          <ClearinghouseGrantStrip key={read.plane} read={read} />
+        ))}
         {showEmptyHint ? (
           <div className="rounded-xl border border-white/[0.06] bg-white/[0.02] px-4 py-5 text-sm text-zinc-500">
             <p>

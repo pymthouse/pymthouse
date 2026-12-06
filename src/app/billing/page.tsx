@@ -36,6 +36,7 @@ export default async function BillingPage({
           userId: "",
           cycle: { start: new Date().toISOString(), end: new Date().toISOString() },
           creditAllowance: null,
+          clearinghouseGrants: [],
           paymentMethods: [],
           hasChargeableBillingMethod: false,
           subscriptions: [],

@@ -1,6 +1,8 @@
 import type { ReactNode } from "react";
 
+import CreditUsageBar from "@/components/CreditUsageBar";
 import InfoTooltip from "@/components/InfoTooltip";
+import { formatUsedPercent, usedPercent } from "@/lib/credit-usage";
 import {
   formatUsdMicrosSummary,
   hasPositiveUsdMicrosBalance,
@@ -46,20 +48,7 @@ export default function AllowanceStrip({
   }
 
   const hasAccess = hasPositiveUsdMicrosBalance(remaining.toString());
-  const denom = granted > 0n ? granted : remaining + consumed;
-  let usedPct = 0;
-  if (denom > 0n) {
-    usedPct = Number((consumed * 10000n) / denom) / 100;
-  }
-  const pct = Math.min(100, Math.max(0, usedPct));
-  const nearExhausted = hasAccess && pct >= 90;
-
-  let barClass = "bg-gradient-to-r from-emerald-600 to-emerald-400";
-  if (!hasAccess) {
-    barClass = "bg-amber-500";
-  } else if (nearExhausted) {
-    barClass = "bg-gradient-to-r from-amber-600 to-amber-400";
-  }
+  const pct = usedPercent(consumed, granted > 0n ? granted : remaining + consumed);
 
   const grantedDisplay = granted > 0n ? granted : remaining;
 
@@ -92,20 +81,7 @@ export default function AllowanceStrip({
         </span>
       </div>
 
-      <div className="relative h-1.5 overflow-hidden rounded-[3px] bg-zinc-800">
-        <meter
-          className="absolute inset-0 h-full w-full opacity-0"
-          min={0}
-          max={100}
-          value={pct}
-          aria-label="Prepaid credits used"
-        />
-        <div
-          className={`pointer-events-none absolute inset-y-0 left-0 rounded-[3px] ${barClass}`}
-          style={{ width: `${pct}%` }}
-          aria-hidden
-        />
-      </div>
+      <CreditUsageBar pct={pct} hasBalance={hasAccess} label="Prepaid credits used" />
 
       <div className="flex flex-wrap items-baseline justify-between gap-4 text-[12px] text-zinc-500">
         <span className="font-mono">
@@ -118,7 +94,7 @@ export default function AllowanceStrip({
           credits consumed
         </span>
         <span className="font-mono text-[11.5px] text-zinc-600">
-          {pct >= 10 ? pct.toFixed(0) : pct.toFixed(1)}% used
+          {formatUsedPercent(pct)}% used
         </span>
       </div>
     </div>
