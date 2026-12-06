@@ -4,6 +4,7 @@ import test from "node:test";
 import type { MeterQueryRow } from "@openmeter/sdk";
 
 import {
+  jobDashboardUsage,
   jobIdentityTotals,
   jobUsageByAppModel,
   jobUsageByDayAppModel,
@@ -162,4 +163,43 @@ test("identity totals take run time as billable seconds and the last day a job w
       lastActiveDate: "2026-12-06",
     },
   ]);
+});
+
+test("the dashboard view rolls the same cells up by payer, model and day", () => {
+  const cells = jobUsageCells({
+    clientId: APP,
+    rows: {
+      ...STAGING,
+      livepeer_job_deliveries: [...STAGING.livepeer_job_deliveries, row("4", "2026-12-06", { user: "alice", app: "blueclaw/image", model: "flux" })],
+    },
+  });
+  const dashboard = jobDashboardUsage(cells);
+  assert.deepEqual([...dashboard.requestsByDay], [
+    ["2026-12-05", 3],
+    ["2026-12-06", 6],
+  ]);
+  assert.deepEqual(
+    dashboard.byUserPipelineModel.map((r) => [r.externalUserId, r.pipeline, r.modelId, r.requestCount, r.networkFeeUsdMicros]),
+    [
+      ["router-smoke", CHAT, MODEL, 5, "36"],
+      ["alice", "blueclaw/image", "flux", 4, "0"],
+    ],
+  );
+  assert.deepEqual(
+    dashboard.byDailyUser?.map((r) => [r.externalUserId, r.date, r.requestCount]),
+    [
+      ["router-smoke", "2026-12-05", 3],
+      ["router-smoke", "2026-12-06", 2],
+      ["alice", "2026-12-06", 4],
+    ],
+  );
+  assert.deepEqual(
+    dashboard.byPipelineModel.map((r) => [r.pipeline, r.requestCount]),
+    [
+      [CHAT, 5],
+      ["blueclaw/image", 4],
+    ],
+  );
+  assert.equal(dashboard.byDailyPipeline.length, 3);
+  assert.equal(dashboard.byUser.length, 2);
 });

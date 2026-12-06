@@ -21,10 +21,8 @@ import {
   getProviderApp,
   isProviderAdmin,
 } from "@/lib/provider-apps";
-import {
-  queryOpenMeterAppDashboardUsage,
-  type OpenMeterAppDashboardUsage,
-} from "@/lib/usage/query-openmeter";
+import type { OpenMeterAppDashboardUsage } from "@/lib/usage/query-openmeter";
+import { usageReaderForApp } from "@/lib/usage/readers/usage-reader-for-app";
 import {
   loadPlatformDefaultBillingApp,
   viewerHasAppUserMembership,
@@ -375,15 +373,16 @@ async function queryDashboardUsageForApp(
   viewerUserId: string,
 ): Promise<OpenMeterAppDashboardUsage | null> {
   try {
-    return await queryOpenMeterAppDashboardUsage({
-      clientId: app.id,
+    const reader = await usageReaderForApp(app.id);
+    return await reader.dashboardUsage({
+      appId: app.id,
       startDate: cycle.start,
       endDate: cycle.end,
       externalUserId: app.usageKind === "personal" ? viewerUserId : null,
     });
   } catch (err) {
     console.warn(
-      "billing-usage-dashboard: OpenMeter query failed",
+      "billing-usage-dashboard: usage query failed",
       app.id,
       err instanceof Error ? err.message : String(err),
     );

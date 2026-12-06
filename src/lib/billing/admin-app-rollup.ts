@@ -28,7 +28,7 @@ import {
   isOwnerWireSubject,
   normalizePlatformUserId,
 } from "@/lib/openmeter/customer-key";
-import { queryOpenMeterIdentityTotals } from "@/lib/openmeter/usage-read";
+import { usageReaderForApp } from "@/lib/usage/readers/usage-reader-for-app";
 
 export const ADMIN_APP_LIST_DEFAULT_PAGE_SIZE = 25;
 export const ADMIN_APP_LIST_MAX_PAGE_SIZE = 100;
@@ -949,8 +949,9 @@ export async function getAdminBillingApp(
 
   const actorUsage = new Map<string, { usedUsdMicros: string; requestCount: number }>();
   try {
-    const identityRows = await queryOpenMeterIdentityTotals({
-      clientId: app.publicClientId,
+    const reader = await usageReaderForApp(app.publicClientId);
+    const identityRows = await reader.identityTotals({
+      appId: app.publicClientId,
       startDate: cycle.start,
       endDate: cycle.end,
     });
