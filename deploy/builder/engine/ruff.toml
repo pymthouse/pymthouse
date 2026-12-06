@@ -1,0 +1,10 @@
+# The worker's PymtHouse parts (pymthouse_engine) and the entrypoint. CI: .github/workflows/engine-parts.yml
+line-length = 120
+target-version = "py312"
+
+[lint]
+select = ["E", "F", "W", "I", "B", "UP", "S"]
+ignore = ["S101", "S105", "S106"]  # asserts in tests; token-type URNs and test keys are not secrets
+
+[lint.isort]
+known-first-party = ["pymthouse_engine"]
