@@ -1,0 +1,74 @@
+[
+  {
+    "address": "https://ai2.eliteencoder.net:8936",
+    "runners": [
+      {
+        "observed_at": "2026-12-06T03:32:38.620389797Z",
+        "url": "https://ai2.eliteencoder.net:8936/apps/eliteprd2-4090-flux-image/app",
+        "app": "text-to-image",
+        "version": "inference.runner.v2",
+        "metadata": "{\"runner_contract\":1,\"deployment_revision\":\"sha256:0874d4c69773db1a1bd9a141e1f3f683a2021615769eec2dcc8f544cc60b447c\",\"model\":{\"name\":\"black-forest-labs/FLUX.2-klein-4B\",\"source\":\"hf:black-forest-labs/FLUX.2-klein-4B\",\"revision\":\"e7b7dc27f91deacad38e78976d1f2b499d76a294\"},\"endpoints\":{\"images\":{\"profile\":\"openai.images.v1\"}},\"runtime\":{\"image\":\"sha256:248b9e06a5a1698e4f58b9291fe82da2f2f0f913f093ebc385d54d758e5b863b\"},\"capacity_group\":{\"id\":\"eliteprd2-4090-gpu0\",\"slots\":1}}",
+        "gpu": {
+          "id": "GPU-f4955cc5-25ba-9125-a03f-e61b6a7d3833",
+          "name": "NVIDIA GeForce RTX 4090",
+          "vram_mb": 24564
+        },
+        "mode": "single-shot",
+        "capacity": 1,
+        "capacity_used": 0,
+        "capacity_available": 1,
+        "price_info": {
+          "price": 14662922147362,
+          "price_usd": 0.02,
+          "currency": "wei",
+          "unit": "fixed"
+        }
+      }
+    ],
+    "last_seen": "2026-12-06T03:33:10.018458747Z"
+  },
+  {
+    "address": "https://hky.eliteencoder.net:8936",
+    "runners": [
+      {
+        "observed_at": "2026-12-06T03:32:38.62194461Z",
+        "url": "https://hky.eliteencoder.net:8936/apps/blueclaw-token-smoke/app",
+        "app": "blueclaw/chat/qwen4-35b-a3b",
+        "version": "token-smoke",
+        "metadata": "{\"blueclaw\": 1, \"capability\": \"openai:chat-completions\", \"unit\": \"tokens\", \"model_id\": \"Qwen4-35B-A3B\", \"name\": \"Qwen 4 35B A3B\", \"category\": \"chat\", \"max_context\": 1048576}",
+        "mode": "single-shot",
+        "capacity": 8,
+        "capacity_used": 0,
+        "capacity_available": 8,
+        "price_info": {
+          "price": 1,
+          "currency": "wei",
+          "unit": "tokens"
+        }
+      }
+    ],
+    "last_seen": "2026-12-06T03:33:10.018458747Z"
+  },
+  {
+    "address": "https://ai.nullworks.xyz",
+    "runners": [
+      {
+        "observed_at": "2026-12-06T03:33:09.647445705Z",
+        "url": "https://ai.nullworks.xyz/apps/gemma-fleet/app",
+        "app": "anlivepeer/chat/gemma4-26b",
+        "metadata": "{\"admission\":\"candidate\",\"deployment_revision\":\"sha256:6929ed54968d538fa92a2e03ceae6ca9e76092dede05e718fd24ea61d676dee8\",\"endpoints\":{\"chat_completions\":{\"path\":\"/v1/chat/completions\",\"profile\":\"openai.chat.v1\",\"stream_usage\":\"include_usage_required\",\"usage\":\"chat.final.v1\"},\"responses\":{\"path\":\"/v1/responses\",\"profile\":\"openai.responses.stateless.v1\",\"stream_usage\":\"terminal\",\"usage\":\"responses.final.v1\"}},\"inference_contract\":1,\"limits\":{\"context_tokens\":28672},\"model_name\":\"gemma4:26b\",\"runner_id\":\"gemma-fleet\",\"runtime\":{\"image\":\"vllm/vllm-openai:v0.24.0-x86_64-cu129-ubuntu2404@sha256:3de11aaf1d2aa1c6245a93e9279cc10af6d0b9f5eb3b34704fbd099a8ac42c7d\",\"name\":\"vllm\"}}",
+        "mode": "single-shot",
+        "capacity": 2,
+        "capacity_used": 0,
+        "capacity_available": 2,
+        "price_info": {
+          "price": 88034216394,
+          "price_usd": 0.00012,
+          "currency": "wei",
+          "unit": "fixed"
+        }
+      }
+    ],
+    "last_seen": "2026-12-06T03:33:10.018458747Z"
+  }
+]

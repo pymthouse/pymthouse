@@ -80,7 +80,6 @@ export function mockSignerFetch(opts?: {
   signByocJobResponse?: unknown;
   discoverOrchestratorsResponse?: unknown;
   generateLivePaymentResponse?: unknown;
-  pipelineCatalogResponse?: unknown;
 }): MockSignerController {
   const signerHost = opts?.signerHost ?? "https://test-signer.invalid";
   const signerOrigin = new URL(signerHost).origin;
@@ -132,16 +131,6 @@ export function mockSignerFetch(opts?: {
         `mockSignerFetch: invalid URL in test: ${method} ${url}`,
       );
     }
-    if (
-      opts?.pipelineCatalogResponse !== undefined &&
-      parsedUrl.pathname.endsWith("/v1/discovery/raw")
-    ) {
-      return new Response(JSON.stringify(opts.pipelineCatalogResponse), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      });
-    }
-
     if (parsedUrl.origin !== signerOrigin) {
       throw new Error(
         `mockSignerFetch: unexpected non-signer fetch in test: ${method} ${url}`,

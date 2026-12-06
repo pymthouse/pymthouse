@@ -3,7 +3,7 @@ import "server-only";
 import { createCorrelationId } from "@/lib/audit";
 import { createLivepeerPythonSdkToken } from "@/lib/livepeer-python-sdk-token";
 import type { McpPrincipal } from "@/lib/mcp/auth";
-import { readDiscoveryServiceUrl } from "@/lib/mcp/config";
+import { readDiscoveryUrl } from "@/lib/discovery/discovery-source";
 import {
   GRANT_TYPE_TOKEN_EXCHANGE,
   getSignerDiscoveryUrl,
@@ -36,9 +36,7 @@ function attachSdkToken(
         apiKey: principal.subjectToken,
         signer: signerUrl,
         discovery:
-          session.discovery_url?.trim() ||
-          getSignerDiscoveryUrl() ||
-          `${readDiscoveryServiceUrl()}/v1/discovery/raw?serviceType=live-runner`,
+          session.discovery_url?.trim() || getSignerDiscoveryUrl() || readDiscoveryUrl(),
       });
     } catch {
       sdkToken = undefined;
@@ -105,34 +103,4 @@ export async function createSignerSessionForPrincipal(
   });
 
   return attachSdkToken(session, principal);
-}
-
-export async function discoveryFetch(
-  path: string,
-  init?: RequestInit,
-): Promise<unknown> {
-  const base = readDiscoveryServiceUrl();
-  const timeoutMs = Math.max(
-    3000,
-    Number.parseInt(process.env.DISCOVERY_CATALOG_REQUEST_TIMEOUT_MS ?? "15000", 10) ||
-      15_000,
-  );
-  const timeoutSignal = AbortSignal.timeout(timeoutMs);
-  const signal = init?.signal
-    ? AbortSignal.any([init.signal, timeoutSignal])
-    : timeoutSignal;
-  const response = await fetch(`${base}${path}`, {
-    ...init,
-    signal,
-    headers: {
-      Accept: "application/json",
-      ...init?.headers,
-    },
-    cache: "no-store",
-  });
-  if (!response.ok) {
-    const body = await response.text();
-    throw new Error(`Discovery ${response.status}: ${body || response.statusText}`);
-  }
-  return response.json();
 }

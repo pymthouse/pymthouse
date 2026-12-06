@@ -8,8 +8,9 @@ import { DISCOVERY_TOP_N_MAX } from "@/lib/discovery-plans";
 import { resolvePlansDiscoveryForApp } from "@/lib/discovery-profile-resolve";
 import type { McpPrincipal } from "@/lib/mcp/auth";
 import { filterAllowedCapabilities } from "@/lib/mcp/capability-allow";
-import { readDiscoveryServiceUrl } from "@/lib/mcp/config";
-import { createSignerSessionForPrincipal, discoveryFetch } from "@/lib/mcp/session";
+import { fetchDiscoveredOrchestrators, readDiscoveryUrl } from "@/lib/discovery/discovery-source";
+import { discoveryFreshness, queryOrchestrators } from "@/lib/discovery/query-orchestrators";
+import { createSignerSessionForPrincipal } from "@/lib/mcp/session";
 import { MintUserSignerTokenError } from "@/lib/oidc/mint-user-signer-token";
 import { getIssuer } from "@/lib/oidc/issuer-urls";
 
@@ -75,7 +76,7 @@ export function createHostedLivepeerMcpServer(principal: McpPrincipal): McpServe
         auth_kind: principal.kind,
         public_client_id: principal.publicClientId,
         developer_app_id: principal.developerAppId,
-        discovery_service_url: readDiscoveryServiceUrl(),
+        discovery_service_url: readDiscoveryUrl(),
         local_execution:
           "livepeer-python-gateway/examples/comfypeer-mcp (run_capability / start_stream / call_live_runner)",
       });
@@ -132,14 +133,14 @@ export function createHostedLivepeerMcpServer(principal: McpPrincipal): McpServe
     "query_orchestrators",
     {
       description:
-        "Query ranked orchestrators for capability names. Requests are filtered to this app's network allowlist.",
+        "Orchestrators offering each capability, most free capacity then cheapest first, from the network's " +
+        "discovery. Requests are filtered to this app's network allowlist.",
       inputSchema: {
         capabilities: z.array(z.string()).min(1).max(100),
-        service_types: z.array(z.string()).max(100).optional(),
         top_n: z.number().int().positive().max(DISCOVERY_TOP_N_MAX).optional(),
       },
     },
-    async ({ capabilities, service_types, top_n }) => {
+    async ({ capabilities, top_n }) => {
       const manifest = await buildAppManifestForApp(principal.developerAppId);
       const filtered = filterAllowedCapabilities(
         capabilities,
@@ -153,16 +154,8 @@ export function createHostedLivepeerMcpServer(principal: McpPrincipal): McpServe
           manifest_version: manifest.manifestVersion,
         });
       }
-      const data = await discoveryFetch("/v1/discovery/query", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          capabilities: filtered,
-          serviceTypes: service_types ?? ["live-video-to-video", "live-runner"],
-          topN: top_n ?? 50,
-          sortBy: "avail",
-        }),
-      });
+      const orchestrators = await fetchDiscoveredOrchestrators();
+      const data = { results: queryOrchestrators(orchestrators, filtered, top_n ?? 50) };
       return textResult({
         filtered_capabilities: filtered,
         dropped_capabilities: capabilities.filter((c) => !filtered.includes(c)),
@@ -174,13 +167,10 @@ export function createHostedLivepeerMcpServer(principal: McpPrincipal): McpServe
   server.registerTool(
     "get_discovery_freshness",
     {
-      description: "Discovery-service dataset freshness.",
+      description: "How current the network's discovery is: orchestrators, runners and when they were last seen.",
       inputSchema: {},
     },
-    async () => {
-      const data = await discoveryFetch("/v1/discovery/freshness");
-      return textResult(data);
-    },
+    async () => textResult(discoveryFreshness(await fetchDiscoveredOrchestrators())),
   );
 
   server.registerTool(
