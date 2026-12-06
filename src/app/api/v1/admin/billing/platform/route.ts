@@ -2,29 +2,17 @@ import { NextResponse } from "next/server";
 
 import { withAdminGuard } from "@/lib/api-guards";
 import {
-  normalizeOwnerStarterPlanName,
   resolveBuilderStarterCredit,
   resolvePlatformOwnerStarterDefault,
   setBuilderStarterCredit,
 } from "@/lib/billing/platform-owner-starter-default";
 import { republishPlatformOwnerAllowancePlans } from "@/lib/billing/republish-platform-owner-allowance-plans";
-import { readOptionalStringField } from "@/lib/billing/owner-tier-body";
+import { parsePlatformBillingPatch } from "@/lib/billing/platform-billing-patch";
 import {
   OWNER_PAID_PLAN_KEY,
   peekOwnerPaidPlanPublished,
 } from "@/lib/openmeter/owner-paid-plan";
 import { OWNER_STARTER_PLAN_KEY } from "@/lib/openmeter/owner-starter-key";
-
-/** A non-negative integer string of USD micros, or null when the value is not one. */
-function readMicros(raw: unknown): string | null {
-  let micros: string | null = null;
-  if (typeof raw === "string") {
-    micros = raw.trim();
-  } else if (typeof raw === "number" && Number.isFinite(raw)) {
-    micros = String(Math.trunc(raw));
-  }
-  return micros && /^\d+$/.test(micros) ? micros : null;
-}
 
 /**
  * GET /api/v1/admin/billing/platform
@@ -68,51 +56,16 @@ export const PATCH = withAdminGuard(async (request, context) => {
     return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
   }
 
-  const ownerStarterGiven = body.ownerStarterIncludedUsdMicros !== undefined;
-  const builderStarterGiven = body.builderStarterCreditUsdMicros !== undefined;
-  if (!ownerStarterGiven && !builderStarterGiven) {
-    return NextResponse.json(
-      { error: "Set ownerStarterIncludedUsdMicros, builderStarterCreditUsdMicros, or both" },
-      { status: 400 },
-    );
+  const parsed = parsePlatformBillingPatch(body);
+  if (!parsed.ok) {
+    return NextResponse.json({ error: parsed.error }, { status: 400 });
   }
-  const micros = readMicros(body.ownerStarterIncludedUsdMicros);
-  if (ownerStarterGiven && !micros) {
-    return NextResponse.json(
-      { error: "ownerStarterIncludedUsdMicros must be a non-negative integer string" },
-      { status: 400 },
-    );
-  }
-  const builderMicros = readMicros(body.builderStarterCreditUsdMicros);
-  if (builderStarterGiven && !builderMicros) {
-    return NextResponse.json(
-      { error: "builderStarterCreditUsdMicros must be a non-negative integer string" },
-      { status: 400 },
-    );
-  }
-
-  const nameRaw = readOptionalStringField(body, "ownerStarterPlanName");
-  let ownerStarterPlanName: string | undefined;
-  if (nameRaw !== undefined) {
-    try {
-      ownerStarterPlanName = normalizeOwnerStarterPlanName(nameRaw);
-    } catch (err) {
-      return NextResponse.json(
-        { error: err instanceof Error ? err.message : String(err) },
-        { status: 400 },
-      );
-    }
-  }
-
-  const resyncSubscribers = body.resync === true || body.resyncSubscribers === true;
+  const { ownerStarter, builderStarterCreditUsdMicros } = parsed.value;
 
   let builderStarter: Record<string, unknown> = {};
-  if (builderMicros) {
+  if (builderStarterCreditUsdMicros) {
     try {
-      const stored = await setBuilderStarterCredit({
-        builderStarterCreditUsdMicros: builderMicros,
-        updatedBy: context.admin.id,
-      });
+      const stored = await setBuilderStarterCredit({ builderStarterCreditUsdMicros, updatedBy: context.admin.id });
       builderStarter = {
         builderStarterCreditUsdMicros: stored.builderStarterCreditUsdMicros.toString(),
         builderStarterCreditSource: stored.source,
@@ -122,17 +75,12 @@ export const PATCH = withAdminGuard(async (request, context) => {
       return NextResponse.json({ error: "Failed to update builders' starter credit" }, { status: 500 });
     }
   }
-  if (!micros) {
+  if (!ownerStarter) {
     return NextResponse.json(builderStarter);
   }
 
   try {
-    const result = await republishPlatformOwnerAllowancePlans({
-      ownerStarterIncludedUsdMicros: micros,
-      ownerStarterPlanName,
-      updatedBy: context.admin.id,
-      resyncSubscribers,
-    });
+    const result = await republishPlatformOwnerAllowancePlans({ ...ownerStarter, updatedBy: context.admin.id });
     return NextResponse.json({
       ...builderStarter,
       ownerStarterIncludedUsdMicros: result.ownerStarterIncludedUsdMicros,
