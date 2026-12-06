@@ -41,7 +41,9 @@ export type BillingReason =
   | "no_payment_method"
   | "overage_not_available"
   | "debt_ceiling_reached"
-  | "billing_unavailable";
+  | "billing_unavailable"
+  /** The app's balance is in the clearinghouse: its work runs through the worker, never the old signer. */
+  | "signing_moved";
 
 /**
  * Terse wire messages per reason, for transports whose only free-text slot has
@@ -53,6 +55,7 @@ export const BILLING_REASON_MESSAGE: Record<BillingReason, string> = {
   overage_not_available: "Add funds to continue",
   debt_ceiling_reached: "Overage limit reached while payment is collected",
   billing_unavailable: "Billing allowance could not be confirmed",
+  signing_moved: "Signing moved: run work through the worker with a router token",
 };
 
 export type BillingNextAction =

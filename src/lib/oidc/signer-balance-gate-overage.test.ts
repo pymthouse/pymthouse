@@ -259,6 +259,30 @@ test("buildSignerBalanceCheck never auto-tops-up or extends overage for an M4 ap
   assert.equal(topUpCalls, 0);
 });
 
+test("buildSignerBalanceCheck refuses an M4 app even with OpenMeter balance left", async (t) => {
+  withOpenMeterConfigured(t);
+  __setBalanceAuthorityForTests(async () => "m4");
+  seedSignerSpendableBalance("app_test_overage", "eu_m4_funded", "50000000");
+
+  const check = buildSignerBalanceCheck();
+  assert.ok(check);
+  await assert.rejects(
+    async () => authorize(check, "eu_m4_funded"),
+    (err: unknown) => err instanceof WebhookError && err.status === 483 && /router token/.test(err.message),
+  );
+});
+
+test("buildSignerBalanceCheck still authorizes an OpenMeter app with balance", async (t) => {
+  withOpenMeterConfigured(t);
+  __setBalanceAuthorityForTests(async () => "openmeter");
+  seedSignerSpendableBalance("app_test_overage", "eu_om_funded", "50000000");
+
+  const check = buildSignerBalanceCheck();
+  assert.ok(check);
+  const result = await authorize(check, "eu_om_funded");
+  assert.ok(result && typeof result === "object" && "expiry" in result);
+});
+
 test("buildSignerBalanceCheck fails closed when the balance authority cannot be read", async (t) => {
   withOpenMeterConfigured(t);
   __setBalanceAuthorityForTests(async () => {
