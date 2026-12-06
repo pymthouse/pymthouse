@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useState } from "react";
 
 import { stripeCheckoutRedirectUrl } from "@/lib/openmeter/stripe-checkout-session";
 
@@ -12,8 +12,7 @@ export default function AddCreditForm() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  async function startCheckout(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
+  async function startCheckout() {
     setBusy(true);
     setError(null);
     try {
@@ -30,7 +29,7 @@ export default function AddCreditForm() {
       if (!checkoutUrl) {
         throw new Error("Checkout URL missing or invalid");
       }
-      window.location.assign(checkoutUrl);
+      globalThis.location.assign(checkoutUrl);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
       setBusy(false);
@@ -38,7 +37,7 @@ export default function AddCreditForm() {
   }
 
   return (
-    <form className="flex flex-col items-end gap-1" onSubmit={(event) => void startCheckout(event)}>
+    <form className="flex flex-col items-end gap-1" action={startCheckout}>
       <div className="flex flex-wrap items-center justify-end gap-2">
         {PRESETS.map((preset) => (
           <button
