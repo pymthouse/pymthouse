@@ -4,7 +4,16 @@
  * that records every call and enforces M4's ref ledger (same ref + same body
  * replays; same ref + different body conflicts).
  */
-import type { M4Allocation, M4Failure, M4OnboardedTenant, M4Port, M4Result } from "@/lib/clearinghouse/m4-client";
+import type {
+  M4Allocation,
+  M4AllocationRead,
+  M4Allowance,
+  M4Failure,
+  M4Grant,
+  M4OnboardedTenant,
+  M4Port,
+  M4Result,
+} from "@/lib/clearinghouse/m4-client";
 import {
   ACTIVE_RECEIPT_STATES,
   type PrepaidPayment,
@@ -71,15 +80,18 @@ export function memoryReceiptStore(): ReceiptStore & { rows: Map<string, Prepaid
 }
 
 export type M4Call = {
-  op: "fundGrant" | "fundAllocation" | "getActor" | "onboardTenant" | "issueTenantAdminKey";
+  op: "fundGrant" | "fundAllocation" | "getActor" | "getGrant" | "onboardTenant" | "issueTenantAdminKey";
   tenantId: string;
   ref?: string;
   body?: string;
 };
 type Scripted<T> = M4Result<T> | (() => M4Result<T> | Promise<M4Result<T>>);
 
-/** Fake M4. Script failures per op with `next`; defaults succeed. */
-export function fakeM4(actor: M4Allocation) {
+/**
+ * Fake M4. Script failures per op with `next`; defaults succeed. `getActor` answers `actor` with
+ * `allowance` (null, unknown, until set); `getGrant` answers `grant`, or an unreadable grant until set.
+ */
+export function fakeM4(actor: M4Allocation, options: { allowance?: M4Allowance | null; grant?: M4Grant } = {}) {
   const calls: M4Call[] = [];
   const ledger = new Map<string, string>();
   const applied: string[] = [];
@@ -87,6 +99,7 @@ export function fakeM4(actor: M4Allocation) {
     fundGrant: [],
     fundAllocation: [],
     getActor: [],
+    getGrant: [],
     onboardTenant: [],
     issueTenantAdminKey: [],
   };
@@ -130,7 +143,18 @@ export function fakeM4(actor: M4Allocation) {
     },
     getActor(tenantId) {
       calls.push({ op: "getActor", tenantId });
-      return run("getActor", () => ({ kind: "applied", value: actor }));
+      return run<M4AllocationRead>("getActor", () => ({
+        kind: "applied",
+        value: { ...actor, allowance: options.allowance ?? null },
+      }));
+    },
+    getGrant(tenantId) {
+      calls.push({ op: "getGrant", tenantId });
+      return run<M4Grant>("getGrant", () =>
+        options.grant
+          ? { kind: "applied", value: options.grant }
+          : { kind: "transient", detail: "M4 grant answer was unreadable" },
+      );
     },
     onboardTenant(name, ref) {
       calls.push({ op: "onboardTenant", tenantId: "", ref, body: name });
