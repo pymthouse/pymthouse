@@ -3,9 +3,12 @@ import test from "node:test";
 
 import type { M4Grant, M4Result } from "@/lib/clearinghouse/m4-client";
 import { isDisplayableGrant, sidebarGrantLines } from "@/lib/balance/owner-grant-view";
-import { readOwnerGrants, type OwnerTenantRef } from "@/lib/balance/owner-grants";
+import { readOwnerGrants, type AppTenantRef } from "@/lib/balance/owner-grants";
 
 /** Staging's sandbox grant on 2026-12-06: $95 paid in by end users, nearly all still in their allocations. */
+const DEMO = { id: "app_demo", name: "Enterprise Demo" };
+const AGENTS = { id: "app_agents", name: "Agents" };
+
 const SANDBOX: M4Grant = {
   tenantId: "t_sandbox",
   status: "active",
@@ -15,7 +18,7 @@ const SANDBOX: M4Grant = {
   allocatedUnspentUsdMicros: 94_955_665n,
 };
 
-function deps(tenants: OwnerTenantRef[], grants: Record<string, M4Result<M4Grant>>) {
+function deps(tenants: AppTenantRef[], grants: Record<string, M4Result<M4Grant>>) {
   const asked: string[] = [];
   return {
     asked,
@@ -39,11 +42,11 @@ test("an owner without a tenant has no grant and costs no clearinghouse call", a
   assert.deepEqual(asked, []);
 });
 
-test("each plane's grant is read, live first, with what is held split into allotted and unallotted", async () => {
+test("each app's grant is read per plane, live first, with what is held split into allotted and unallotted", async () => {
   const { deps: d } = deps(
     [
-      { livemode: false, tenantId: "t_sandbox" },
-      { livemode: true, tenantId: "t_live" },
+      { app: DEMO, livemode: false, tenantId: "t_sandbox" },
+      { app: DEMO, livemode: true, tenantId: "t_live" },
     ],
     {
       t_sandbox: { kind: "applied", value: { ...SANDBOX, unallocatedUsdMicros: 2_000_000n } },
@@ -52,8 +55,9 @@ test("each plane's grant is read, live first, with what is held split into allot
   );
   const reads = await readOwnerGrants("owner_1", d);
   assert.deepEqual(reads, [
-    { plane: "live", kind: "unavailable" },
+    { app: DEMO, plane: "live", kind: "unavailable" },
     {
+      app: DEMO,
       plane: "sandbox",
       kind: "ok",
       grant: {
@@ -69,7 +73,7 @@ test("each plane's grant is read, live first, with what is held split into allot
 });
 
 test("a grant is shown once it was funded, and an unreadable one is shown as unavailable, never $0", async () => {
-  const { deps: d } = deps([{ livemode: true, tenantId: "t_live" }], {
+  const { deps: d } = deps([{ app: DEMO, livemode: true, tenantId: "t_live" }], {
     t_live: {
       kind: "applied",
       value: { ...SANDBOX, totalUsdMicros: 0n, spentUsdMicros: 0n, allocatedUnspentUsdMicros: 0n },
@@ -77,8 +81,8 @@ test("a grant is shown once it was funded, and an unreadable one is shown as una
   });
   const [empty] = await readOwnerGrants("owner_1", d);
   assert.equal(isDisplayableGrant(empty), false);
-  assert.equal(isDisplayableGrant({ plane: "live", kind: "unavailable" }), true);
-  const { deps: funded } = deps([{ livemode: false, tenantId: "t_sandbox" }], {
+  assert.equal(isDisplayableGrant({ app: DEMO, plane: "live", kind: "unavailable" }), true);
+  const { deps: funded } = deps([{ app: DEMO, livemode: false, tenantId: "t_sandbox" }], {
     t_sandbox: { kind: "applied", value: SANDBOX },
   });
   assert.equal(isDisplayableGrant((await readOwnerGrants("owner_1", funded))[0]), true);
@@ -87,8 +91,8 @@ test("a grant is shown once it was funded, and an unreadable one is shown as una
 test("a plane that doesn't answer in time is unavailable, and the other plane still shows", async () => {
   const { deps: d } = deps(
     [
-      { livemode: true, tenantId: "t_live" },
-      { livemode: false, tenantId: "t_sandbox" },
+      { app: DEMO, livemode: true, tenantId: "t_live" },
+      { app: DEMO, livemode: false, tenantId: "t_sandbox" },
     ],
     { t_sandbox: { kind: "applied", value: SANDBOX } },
   );
@@ -105,9 +109,9 @@ test("a plane that doesn't answer in time is unavailable, and the other plane st
 test("the sidebar shows each funded grant it could read, live first, and leaves out an unreadable one", async () => {
   const { deps: d } = deps(
     [
-      { livemode: false, tenantId: "t_sandbox" },
-      { livemode: true, tenantId: "t_live" },
-      { livemode: true, tenantId: "t_empty" },
+      { app: DEMO, livemode: false, tenantId: "t_sandbox" },
+      { app: DEMO, livemode: true, tenantId: "t_live" },
+      { app: DEMO, livemode: true, tenantId: "t_empty" },
     ],
     {
       t_sandbox: { kind: "applied", value: SANDBOX },
@@ -119,6 +123,7 @@ test("the sidebar shows each funded grant it could read, live first, and leaves 
   assert.deepEqual(
     sidebarGrantLines([
       {
+        app: DEMO,
         plane: "live",
         kind: "ok",
         grant: {
@@ -133,4 +138,40 @@ test("the sidebar shows each funded grant it could read, live first, and leaves 
     ]),
     [],
   );
+});
+
+test("an owner's apps each have their own grant: listed per app, summed per plane in the sidebar", async () => {
+  const { deps: d } = deps(
+    [
+      { app: DEMO, livemode: false, tenantId: "t_demo" },
+      { app: AGENTS, livemode: false, tenantId: "t_agents" },
+    ],
+    {
+      t_demo: { kind: "applied", value: SANDBOX },
+      t_agents: { kind: "applied", value: { ...SANDBOX, tenantId: "t_agents", allocatedUnspentUsdMicros: 5_000_000n } },
+    },
+  );
+  const reads = await readOwnerGrants("owner_1", d);
+  assert.deepEqual(
+    reads.map((r) => [r.app.name, r.plane]),
+    [
+      ["Agents", "sandbox"],
+      ["Enterprise Demo", "sandbox"],
+    ],
+  );
+  assert.deepEqual(sidebarGrantLines(reads), [{ plane: "sandbox", heldUsdMicros: "99955665" }]);
+});
+
+test("the sidebar leaves out a plane when any of its grants can't be read, so it never shows too little", async () => {
+  const { deps: d } = deps(
+    [
+      { app: DEMO, livemode: false, tenantId: "t_demo" },
+      { app: AGENTS, livemode: false, tenantId: "t_agents" },
+    ],
+    {
+      t_demo: { kind: "applied", value: SANDBOX },
+      t_agents: { kind: "transient", detail: "M4 unreachable" },
+    },
+  );
+  assert.deepEqual(sidebarGrantLines(await readOwnerGrants("owner_1", d)), []);
 });

@@ -1,7 +1,7 @@
 /**
  * The router token endpoint with the real wiring, against Postgres: only the network is
  * stubbed (the M4 clearinghouse and the router). An M4 app's M2M client asks for a token for
- * a user PymtHouse has never seen: the owner's tenant is onboarded and registered, the user is
+ * a user PymtHouse has never seen: the app's tenant is onboarded and registered, the user is
  * allotted through the router and routed for payments, and the token names that actor and tenant.
  */
 import assert from "node:assert/strict";
@@ -18,7 +18,7 @@ import {
   clearinghousePaymentRoutes,
   endUsers,
   oidcClients,
-  ownerClearinghouseTenants,
+  appClearinghouseTenants,
 } from "@/db/schema";
 import { setAppBalanceBinding } from "@/lib/clearinghouse/authority";
 import { ensureM2mBackendClient, rotateClientSecret } from "@/lib/oidc/clients";
@@ -140,8 +140,8 @@ test("an M2M client with its secret but no sign:job gets no owner token, and not
   assert.equal(((await answer.json()) as { error: string }).error, "invalid_scope");
   const tenants = await db
     .select()
-    .from(ownerClearinghouseTenants)
-    .where(eq(ownerClearinghouseTenants.ownerId, app.userId));
+    .from(appClearinghouseTenants)
+    .where(eq(appClearinghouseTenants.appId, app.clientId));
   assert.deepEqual(tenants, []);
   const routes = await db.select().from(clearinghousePaymentRoutes).where(eq(clearinghousePaymentRoutes.appId, app.clientId));
   assert.deepEqual(routes, []);
@@ -173,8 +173,8 @@ test("an M4 app's M2M client gets a router token for its user, allotted through 
 
   const [tenant] = await db
     .select()
-    .from(ownerClearinghouseTenants)
-    .where(eq(ownerClearinghouseTenants.ownerId, app.userId));
+    .from(appClearinghouseTenants)
+    .where(eq(appClearinghouseTenants.appId, app.clientId));
   assert.equal(tenant.tenantId, "t_owner_sbx");
   assert.ok(tenant.routerRegisteredAt, "registered with the router");
   assert.deepEqual(net.served, ["t_owner_sbx"]);

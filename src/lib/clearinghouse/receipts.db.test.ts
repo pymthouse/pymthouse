@@ -5,10 +5,10 @@ import { and, eq, sql } from "drizzle-orm";
 
 import { db } from "@/db/index";
 import {
+  appClearinghouseTenants,
   clearinghousePaymentRoutes,
   clearinghousePrepaidReceipts,
   developerApps,
-  ownerClearinghouseTenants,
 } from "@/db/schema";
 import { loadAppBalanceBinding, setAppBalanceBinding } from "@/lib/clearinghouse/authority";
 import { drizzlePaymentRoutes, PaymentRouteError } from "@/lib/clearinghouse/payment-routes";
@@ -18,7 +18,7 @@ import { reconcilePrepaidReceipts } from "@/lib/clearinghouse/reconcile";
 import { test } from "@/test-utils/db-guard";
 import { ACTOR, endUserPayment, fakeM4 } from "@/test-utils/clearinghouse";
 import { cleanupTestApp, seedDeveloperAppWithClient } from "@/test-utils/fixtures";
-import { AppHasUnsettledPrepaidPayments } from "@/lib/clearinghouse/app-deletion";
+import { AppHasUnsettledPrepaidPayments, AppHoldsClearinghouseTenant } from "@/lib/clearinghouse/app-deletion";
 import { deleteDeveloperAppAndRelatedData } from "@/lib/delete-developer-app";
 
 async function seededM4App(t: { after: (fn: () => Promise<void>) => void }) {
@@ -31,7 +31,7 @@ async function seededM4App(t: { after: (fn: () => Promise<void>) => void }) {
   return app;
 }
 
-test("an app takes the m4 authority before any tenant, and a plane bound for one app is its owner's for all", async (t) => {
+test("an app takes the m4 authority before any tenant, and a plane bound for one app is that app's alone", async (t) => {
   const app = await seedDeveloperAppWithClient({ name: `Owner tenant ${randomUUID().slice(0, 8)}` });
   const sibling = await seedDeveloperAppWithClient({ name: `Sibling ${randomUUID().slice(0, 8)}` });
   // A second app of the same owner; each fixture keeps its own user so each cleans up alone.
@@ -51,8 +51,10 @@ test("an app takes the m4 authority before any tenant, and a plane bound for one
     { authority: bound.authority, tenants: bound.m4Tenants, appId: bound.appId },
     { authority: "m4", tenants: { live: null, sandbox: ACTOR.tenantId }, appId: app.clientId },
   );
-  assert.deepEqual((await loadAppBalanceBinding(sibling.clientId))?.m4Tenants, { live: null, sandbox: ACTOR.tenantId });
-  // One tenant funds one owner's plane: the live plane cannot take the sandbox tenant.
+  // Each app has its own tenant: the owner's other app is not bound, and cannot take this one.
+  assert.deepEqual((await loadAppBalanceBinding(sibling.clientId))?.m4Tenants, { live: null, sandbox: null });
+  await assert.rejects(setAppBalanceBinding(sibling.clientId, { sandbox: ACTOR.tenantId }));
+  // One tenant funds one app's plane: the live plane cannot take the sandbox tenant.
   await assert.rejects(setAppBalanceBinding(app.clientId, { live: ACTOR.tenantId }));
   // A change that fails part-way changes nothing: the live plane is not left bound.
   await assert.rejects(
@@ -65,7 +67,7 @@ test("an app takes the m4 authority before any tenant, and a plane bound for one
   );
 
   await setAppBalanceBinding(app.clientId, { sandbox: null });
-  assert.deepEqual((await loadAppBalanceBinding(sibling.clientId))?.m4Tenants, { live: null, sandbox: null });
+  assert.deepEqual((await loadAppBalanceBinding(app.clientId))?.m4Tenants, { live: null, sandbox: null });
   assert.equal((await loadAppBalanceBinding(app.clientId))?.authority, "m4");
 });
 
@@ -132,9 +134,9 @@ test("route adoption waits for a rebind in flight and then writes nothing in the
   const rebindUpdated = new Promise<void>((resolve) => (updated = resolve));
   const rebind = db.transaction(async (tx) => {
     await tx
-      .update(ownerClearinghouseTenants)
+      .update(appClearinghouseTenants)
       .set({ tenantId: t2 })
-      .where(and(eq(ownerClearinghouseTenants.ownerId, app.userId), eq(ownerClearinghouseTenants.livemode, false)));
+      .where(and(eq(appClearinghouseTenants.appId, app.clientId), eq(appClearinghouseTenants.livemode, false)));
     updated();
     await committing;
   });
@@ -145,7 +147,7 @@ test("route adoption waits for a rebind in flight and then writes nothing in the
     for (let waited = 0; ; waited += 20) {
       const [{ blocked }] = await db.execute<{ blocked: number }>(sql`
         select count(*)::int as blocked from pg_stat_activity
-        where wait_event_type = 'Lock' and query ilike '%owner_clearinghouse_tenants%for share%'`);
+        where wait_event_type = 'Lock' and query ilike '%app_clearinghouse_tenants%for share%'`);
       if (blocked > 0) break;
       assert.ok(waited < 5000, "adoption never waited on the rebind");
       await new Promise((resolve) => setTimeout(resolve, 20));
@@ -213,7 +215,7 @@ test("insert-on-conflict keeps the first receipt for a PaymentIntent", async (t)
   assert.equal(claims.filter(Boolean).length, 1);
 });
 
-test("deleting an app removes its routes and keeps its receipts, and is refused while a prepaid payment is unsettled", async (t) => {
+test("deleting an app removes its routes and keeps its receipts, and is refused while a payment is unsettled or it has a grant", async (t) => {
   const app = await seededM4App(t);
   await setAppBalanceBinding(app.clientId, { sandbox: ACTOR.tenantId, authority: "m4" });
   await drizzlePaymentRoutes.upsert({
@@ -235,6 +237,9 @@ test("deleting an app removes its routes and keeps its receipts, and is refused 
     .update(clearinghousePrepaidReceipts)
     .set({ state: "completed", completedAt: now })
     .where(eq(clearinghousePrepaidReceipts.appId, app.clientId));
+  // The app's tenant is its grant: deletion waits until an operator has closed and unbound it.
+  await assert.rejects(deleteDeveloperAppAndRelatedData(app.clientId, null), AppHoldsClearinghouseTenant);
+  await setAppBalanceBinding(app.clientId, { sandbox: null });
   await deleteDeveloperAppAndRelatedData(app.clientId, null);
   assert.equal(await loadAppBalanceBinding(app.clientId), null);
   const kept = await drizzleReceiptStore.get(receiptKey(payment));

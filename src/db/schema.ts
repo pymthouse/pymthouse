@@ -301,9 +301,26 @@ export const developerApps = pgTable("developer_apps", {
 export type BalanceAuthority = "openmeter" | "m4";
 
 /**
- * The M4 tenant (= grant) of each app owner, per Stripe plane (docs/adr-owner-tenants.md).
- * Created on the owner's first M4 need for a plane; every app of the owner funds and
- * pays from it. `router_registered_at` is set once the router serves the tenant.
+ * The M4 tenant (= grant) of each app, per Stripe plane (docs/adr-app-tenants.md). The app's owner
+ * operates it, and the allocations of the app's users live under it. An owner's own usage is paid from
+ * their builder allocation in the platform default app's tenant. Created on the app's first M4 need for
+ * a plane. `router_registered_at` is set once the worker of the app's owner serves it.
+ */
+export const appClearinghouseTenants = pgTable("app_clearinghouse_tenants", {
+  appId: text("app_id").notNull().references(() => developerApps.id),
+  livemode: boolean("livemode").notNull(),
+  tenantId: text("tenant_id").notNull(),
+  routerRegisteredAt: timestamp("router_registered_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [
+  primaryKey({ columns: [t.appId, t.livemode] }),
+  uniqueIndex("app_ch_tenant_id").on(t.tenantId),
+]);
+
+/**
+ * Superseded by `appClearinghouseTenants` (migration 0058, which backfilled it). Unread; dropped
+ * one release after 0058 is live in production.
  */
 export const ownerClearinghouseTenants = pgTable("owner_clearinghouse_tenants", {
   ownerId: text("owner_id").notNull().references(() => users.id),

@@ -25,7 +25,8 @@ import { deleteAppClearinghouseRecords } from "@/lib/clearinghouse/app-deletion"
  * Permanently removes a developer app row and dependent records.
  * Caller must enforce authorization (e.g. owner-only, draft-only).
  * Throws AppHasUnsettledPrepaidPayments, changing nothing, while a prepaid
- * payment is still being funded or waits for an operator.
+ * payment is still being funded or waits for an operator, and
+ * AppHoldsClearinghouseTenant while the app has its own clearinghouse grant.
  */
 export async function deleteDeveloperAppAndRelatedData(
   appInternalId: string,

@@ -350,6 +350,7 @@ export async function cleanupTestApp(
     appId,
   );
 
+  await deleteFromOptionalTable("app_clearinghouse_tenants", "app_id", appId);
   await db.execute(sql`DELETE FROM developer_apps WHERE id = ${appId}`);
   await db.execute(sql`DELETE FROM oidc_clients WHERE id = ${oidcClientPk}`);
   if (appUserIds.length > 0) {

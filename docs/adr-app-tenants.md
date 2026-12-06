@@ -1,0 +1,102 @@
+# ADR: one M4 tenant per app, and one builder account per owner
+
+Status: accepted by John on 2026-12-06. Supersedes [adr-owner-tenants.md](adr-owner-tenants.md) (one tenant
+per app owner, accepted 2026-12-02), including its money rules.
+
+## Context
+
+The owner-tenant ADR gave each app owner one M4 tenant (one grant) per Stripe plane, shared by all of the
+owner's apps. In practice an app is the unit of money for its users:
+
+- One owner can hold many apps. The platform administrator owns 17 on staging, the platform default app
+  among them. A shared grant mixes their users' money, so one app's users can draw down money paid in for
+  another.
+- An app's users, payments and balance are managed per app everywhere else: billing configuration, Stripe
+  Connect, the M2M client, the `balance_authority` switch.
+- An owner is also a user: of their own apps, while building and testing them, and of the platform itself.
+  They have one billing page and one balance, and that has to stay true however many apps they own.
+
+## Decision
+
+There are two kinds of grant: one per developer app, and the platform default app's. Every allocation is
+a user's allocation in one of them.
+
+| Payer | Their allocation | Funded by |
+| --- | --- | --- |
+| A user of a developer's app (made by the app's backend: M2M, its API keys) | `eu_{end_users.id}` in that app's tenant | Their own payments, through the app's checkout |
+| A builder (PymtHouse account), the administrator included | `eu_{end_users.id}` as a user of the platform default app, in its tenant | Their own payments to PymtHouse |
+| An app owner using any of their own apps (the M2M token with no `external_user_id`) | Their builder allocation, the row above | The same: one balance |
+
+- **Tenant per app.** Each app has one M4 tenant per Stripe plane, live and sandbox, operated by its owner.
+  `app_clearinghouse_tenants`, keyed by `(app_id, livemode)`, with `tenant_id` unique: a tenant funds exactly
+  one plane of one app. The platform default app is an app like any other, operated by the administrator.
+- **Users of a developer's app are that app's alone.** Its backend names them (`external_user_id`), and an id
+  it gave its user is that app's, even when it equals the owner's PymtHouse id.
+- **A builder's account is their allocation in the platform default app.** Builders already join it as users,
+  keyed by their PymtHouse user id, when they mint a network key. An owner's token, from any of their apps,
+  is paid from this allocation, so an owner has one balance. The separate owner actor (`owner-{users.id}`)
+  and its per-tenant allocation are gone.
+- **The token is the payer's.** `tenant_id`, `sub`, `client_id`, `external_user_id` and `billing_subject_key`
+  all name the payer and the payer's app. The requesting app only authorizes. An owner's usage of their app
+  is therefore attributed to their builder account, not to that app.
+- **Workers.** A tenant is served by the worker of its operator, the app's owner (`WorkerResolver(ownerId,
+  livemode)`). The default app's tenant is the administrator's, so it is on the platform worker, and so is
+  every owner's own usage. A builder's own worker (unified plan PR 2) serves the tenants of their apps, not
+  their builder account: that would need the default tenant's admin key.
+- **Tenant creation.** Automatic, on the app's first M4 need for a plane, with a $0 grant. The onboarding
+  reference is `app-tenant:v1:{plane}:{app_id}`, so a repeat after a crash answers the same tenant. Admin-key
+  references are `app-tenant-key:v1:{tenant}:{uuid}`. The admin key goes to the worker and is not kept.
+- **Binding.** `scripts/clearinghouse-bind-app-tenant.ts` binds or unbinds (`none`) a plane of one app.
+- **Ownership changes.** Reassigning an M4 app to another owner stays refused until the new owner's worker
+  can be made to serve its tenant.
+- **Deletion.** Deleting an app is refused with 409 `clearinghouse_tenant_held` while it holds a tenant.
+  Tenants are made on first use, so this applies to every M4 app that was ever used: an operator settles the
+  grant, then unbinds it. Because a tenant always belongs to an app, an account with no apps holds none, so
+  the account check is "owns apps" again and `DELETE /api/v1/me/account` no longer reports
+  `holdsClearinghouseTenants`.
+
+## Money (owner decisions, 2026-12-06)
+
+- **Any user can use any app.** A user of several apps has an allocation, and a balance, in each.
+- **Money never moves between grants.** The clearinghouse has no cross-grant transfer, and money a merchant
+  app collected through Stripe Connect cannot pay for another app. There is no wallet spendable in every app.
+- **The live user pays.** On the live plane every allocation is funded by its own user's payments. Owner
+  roll-up (an owner's wallet paying for their users) is removed. A live grant's unallocated balance stays at
+  about zero: each payment goes to the grant and on to the payer's allocation.
+- **Sandbox usage is paid by the app's owner, with real money.** A Stripe test-mode payment never funds a
+  grant in production. The owner funds their app's sandbox grant with a live payment. A sandbox user's test
+  payment moves that amount from the grant's unallocated balance into their allocation (an allocation top-up
+  draws on unallocated), and is refused or held when the owner's funds run out. Separate sandbox and live
+  grants keep owner money and user money apart. Staging, which has no live Stripe, gets a setting that lets
+  test payments fund grants; it is never on in production.
+- **Subscriptions are disabled for M4 apps; top-up only**, auto-top-up included. A plan can come back as a
+  recurring top-up whose credit rolls over. An allowance that expires each period needs the clearinghouse to
+  return part of an allocation to its grant; it can only revoke a whole allocation, which returns everything
+  unspent, once. Usage billed in arrears needs credit beyond the prepaid balance (unified plan PR 8).
+- **Margin is per app.** Each app sets its own; there is no owner-wide margin.
+
+## Migration (0058)
+
+Additive, and fails closed: the migrator applies pending migrations in one transaction, so a refusal changes
+nothing. Each owner tenant moves to the one app it can belong to:
+
+1. The app whose payment routes or prepaid receipts name the tenant, if exactly one of the owner's apps does.
+2. Otherwise, if no app has used it, the owner's only M4 app.
+3. Otherwise the migration raises: an operator decides which app keeps the tenant, and re-runs it.
+
+Worker registration moves with the tenant. Owner allocations do not: a payment route for an owner never
+names an allocation, so no payment could reach one, and they are left behind at $0. `owner_clearinghouse_tenants`
+is no longer read, and is dropped one release later. Production has no M4 tenants. On staging, the one owner's
+two tenants move to Enterprise Demo, their one M4 app.
+
+## Consequences
+
+- **Owner tokens wait for the default app.** The platform default app is on OpenMeter, on staging and
+  production, so an owner's token is refused (400 `invalid_target`) until it moves to M4 (unified plan PR 5).
+  That move must also give every app owner a builder account, since only network-key holders have one today.
+- An owner with several M4 apps funds each app's sandbox grant separately. The billing page lists each app's
+  grant by name and plane, and the sidebar shows what is held for users per plane, leaving out a plane when
+  any of its grants cannot be read, so it never shows too little.
+- **Follow-on work:** owner-funded sandbox top-ups, and refusing test-mode grant funding in production;
+  removing owner roll-up and subscriptions from M4 apps; the builder balance on the billing page read from
+  the default app's allocation; an engine request for returning part of an allocation to its grant.

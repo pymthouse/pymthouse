@@ -32,7 +32,7 @@ import {
   syncConfidentialWebGrantTypes,
   validateConfidentialWebShape,
 } from "@/lib/oidc/confidential-web";
-import { AppHasUnsettledPrepaidPayments } from "@/lib/clearinghouse/app-deletion";
+import { AppHasUnsettledPrepaidPayments, AppHoldsClearinghouseTenant } from "@/lib/clearinghouse/app-deletion";
 import { deleteDeveloperAppAndRelatedData } from "@/lib/delete-developer-app";
 import { billingPatternFromAllowedScopesString } from "@/lib/allowed-scopes";
 import { authenticateAppClient } from "@/lib/auth";
@@ -464,7 +464,7 @@ export async function DELETE(
   try {
     await deleteDeveloperAppAndRelatedData(auth.app.id, auth.app.oidcClientId ?? null);
   } catch (err) {
-    if (err instanceof AppHasUnsettledPrepaidPayments) {
+    if (err instanceof AppHasUnsettledPrepaidPayments || err instanceof AppHoldsClearinghouseTenant) {
       return NextResponse.json({ error: err.message, code: err.code }, { status: 409 });
     }
     throw err;

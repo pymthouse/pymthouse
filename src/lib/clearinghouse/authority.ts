@@ -12,9 +12,9 @@ import { and, eq, or } from "drizzle-orm";
 import { db } from "@/db/index";
 import {
   appBillingConfig,
+  appClearinghouseTenants,
   developerApps,
   oidcClients,
-  ownerClearinghouseTenants,
   type BalanceAuthority,
 } from "@/db/schema";
 import { createAsyncTtlCache, resolveCacheTtlSeconds } from "@/lib/async-ttl-cache";
@@ -26,9 +26,9 @@ export type AppBalanceBinding = {
   ownerId: string;
   authority: BalanceAuthority;
   /**
-   * The app owner's M4 tenant (= grant id) for each Stripe plane; null until the
-   * owner first needs one (docs/adr-owner-tenants.md). A payment only ever funds
-   * its own plane's tenant.
+   * The app's M4 tenant (= grant id) for each Stripe plane, operated by its owner;
+   * null until the app first needs one (docs/adr-app-tenants.md). A payment only
+   * ever funds its own plane's tenant.
    */
   m4Tenants: { live: string | null; sandbox: string | null };
 };
@@ -45,7 +45,7 @@ export function planeTenancyHold(binding: AppBalanceBinding | null, livemode: bo
 }
 
 /**
- * The Stripe plane an app bills on (`app_billing_config.stripe_livemode`), which picks the owner's tenant
+ * The Stripe plane an app bills on (`app_billing_config.stripe_livemode`), which picks the app's tenant
  * for its payers; null when the app has no billing configuration yet.
  */
 export async function loadAppLivemode(appId: string): Promise<boolean | null> {
@@ -65,18 +65,17 @@ export function tenantForPlane(binding: AppBalanceBinding, livemode: boolean): s
 type BindingTx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 /**
- * The tenant the app owner's plane is bound to now, or null when it is unbound, read
- * under a share lock on the binding row: a rebind (setAppBalanceBinding) waits until
- * `tx` ends, so a write made in `tx` against this tenant cannot interleave with one.
+ * The tenant the app's plane is bound to now, or null when it is unbound, read under
+ * a share lock on the binding row: a rebind (setAppBalanceBinding) waits until `tx`
+ * ends, so a write made in `tx` against this tenant cannot interleave with one.
  */
 export async function lockPlaneTenant(tx: BindingTx, appId: string, livemode: boolean): Promise<string | null> {
   const [row] = await tx
-    .select({ tenantId: ownerClearinghouseTenants.tenantId })
-    .from(ownerClearinghouseTenants)
-    .innerJoin(developerApps, eq(developerApps.ownerId, ownerClearinghouseTenants.ownerId))
-    .where(and(eq(developerApps.id, appId), eq(ownerClearinghouseTenants.livemode, livemode)))
+    .select({ tenantId: appClearinghouseTenants.tenantId })
+    .from(appClearinghouseTenants)
+    .where(and(eq(appClearinghouseTenants.appId, appId), eq(appClearinghouseTenants.livemode, livemode)))
     .limit(1)
-    .for("share", { of: ownerClearinghouseTenants });
+    .for("share");
   return row?.tenantId ?? null;
 }
 
@@ -123,9 +122,9 @@ export async function loadAppBalanceBinding(appOrClientId: string): Promise<AppB
     : await db.select(columns).from(developerApps).where(eq(developerApps.id, key)).limit(1);
   if (!row) return null;
   const owned = await db
-    .select({ livemode: ownerClearinghouseTenants.livemode, tenantId: ownerClearinghouseTenants.tenantId })
-    .from(ownerClearinghouseTenants)
-    .where(eq(ownerClearinghouseTenants.ownerId, row.ownerId));
+    .select({ livemode: appClearinghouseTenants.livemode, tenantId: appClearinghouseTenants.tenantId })
+    .from(appClearinghouseTenants)
+    .where(eq(appClearinghouseTenants.appId, row.appId));
   return {
     appId: row.appId,
     ownerId: row.ownerId,
@@ -167,41 +166,37 @@ export async function assertOpenMeterBalanceApp(appOrClientId: string): Promise<
 }
 
 /**
- * Admin-only: bind the app owner's Stripe planes to existing M4 tenants and/or switch
- * the app's balance authority. A plane's tenant is the owner's, so binding it binds
- * every app of the owner. Used by scripts/clearinghouse-bind-app-tenant.ts; a tenant
- * an owner first needs is otherwise made for them (owner-tenants.ts).
+ * Admin-only: bind the app's Stripe planes to existing M4 tenants and/or switch its
+ * balance authority. Only this app changes: each app has its own tenant. Used by
+ * scripts/clearinghouse-bind-app-tenant.ts; a tenant an app first needs is otherwise
+ * made for it (app-tenants.ts).
  */
 export async function setAppBalanceBinding(
   appId: string,
   change: { live?: string | null; sandbox?: string | null; authority?: BalanceAuthority },
 ): Promise<AppBalanceBinding> {
-  // Both planes and the authority change together, or none does: a plane's tenant binds every
-  // app of the owner, so a half-applied change would rebind siblings for a command that failed.
+  // Both planes and the authority change together, or none does.
   await db.transaction(async (tx) => {
     const [app] = await tx
-      .select({ ownerId: developerApps.ownerId })
+      .select({ id: developerApps.id })
       .from(developerApps)
       .where(eq(developerApps.id, appId))
       .limit(1);
     if (!app) throw new Error(`App not found: ${appId}`);
     for (const [livemode, tenant] of [[true, change.live], [false, change.sandbox]] as const) {
       if (tenant === undefined) continue;
-      const plane = and(
-        eq(ownerClearinghouseTenants.ownerId, app.ownerId),
-        eq(ownerClearinghouseTenants.livemode, livemode),
-      );
+      const plane = and(eq(appClearinghouseTenants.appId, appId), eq(appClearinghouseTenants.livemode, livemode));
       const tenantId = tenant?.trim() || null;
       if (!tenantId) {
-        await tx.delete(ownerClearinghouseTenants).where(plane);
+        await tx.delete(appClearinghouseTenants).where(plane);
         continue;
       }
       await tx
-        .insert(ownerClearinghouseTenants)
-        .values({ ownerId: app.ownerId, livemode, tenantId })
+        .insert(appClearinghouseTenants)
+        .values({ appId, livemode, tenantId })
         .onConflictDoUpdate({
-          target: [ownerClearinghouseTenants.ownerId, ownerClearinghouseTenants.livemode],
-          set: { tenantId, routerRegisteredAt: null, ownerAllocationId: null, updatedAt: new Date() },
+          target: [appClearinghouseTenants.appId, appClearinghouseTenants.livemode],
+          set: { tenantId, routerRegisteredAt: null, updatedAt: new Date() },
         });
     }
     if (change.authority !== undefined) {

@@ -4,7 +4,7 @@
  * `POST /v1/served-tenants/{tenant_id}/actors/{actor_id}/allocation`, which allots an
  * actor of that tenant and keeps the allocation's key in the worker's secret store.
  *
- * PymtHouse registers each owner's tenant here, with that tenant's admin key, so the
+ * PymtHouse registers each app's tenant here, with that tenant's admin key, so the
  * worker can pay for the owner's users. The key goes to the worker and is kept
  * nowhere in PymtHouse.
  */

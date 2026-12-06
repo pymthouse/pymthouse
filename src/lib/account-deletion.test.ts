@@ -34,10 +34,8 @@ describe("creditTextFromBalance", () => {
 
 describe("canPurgeAccountRow", () => {
   it("allows purge only when the row owns no apps", () => {
-    assert.equal(canPurgeAccountRow({ ownsApps: false, holdsClearinghouseTenants: false }), true);
-    assert.equal(canPurgeAccountRow({ ownsApps: true, holdsClearinghouseTenants: false }), false);
-    // An owner whose apps are gone still holds their M4 tenant, which may hold funds.
-    assert.equal(canPurgeAccountRow({ ownsApps: false, holdsClearinghouseTenants: true }), false);
+    assert.equal(canPurgeAccountRow({ ownsApps: false }), true);
+    assert.equal(canPurgeAccountRow({ ownsApps: true }), false);
   });
 });
 

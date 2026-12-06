@@ -13,7 +13,7 @@ import { listOwnerActiveSubscriptions } from "@/lib/owner-billing-data";
  * Lightweight owner prepaid credit summary for the dashboard sidebar.
  * Single Konnect customer lookup (`owner:{users.id}`) — not an end-user sum.
  * Also returns billingPressure so the sidebar can nudge cardless exhausted owners, and
- * `clearinghouseHeld`: what the clearinghouse holds for the owner's M4 apps on each plane (never part of
+ * `clearinghouseHeld`: what the clearinghouse holds for the owner's M4 apps, summed per plane (never part of
  * `creditAllowance`; none, with no clearinghouse call, for an owner without a tenant).
  */
 export async function GET() {

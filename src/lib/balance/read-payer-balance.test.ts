@@ -37,7 +37,7 @@ const noOpenMeter = async () => {
   throw new Error("an m4 app never reads OpenMeter");
 };
 
-test("an m4 app's payer reads their allocation in the owner's tenant for the app's plane", async () => {
+test("an m4 app's payer reads their allocation in the app's tenant for its plane", async () => {
   const { deps: d, m4 } = deps();
   const read = await readPayerBalance(PAYER, noOpenMeter, d);
   assert.deepEqual(read, {

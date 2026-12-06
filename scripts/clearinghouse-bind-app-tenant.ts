@@ -1,13 +1,13 @@
 /**
- * Bind the Stripe planes of a developer app's owner to existing M4 clearinghouse
- * tenants (= grant ids) and/or switch where the app's prepaid balance lives. The
- * tenant is the owner's (docs/adr-owner-tenants.md), so binding a plane binds it
- * for every app of the owner. Each plane has its own tenant: a sandbox payment
- * never funds the live grant. Admin-only; dry run by default. Pass "none" to
- * unbind a plane.
+ * Bind the Stripe planes of a developer app to existing M4 clearinghouse tenants
+ * (= grant ids) and/or switch where the app's prepaid balance lives. Each app has
+ * its own tenant (docs/adr-app-tenants.md), so binding changes this app only, and
+ * a tenant another app holds is refused. Each plane has its own tenant: a sandbox
+ * payment never funds the live grant. Admin-only; dry run by default. Pass "none"
+ * to unbind a plane.
  *
- * Binding is for adopting a tenant made elsewhere. An owner with no tenant on a
- * plane gets one made on their first top-up there.
+ * Binding is for adopting a tenant made elsewhere. An app with no tenant on a
+ * plane gets one made the first time it needs one there.
  *
  * Usage:
  *   npx tsx scripts/clearinghouse-bind-app-tenant.ts --app <appId|app_…> --live-tenant <id> --sandbox-tenant <id>

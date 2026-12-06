@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import type { AppBalanceBinding } from "@/lib/clearinghouse/authority";
-import { OwnerTenantError } from "@/lib/clearinghouse/owner-tenants";
+import { AppTenantError } from "@/lib/clearinghouse/app-tenants";
 import { SIGN_MINT_USER_TOKEN_SCOPE } from "@/lib/oidc/scopes";
 import { MintUserSignerTokenError } from "@/lib/oidc/mint-user-signer-token";
 import {
@@ -27,6 +27,14 @@ const BINDING: AppBalanceBinding = {
   authority: "m4",
   m4Tenants: { live: null, sandbox: "t_sbx" },
 };
+/** The platform default app, run by the administrator: every builder's own account is there. */
+const BUILDERS = { developerAppId: "app_default", publicClientId: "app_default" };
+const BUILDERS_BINDING: AppBalanceBinding = {
+  appId: "app_default",
+  ownerId: "admin_1",
+  authority: "m4",
+  m4Tenants: { live: "t_builders", sandbox: null },
+};
 
 function withEnv(t: test.TestContext, values: Record<string, string | undefined>) {
   const previous = Object.fromEntries(Object.keys(values).map((k) => [k, process.env[k]]));
@@ -45,7 +53,7 @@ function withEnv(t: test.TestContext, values: Record<string, string | undefined>
 const UNUSED_ADMIN: WorkerAdminPort = {
   served: async () => assert.fail("the token mint reads no served tenants"),
   register: async () => assert.fail("the token mint registers no tenant"),
-  allot: async () => assert.fail("the token mint allots through ownerActor and endUserActor"),
+  allot: async () => assert.fail("the token mint allots through endUserActor"),
 };
 const WORKER: Worker = { kind: "platform", audience: AUDIENCE, admin: UNUSED_ADMIN };
 
@@ -63,18 +71,20 @@ function arrange(overrides: Partial<RouterTokenDeps> = {}) {
     linkedApp: async (id) => (id === "m2m_1" ? APP : null),
     m2mScopes: async () => new Set([SIGN_MINT_USER_TOKEN_SCOPE]),
     assertOwnerSignJob: async () => undefined,
-    isAppUser: async (_app, externalUserId) => externalUserId === "u1",
-    loadBinding: async () => BINDING,
-    livemode: async () => false,
+    isAppUser: async (app, externalUserId) =>
+      (app === "app_1" && externalUserId === "u1") || (app === "app_default" && externalUserId === "owner_1"),
+    builderAccountApp: async () => BUILDERS,
+    loadBinding: async (appId) => (appId === "app_default" ? BUILDERS_BINDING : BINDING),
+    // The default app is live; the developer's app is in sandbox.
+    livemode: async (appId) => appId === "app_default",
     worker: async () => WORKER,
     billingIdentity: async ({ externalUserId, stripeLivemode }) => ({
       payerCustomerKey: `subject:${externalUserId}${stripeLivemode ? ":live" : ""}`,
     }),
     adoptRoute: async () => undefined,
-    ownerActor: async (ownerId) => ({ tenantId: "t_sbx", actorId: `owner-${ownerId}` }),
-    endUserActor: async ({ externalUserId }) => ({
-      tenantId: "t_sbx",
-      actorId: `eu_of_${externalUserId}`,
+    endUserActor: async ({ appId, externalUserId, livemode }) => ({
+      tenantId: appId === "app_default" ? `t_builders${livemode ? "" : "_sbx"}` : "t_sbx",
+      actorId: `eu_of_${appId}_${externalUserId}`,
       allocationId: `alloc_of_${externalUserId}`,
     }),
     sign: async (claims, audience) => {
@@ -116,7 +126,7 @@ test("a router token request is client_credentials or an API-key exchange, with 
   assert.equal(ask(`grant_type=client_credentials&${worker}`), null);
 });
 
-test("a user's token names their actor and the owner's tenant, with the attribute claims and work scopes", async (t) => {
+test("a user's token names their actor and the app's tenant, with the attribute claims and work scopes", async (t) => {
   withEnv(t, { ROUTER_TOKEN_TTL_SECONDS: undefined });
   const { deps, signed, audiences } = arrange();
   const answer = await handleRouterTokenRequest({ grant: "client_credentials", clientId: "m2m_1", clientSecret: "s", resource: [AUDIENCE], externalUserId: " u1 " }, deps);
@@ -129,7 +139,7 @@ test("a user's token names their actor and the owner's tenant, with the attribut
   const iat = NOW.getTime() / 1000;
   assert.deepEqual(signed, [
     {
-      sub: "eu_of_u1",
+      sub: "eu_of_app_1_u1",
       tenant_id: "t_sbx",
       client_id: "app_1",
       external_user_id: "u1",
@@ -142,19 +152,72 @@ test("a user's token names their actor and the owner's tenant, with the attribut
   assert.deepEqual(audiences, [AUDIENCE], "signed for the worker that runs the owner's jobs");
 });
 
-test("naming no user gives the owner's token", async () => {
-  const { deps, signed } = arrange();
+test("the owner's token is paid from their builder account, the same whichever of their apps asks", async () => {
+  const workersAsked: [string, boolean][] = [];
+  const { deps, signed } = arrange({
+    worker: async (ownerId, livemode) => {
+      workersAsked.push([ownerId, livemode]);
+      return WORKER;
+    },
+  });
   await handleRouterTokenRequest({ grant: "client_credentials", clientId: "m2m_1", clientSecret: "s", resource: [AUDIENCE], externalUserId: null }, deps);
-  assert.equal(signed[0].sub, "owner-owner_1");
-  assert.equal(signed[0].external_user_id, "owner_1");
+  const { iat, exp, ...claims } = signed[0];
+  assert.ok(exp > iat);
+  assert.deepEqual(claims, {
+    sub: "eu_of_app_default_owner_1",
+    tenant_id: "t_builders",
+    client_id: "app_default",
+    external_user_id: "owner_1",
+    billing_subject_key: "subject:owner_1:live",
+    scope: "discover jobs.run jobs.read costs.read events.read",
+  });
+  // The tenant is served by the worker of its operator, the default app's owner, on its plane.
+  assert.deepEqual(workersAsked, [["admin_1", true]]);
+
+  // Another app of the same owner pays from the same account, even one not on M4.
+  const other = arrange({
+    linkedApp: async () => ({ developerAppId: "app_2", ownerId: "owner_1", publicClientId: "app_2" }),
+    loadBinding: async (appId) => (appId === "app_default" ? BUILDERS_BINDING : { ...BINDING, appId, authority: "openmeter" as const }),
+  });
+  await handleRouterTokenRequest({ grant: "client_credentials", clientId: "m2m_1", clientSecret: "s", resource: [AUDIENCE], externalUserId: null }, other.deps);
+  assert.deepEqual(other.signed[0].sub, claims.sub);
+  assert.deepEqual(other.signed[0].tenant_id, "t_builders");
 });
 
-test("the owner signed in to their own app is a user like any other: their token spends what their checkout funds", async () => {
+test("the owner's token is refused, before anything is made, without a builder account on M4", async () => {
+  let worked = 0;
+  const { deps, signed } = arrange({
+    endUserActor: async () => {
+      worked += 1;
+      return { tenantId: "t", actorId: "a", allocationId: "x" };
+    },
+  });
+  const refusal = (d: RouterTokenDeps) =>
+    handleRouterTokenRequest({ grant: "client_credentials", clientId: "m2m_1", clientSecret: "s", resource: [AUDIENCE], externalUserId: null }, d).then(
+      () => assert.fail("minted"),
+      (e: unknown) => e as RouterTokenError,
+    );
+  const noDefaultApp = await refusal({ ...deps, builderAccountApp: async () => null });
+  assert.deepEqual([noDefaultApp.code, noDefaultApp.status], ["temporarily_unavailable", 503]);
+  const onOpenMeter = await refusal({
+    ...deps,
+    loadBinding: async (appId) => (appId === "app_default" ? { ...BUILDERS_BINDING, authority: "openmeter" as const } : BINDING),
+  });
+  assert.deepEqual([onOpenMeter.code, onOpenMeter.status], ["invalid_target", 400]);
+  assert.match(onOpenMeter.message, /builder account/);
+  const noAccount = await refusal({ ...deps, isAppUser: async () => false });
+  assert.deepEqual([noAccount.code, noAccount.status], ["invalid_request", 400]);
+  assert.equal(worked, 0);
+  assert.equal(signed.length, 0);
+});
+
+test("an id a developer's app gave its user is that app's, even when it equals the owner's", async () => {
   const { deps, signed } = arrange();
-  const asUser = { ...deps, isAppUser: async (_app: string, externalUserId: string) => externalUserId === "owner_1" };
+  const asUser = { ...deps, isAppUser: async (app: string, externalUserId: string) => app === "app_1" && externalUserId === "owner_1" };
   await handleRouterTokenRequest({ grant: "client_credentials", clientId: "m2m_1", clientSecret: "s", resource: [AUDIENCE], externalUserId: "owner_1" }, asUser);
-  assert.equal(signed[0].sub, "eu_of_owner_1");
-  assert.equal(signed[0].external_user_id, "owner_1");
+  assert.equal(signed[0].sub, "eu_of_app_1_owner_1");
+  assert.equal(signed[0].tenant_id, "t_sbx");
+  assert.equal(signed[0].client_id, "app_1");
 });
 
 test("only an app's M2M client with its secret, on an M4 app, gets a token", async () => {
@@ -179,10 +242,7 @@ test("only an app's M2M client with its secret, on an M4 app, gets a token", asy
 test("an actor the router cannot allot yet answers 503 temporarily_unavailable", async () => {
   const { deps, signed } = arrange({
     endUserActor: async () => {
-      throw new OwnerTenantError("clearinghouse_unavailable", "not registered");
-    },
-    ownerActor: async () => {
-      throw new OwnerTenantError("clearinghouse_unavailable", "not registered");
+      throw new AppTenantError("clearinghouse_unavailable", "not registered");
     },
   });
   for (const externalUserId of ["u1", null]) {
@@ -208,10 +268,6 @@ test("the lifetime is configurable within a minute and an hour", (t) => {
 test("every refusal comes before any actor is made or any token signed", async () => {
   let worked = 0;
   const { deps, signed } = arrange({
-    ownerActor: async () => {
-      worked += 1;
-      return { tenantId: "t", actorId: "a" };
-    },
     endUserActor: async () => {
       worked += 1;
       return { tenantId: "t", actorId: "a", allocationId: "x" };
@@ -243,7 +299,7 @@ test("the billing subject is read on the plane the tenant was chosen for", async
   assert.equal(live.signed[0].billing_subject_key, "subject:u1:live");
 });
 
-test("the token is for the worker that runs the owner's jobs: none, or another one, is refused before any actor is made", async () => {
+test("the token is for the worker that serves the payer's tenant: none, or another one, is refused before any actor is made", async () => {
   let worked = 0;
   const { deps, signed } = arrange({
     endUserActor: async () => {
