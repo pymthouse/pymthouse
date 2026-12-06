@@ -13,28 +13,32 @@ import {
   type UsageBalanceAllowance,
 } from "@/lib/openmeter/spendable-allowance";
 import { getAuthorizedProviderApp, getProviderApp } from "@/lib/provider-apps";
-import {
-  buildAppUsageResponse,
-  parseUsageQueryParams,
-  validateUsageDateParams,
-} from "@/lib/usage/build-app-usage-response";
+import { parseUsageQueryParams, validateUsageDateParams } from "@/lib/usage/build-app-usage-response";
+import { usageReaderForApp } from "@/lib/usage/readers/usage-reader-for-app";
 
 export type AppUsageApp = {
   id: string;
 };
 
-/** Shared OpenMeter usage aggregation for Builder / legacy / end-user mounts. */
-export async function handleAppUsageGet(input: {
-  request: Request;
-  app: AppUsageApp;
-  /** When set, forces filter to this external user (end-user API). */
-  forcedExternalUserId?: string | null;
-}): Promise<NextResponse> {
+function openMeterNotConfigured(): NextResponse {
+  return NextResponse.json({ error: "OpenMeter not configured (OPENMETER_URL required)" }, { status: 503 });
+}
+
+/**
+ * Usage for Builder / legacy / end-user mounts, read through the app's `UsageReader`: signed-ticket
+ * meters (`source: "openmeter"`) or, for an M4 app, job-event meters (`source: "job_events"`).
+ */
+export async function handleAppUsageGet(
+  input: {
+    request: Request;
+    app: AppUsageApp;
+    /** When set, forces filter to this external user (end-user API). */
+    forcedExternalUserId?: string | null;
+  },
+  readerFor: typeof usageReaderForApp = usageReaderForApp,
+): Promise<NextResponse> {
   if (!requireOpenMeterForUsageReads()) {
-    return NextResponse.json(
-      { error: "OpenMeter not configured (OPENMETER_URL required)" },
-      { status: 503 },
-    );
+    return openMeterNotConfigured();
   }
 
   const url = new URL(input.request.url);
@@ -58,7 +62,8 @@ export async function handleAppUsageGet(input: {
     return NextResponse.json({ error: dateError }, { status: 400 });
   }
 
-  const response = await buildAppUsageResponse({
+  const reader = await readerFor(input.app.id);
+  const read = await reader.appUsage({
     appId: input.app.id,
     startDate,
     endDate,
@@ -66,7 +71,14 @@ export async function handleAppUsageGet(input: {
     filterUserId,
     includeRetail,
   });
-  return NextResponse.json(response);
+  if (read.kind === "not_configured") return openMeterNotConfigured();
+  if (read.kind === "unsupported_group_by") {
+    return NextResponse.json(
+      { error: `groupBy=${read.groupBy} is not available for this app's job usage`, code: "unsupported_for_job_usage" },
+      { status: 400 },
+    );
+  }
+  return NextResponse.json(read.body);
 }
 
 /** A payer's balance from where the app's money is held (`readPayerBalance`). */

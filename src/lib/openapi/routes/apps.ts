@@ -255,7 +255,8 @@ const usageQueryParams = z.object({
     .openapi({
       param: { name: "groupBy", in: "query" },
       description:
-        "Aggregation mode (default none). `daily_pipeline` requires `userId`.",
+        "Aggregation mode (default none). `daily_pipeline` requires `userId`. " +
+        "`manifest` is 400 `unsupported_for_job_usage` for an app read from job events.",
     }),
   userId: z
     .string()
@@ -272,7 +273,9 @@ defineRouteMetadata("get", builderAppPath("/usage"), {
   tags: [OPENAPI_TAGS.usage],
   summary: "Usage summary",
   description:
-    "M2M Basic only. Optional `startDate` / `endDate` / `groupBy` / `userId` / retail include flags.",
+    "M2M Basic only. Optional `startDate` / `endDate` / `groupBy` / `userId` / retail include flags. " +
+    "`source` says which meters were read: `openmeter` (signed tickets) or, for an M4 app, `job_events`, " +
+    "whose totals and rows also carry `inputTokens`, `outputTokens` and `deliveredMs`.",
   security: m2mSecurity,
   request: {
     params: z.object({ clientId }),

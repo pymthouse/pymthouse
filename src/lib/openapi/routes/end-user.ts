@@ -104,7 +104,8 @@ defineRouteMetadata("get", meUsagePath(""), {
     "Aggregated usage for the authenticated subject on this app. " +
     "Do not pass `userId` / `externalUserId` — identity is taken from the Bearer credential. " +
     "Path `{clientId}` must match the credential’s public app. " +
-    "Optional query: `startDate`, `endDate`, `groupBy`, `include` / `includeRetail`.",
+    "Optional query: `startDate`, `endDate`, `groupBy`, `include` / `includeRetail`. " +
+    "`source` is `job_events` for an M4 app, with `inputTokens`, `outputTokens` and `deliveredMs`.",
   security: endUserSecurity,
   request: {
     params: z.object({ clientId }),

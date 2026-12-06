@@ -15,6 +15,7 @@ import {
   type OpenMeterManifestRow,
   type OpenMeterUsageRow,
 } from "@/lib/usage/query-openmeter";
+import type { UsageSource } from "@/lib/openmeter/usage-read";
 
 export type UsageQueryParams = {
   startDate: string | null;
@@ -97,18 +98,57 @@ async function buildRetailByPipelineModel(input: {
   return retailByPipelineModel;
 }
 
-/**
- * Shared OpenMeter usage payload for apps/{id}/usage and /apps/{id}/me/usage.
- */
-export async function buildAppUsageResponse(input: {
+/** One app's usage read: its period, grouping and optional payer. */
+export type AppUsageQuery = {
   appId: string;
   startDate: string | null;
   endDate: string | null;
   groupBy: string;
   filterUserId: string | null;
   includeRetail: boolean;
-}): Promise<ReturnType<typeof buildOpenMeterUsageResponse>> {
-  const { appId, startDate, endDate, groupBy, includeRetail } = input;
+};
+
+/** Usage rows from whichever meters an app is read from. */
+export type AppUsageRows = {
+  source: UsageSource;
+  rows: OpenMeterUsageRow[];
+  pipelineRows?: OpenMeterPipelineModelRow[];
+  dailyPipelineRows?: OpenMeterDailyPipelineRow[];
+  manifestRows?: OpenMeterManifestRow[];
+};
+
+/** The usage response body for a query and its rows, with retail estimates when asked for. */
+export async function assembleAppUsageResponse(
+  query: AppUsageQuery,
+  read: AppUsageRows,
+): Promise<ReturnType<typeof buildOpenMeterUsageResponse>> {
+  const retailByPipelineModel = query.includeRetail
+    ? await buildRetailByPipelineModel({ appId: query.appId, pipelineRows: read.pipelineRows, omRows: read.rows })
+    : undefined;
+
+  return buildOpenMeterUsageResponse({
+    clientId: query.appId,
+    source: read.source,
+    startDate: query.startDate,
+    endDate: query.endDate,
+    groupBy: query.groupBy,
+    filterUserId: query.filterUserId?.trim() || null,
+    rows: read.rows,
+    pipelineRows: read.pipelineRows,
+    dailyPipelineRows: read.dailyPipelineRows,
+    manifestRows: read.manifestRows,
+    includeRetail: query.includeRetail,
+    retailByPipelineModel,
+  });
+}
+
+/**
+ * Shared signed-ticket (OpenMeter) usage payload for apps/{id}/usage and /apps/{id}/me/usage.
+ */
+export async function buildAppUsageResponse(
+  input: AppUsageQuery,
+): Promise<ReturnType<typeof buildOpenMeterUsageResponse>> {
+  const { appId, startDate, endDate, groupBy } = input;
   const filterUserId = input.filterUserId?.trim() || null;
 
   const omRows = await queryOpenMeterUsage({
@@ -155,21 +195,11 @@ export async function buildAppUsageResponse(input: {
     });
   }
 
-  const retailByPipelineModel = includeRetail
-    ? await buildRetailByPipelineModel({ appId, pipelineRows, omRows })
-    : undefined;
-
-  return buildOpenMeterUsageResponse({
-    clientId: appId,
-    startDate,
-    endDate,
-    groupBy,
-    filterUserId,
+  return assembleAppUsageResponse(input, {
+    source: "openmeter",
     rows: omRows,
     pipelineRows,
     dailyPipelineRows,
     manifestRows,
-    includeRetail,
-    retailByPipelineModel,
   });
 }

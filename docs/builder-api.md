@@ -463,6 +463,21 @@ Aggregated request and fee usage for a developer application — read-only, tena
 
 Totals and `groupBy=user` / `groupBy=pipeline_model` read from billing meters (`network_fee_usd_micros`, `signed_ticket_count`). `groupBy=pipeline_model` labels come from signer `data.app` (with `live-video-to-video` pipeline as the app name when app is empty). `groupBy=manifest` reads analytics meters (`network_fee_usd_micros_by_manifest`, `fee_wei`, `billable_secs`) and returns `byManifest` rows with `manifestId`, `networkFeeUsdMicros` (rounded up once per session/read boundary), `networkFeeUsdExact`, `feeWei`, and `billableSecs`. The `network_fee_usd_micros` meter SUMs fees per `(client_id, external_user_id)` where `external_user_id` equals collector-emitted `usage_subject`. **`OPENMETER_URL` is required** — responses include `"source": "openmeter"`. Allowance balance is never read from Postgres.
 
+Every usage answer has `source`, which says which meters it was read from:
+
+| `source` | App's balance authority | Read from |
+| --- | --- | --- |
+| `openmeter` | `openmeter` (and any app without one) | The signed-ticket meters above. |
+| `job_events` | `m4` | The job-event meters a builder-core work engine writes (`livepeer_job_*`, PymtHouse's hosted OpenMeter). |
+
+For `job_events`:
+- `requestCount` is delivered jobs, and `networkFeeUsdMicros` is their wholesale USD, summed exactly and rounded half-up once per row.
+- Totals and every row also carry `inputTokens` and `outputTokens` (token-priced jobs; 0 when there were none) and `deliveredMs` (run time of delivered jobs).
+- A payer is matched exactly on the `external_user_id` of the token their jobs ran with.
+- `groupBy=pipeline_model` groups by the job's app (as `pipeline`) and model. `daily_pipeline` is by UTC day.
+- `groupBy=manifest` is `400 unsupported_for_job_usage`: jobs have no manifest.
+- The identities page reads the same meters: request count, spend, run time (as billable seconds) and the last day a job was delivered.
+
 ### End-user Usage API
 
 End users can read **their own** usage with the credential they already hold (no M2M Basic):
