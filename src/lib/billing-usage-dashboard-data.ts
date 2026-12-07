@@ -9,6 +9,7 @@ import {
 } from "@/lib/billing-utils";
 import { requireOpenMeterForUsageReads } from "@/lib/openmeter/constants";
 import { getOwnerPrepaidCreditBalance } from "@/lib/openmeter/credit-allowance-summary";
+import { readBuilderAccountJson, type BuilderAccountJson } from "@/lib/balance/builder-balance";
 import {
   listOwnerPaymentMethods,
   type OwnerPaymentMethodListItem,
@@ -162,6 +163,12 @@ export type BillingUsageDashboardPayload = {
   totalFeeWei: bigint;
   totalNetworkFeeUsdMicros: bigint;
   appsWithUsage: number;
+  /**
+   * The viewer's own account on the clearinghouse (`readBuilderAccountJson`): what pays for their usage
+   * once builders' accounts have moved off OpenMeter. Null while they have not, and the page then shows
+   * `activeSubscriptions` instead, whose meters no longer see a moved account's jobs.
+   */
+  builderAccount: BuilderAccountJson | null;
   /** Viewer's active subscriptions (discount progress); empty when none / unavailable. */
   activeSubscriptions: OwnerBillingSubscriptionRow[];
   /**
@@ -416,9 +423,10 @@ async function buildOpenMeterBillingDashboard(input: {
 }): Promise<BillingUsageDashboardResult> {
   const singleAppId =
     input.scope === "single" ? input.orderedApps[0]?.id ?? "" : "";
-  const [omResults, activeSubscriptions, creditAllowance, paymentMethods, earliestUsageCycleKey] =
+  const [omResults, builderAccount, activeSubscriptions, creditAllowance, paymentMethods, earliestUsageCycleKey] =
     await Promise.all([
       queryDashboardUsagePaged(input.orderedApps, input.cycle, input.userId),
+      readBuilderAccountJson(input.userId),
       listOwnerActiveSubscriptions(input.userId, { cycle: input.cycle }).catch((err) => {
         console.warn(
           "billing-usage-dashboard: subscription summary failed",
@@ -675,6 +683,7 @@ async function buildOpenMeterBillingDashboard(input: {
       totalFeeWei: 0n,
       totalNetworkFeeUsdMicros,
       appsWithUsage,
+      builderAccount,
       activeSubscriptions,
       creditBalanceUsdMicros: creditAllowance?.balanceUsdMicros ?? null,
       defaultPaymentMethod: (() => {

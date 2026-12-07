@@ -221,6 +221,40 @@ test("rewriteKonnectRequestUrl maps multiple event subjects to oeq", () => {
   assert.equal(rewritten.searchParams.get("page[size]"), "25");
 });
 
+test("rewriteKonnectRequestUrl maps events.listV2's JSON filter and cursor to Konnect's", () => {
+  const url = new URL("https://us.api.konghq.com/v3/openmeter/api/v2/events");
+  url.searchParams.set("limit", "100");
+  url.searchParams.set("cursor", "MjAyNi0xMi0wN1Q");
+  url.searchParams.set(
+    "filter",
+    JSON.stringify({
+      type: { in: ["livepeer.job.delivered", "livepeer.job.cost"] },
+      subject: { eq: "09773ee9" },
+      time: { gte: "2026-12-01T00:00:00.000Z", lte: "2026-12-31T23:59:59.999Z" },
+    }),
+  );
+  const rewritten = rewriteKonnectRequestUrl(url, "GET");
+  assert.equal(rewritten.pathname, "/v3/openmeter/events");
+  assert.equal(
+    rewritten.searchParams.get("filter[type][oeq]"),
+    "livepeer.job.delivered,livepeer.job.cost",
+  );
+  assert.equal(rewritten.searchParams.get("filter[subject][eq]"), "09773ee9");
+  assert.equal(rewritten.searchParams.get("filter[time][gte]"), "2026-12-01T00:00:00.000Z");
+  assert.equal(rewritten.searchParams.get("filter[time][lte]"), "2026-12-31T23:59:59.999Z");
+  assert.equal(rewritten.searchParams.get("page[after]"), "MjAyNi0xMi0wN1Q");
+  assert.equal(rewritten.searchParams.get("page[size]"), "100");
+  assert.equal(rewritten.searchParams.get("filter"), null);
+  assert.equal(rewritten.searchParams.get("cursor"), null);
+});
+
+test("rewriteKonnectRequestUrl drops an events filter that isn't a JSON object", () => {
+  const url = new URL("https://us.api.konghq.com/v3/openmeter/api/v2/events?filter=not-json");
+  const rewritten = rewriteKonnectRequestUrl(url, "GET");
+  assert.equal(rewritten.searchParams.get("filter"), null);
+  assert.deepEqual([...rewritten.searchParams.keys()], []);
+});
+
 test("unwrapOpenMeterListResult accepts arrays and Konnect page envelopes", () => {
   assert.deepEqual(unwrapOpenMeterListResult([{ id: "1" }]), [{ id: "1" }]);
   assert.deepEqual(unwrapOpenMeterListResult({ data: [{ id: "2" }] }), [{ id: "2" }]);
@@ -575,4 +609,16 @@ test("normalizeKonnectMeterQueryResponse maps dimensions to groupBy", () => {
   });
   assert.equal(normalized.data[0]?.windowStart, "2026-06-01T00:00:00.000Z");
   assert.equal(normalized.data[0]?.value, 1500);
+});
+
+test("normalizeKonnectListResponse gives the SDK Konnect's next-page cursor", () => {
+  const normalized = normalizeKonnectListResponse({
+    data: [{ id: "evt-1" }],
+    meta: { page: { size: 1, next: "next-cursor" } },
+  }) as { items: unknown[]; nextCursor?: string };
+  assert.equal(normalized.nextCursor, "next-cursor");
+  const last = normalizeKonnectListResponse({ data: [], meta: { page: { size: 1 } } }) as {
+    nextCursor?: string;
+  };
+  assert.equal(last.nextCursor, undefined);
 });

@@ -52,8 +52,8 @@ const endUserRequestsQueryParams = z.object({
     .openapi({
       param: { name: "gatewayRequestId", in: "query" },
       description:
-        "Repeatable. When `groupBy=request`, return only signed-ticket rows " +
-        "whose `gateway_request_id` matches (max 50).",
+        "Repeatable. When `groupBy=request`, return only the requests with these ids: a signed " +
+        "ticket's `gateway_request_id` or a job's id (max 50).",
     }),
   cursor: z
     .string()
@@ -147,11 +147,13 @@ defineRouteMetadata("get", meUsagePath("/balance"), {
 
 defineRouteMetadata("get", meUsagePath("/requests"), {
   tags: [OPENAPI_TAGS.endUserUsage],
-  summary: "End-user signed-ticket request history",
+  summary: "End-user request history",
   description:
-    "Chronological signed-ticket history for the authenticated subject. " +
-    "`groupBy=session` lists per-manifest sessions; `groupBy=request` (default) " +
-    "lists CloudEvents (optionally filtered by `manifestId` or `gatewayRequestId`). " +
+    "Chronological request history for the authenticated subject: signed tickets on an app " +
+    "billed through OpenMeter, jobs (with tokens, run time and, for a job never delivered, " +
+    "`jobState`) on an app billed through the clearinghouse. `groupBy=session` lists " +
+    "per-manifest sessions of signed tickets; `groupBy=request` (default) lists requests " +
+    "(optionally filtered by `manifestId` or `gatewayRequestId`, a job's id for a job). " +
     "Do not pass `userId` / `externalUserId`.",
   security: endUserSecurity,
   request: {
@@ -204,6 +206,6 @@ defineUserUsageRoute("", "End-user usage summary", endUserUsageQueryParams);
 defineUserUsageRoute("/balance", "End-user usage balance");
 defineUserUsageRoute(
   "/requests",
-  "End-user signed-ticket request history",
+  "End-user request history",
   endUserRequestsQueryParams,
 );
