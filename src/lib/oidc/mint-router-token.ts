@@ -55,7 +55,7 @@ import {
   loadAppLivemode,
   type AppBalanceBinding,
 } from "@/lib/clearinghouse/authority";
-import { allotEndUser } from "@/lib/clearinghouse/end-user-allocations";
+import { allotEndUser, EndUserAlreadyAllotted } from "@/lib/clearinghouse/end-user-allocations";
 import { AppTenantError } from "@/lib/clearinghouse/app-tenants";
 import { builderAccountApp, ensureBuilderAccount, type BuilderAccountApp } from "@/lib/clearinghouse/builder-account";
 import { adoptAllottedRoute, PaymentRouteError } from "@/lib/clearinghouse/payment-routes";
@@ -258,6 +258,8 @@ async function payerActor(payer: Payer, livemode: boolean, deps: RouterTokenDeps
     return allocation;
   } catch (err) {
     if (err instanceof AppTenantError) throw new RouterTokenError("temporarily_unavailable", err.message, 503);
+    // Final, not "try again": the router answers 403 with this reason.
+    if (err instanceof EndUserAlreadyAllotted) throw new RouterTokenError("invalid_request", err.message, 400);
     throw err;
   }
 }

@@ -8,13 +8,23 @@
  * worker can pay for the owner's users. The key goes to the worker and is kept
  * nowhere in PymtHouse.
  */
-import type { M4Failure } from "@/lib/clearinghouse/m4-client";
+import { isRetryableConflict, type M4Failure } from "@/lib/clearinghouse/m4-client";
 import type { WorkerAdminPort } from "@/lib/workers/types";
 
 /** A worker's origin (no path or credentials) and the admin key PymtHouse calls it with. */
 export type ServedTenantsAdminConfig = { origin: string; token: string };
 
 const REQUEST_TIMEOUT_MS = 10_000;
+
+/** The `code` of a builder-core error answer, if it has one. */
+async function errorCode(response: Response): Promise<string | undefined> {
+  try {
+    const body = (await response.json()) as { code?: unknown };
+    return typeof body.code === "string" ? body.code : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 async function call(
   conf: ServedTenantsAdminConfig,
@@ -32,10 +42,15 @@ async function call(
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
     if (response.ok) return response;
-    // The worker's answer never echoes a key; its status alone says what kind of failure.
+    // Only the status and the error's code are read: the rest of an answer is never echoed.
     const detail = `worker answered HTTP ${response.status}`;
     if (response.status === 408 || response.status === 429 || response.status >= 500) {
       return { kind: "transient", detail };
+    }
+    if (response.status === 409) {
+      const code = await errorCode(response);
+      if (isRetryableConflict(code, response.headers)) return { kind: "transient", detail };
+      return { kind: "conflict", detail: code ? `${detail} (${code})` : detail };
     }
     return { kind: "permanent", status: response.status, detail };
   } catch (err) {

@@ -82,6 +82,14 @@ const TENANTS = "/v1/clearinghouse/tenants/";
 /** M4 409 codes that mean "the command holding this ref is still running". */
 const RETRYABLE_CONFLICT_CODES = new Set(["operation_in_progress", "job_not_finished"]);
 
+/**
+ * Whether a builder-core 409 means "repeat it shortly" (its operation is still running) rather than a
+ * definite conflict. Shared by every builder-core client: the M4 clearinghouse and the worker.
+ */
+export function isRetryableConflict(code: string | undefined, headers: Headers): boolean {
+  return Boolean(code && RETRYABLE_CONFLICT_CODES.has(code)) || headers.has("retry-after");
+}
+
 class ConfigError extends Error {}
 
 function privateOrigin(): string {
@@ -152,7 +160,7 @@ async function classifyFailure(response: Response): Promise<M4Failure> {
   const { detail, code } = await readDetail(response);
   const status = response.status;
   if (status === 409) {
-    if ((code && RETRYABLE_CONFLICT_CODES.has(code)) || response.headers.has("retry-after")) {
+    if (isRetryableConflict(code, response.headers)) {
       return { kind: "transient", detail };
     }
     return { kind: "conflict", detail };
