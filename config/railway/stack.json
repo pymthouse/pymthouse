@@ -53,8 +53,8 @@
   },
   "builderCore": {
     "repo": "pymthouse/livepeer-builder-core",
-    "ref": "22866131c34792bddfe53f249fb493a66077d466",
-    "note": "bridge/m4-integration plus feat/multi-tenant-work (D89, proposed): router tokens and served tenants for the work role; builder-core migrations 0017-0019. One ref for clearinghouse and worker."
+    "ref": "ff14374a6b1aa5716ff3ad33a6aef1fbaf8dc12d",
+    "note": "feat/token-gateway with fork PR #2: router tokens and served tenants for the work role (D89, migrations 0017-0019), token-priced payments, and the OpenAI routes (GET /v1/models, POST /v1/chat/completions, POST /v1/completions) streamed as the reply arrives, with tool calls, mounted on the worker when LPB_OPENAI_MODELS is set. No new migrations since 22866131. One ref for clearinghouse and worker."
   },
   "builderDeployOrder": [
     "batteries",
