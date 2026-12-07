@@ -91,10 +91,12 @@ def migrate() -> int:
 async def run(settings: "EngineSettings") -> None:
     from livepeer_builder.http import serve
 
+    from pymthouse_engine.qwen_profiles import extend_qwen_profiles, with_qwen_profiles
     from pymthouse_engine.supply import engine_supply
 
+    settings = with_qwen_profiles(settings)
     async with contextlib.AsyncExitStack() as stack:
-        await serve(settings, supply=engine_supply(settings, os.environ, stack))
+        await serve(settings, supply=engine_supply(settings, os.environ, stack), extend=extend_qwen_profiles)
 
 
 def main() -> None:
