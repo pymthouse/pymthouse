@@ -938,6 +938,32 @@ export const appMigrations = pgTable(
   (t) => [index("app_migrations_open").on(t.appId).where(sql`${t.status} = 'flipped'`)],
 );
 
+/** An app user's OpenMeter balance moving into their allocation after their app moved (0065). */
+export const appUserBalanceMigrations = pgTable(
+  "app_user_balance_migrations",
+  {
+    id: text("id").primaryKey(),
+    appId: text("app_id")
+      .notNull()
+      .references(() => appMigrations.appId, { onDelete: "cascade" }),
+    externalUserId: text("external_user_id").notNull(),
+    status: text("status").$type<"enrolled" | "snapshotted" | "completed" | "needs_operator">().notNull(),
+    paidUsdMicros: bigint("paid_usd_micros", { mode: "bigint" }),
+    freeUsdMicros: bigint("free_usd_micros", { mode: "bigint" }),
+    snapshottedAt: timestamp("snapshotted_at", { withTimezone: true }),
+    completedAt: timestamp("completed_at", { withTimezone: true }),
+    lastError: text("last_error"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("app_user_balance_migrations_user").on(t.appId, t.externalUserId),
+    index("app_user_balance_migrations_open")
+      .on(t.id)
+      .where(sql`${t.status} in ('enrolled', 'snapshotted')`),
+  ],
+);
+
 export const ownerSubscriptionTiers = pgTable(
   "owner_subscription_tiers",
   {
