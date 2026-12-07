@@ -292,3 +292,49 @@ test("a receipt with no app is held as app_deleted before any money moves", asyn
   });
   assert.equal(await defaultCreditDeps.tenancyHold(receipt), "app_deleted");
 });
+
+function sandboxSetup(unallocatedUsdMicros: bigint) {
+  const store = memoryReceiptStore();
+  const m4 = fakeM4(ACTOR, {
+    grant: {
+      tenantId: ACTOR.tenantId,
+      status: "active",
+      totalUsdMicros: 100_000_000n,
+      unallocatedUsdMicros,
+      spentUsdMicros: 0n,
+      allocatedUnspentUsdMicros: 0n,
+    },
+  });
+  const clock = { now: new Date("2026-11-30T12:00:00Z") };
+  return { store, m4, clock, deps: creditDeps(store, m4.port, clock, async () => null, false) };
+}
+
+test("where test payments fund no grant, a sandbox payment moves the owner's funds into the user's allocation", async () => {
+  const { m4, deps } = sandboxSetup(30_000_000n);
+  const outcome = await creditPrepaidPayment(endUserPayment(), deps);
+  assert.equal(outcome.status, "completed");
+  assert.deepEqual(m4.calls.map((c) => c.op), ["getActor", "getGrant", "fundAllocation"], "no grant leg");
+  assert.equal(m4.calls[2].ref, "prepaid-alloc:v1:sbx:acct_merchant:pi_123");
+  assert.equal(outcome.receipt.grantAppliedAt, null);
+});
+
+test("a sandbox payment the owner's funds do not cover is held, and an owner's test payment funds nothing", async () => {
+  const short = sandboxSetup(19_999_999n);
+  const held = await creditPrepaidPayment(endUserPayment(), short.deps);
+  assert.equal(held.status, "held");
+  assert.match(held.receipt.lastError ?? "", /^sandbox_funds_short/);
+  assert.ok(!short.m4.calls.some((c) => c.op === "fundAllocation" || c.op === "fundGrant"));
+
+  const owner = sandboxSetup(100_000_000n);
+  const parked = await creditPrepaidPayment(ownerPayment(), owner.deps);
+  assert.equal(parked.status, "held");
+  assert.match(parked.receipt.lastError ?? "", /^test_payment_funds_no_grant/);
+  assert.equal(owner.m4.calls.length, 0);
+});
+
+test("a live payment funds the grant whatever the test-payment setting", async () => {
+  const { m4, deps } = sandboxSetup(0n);
+  const outcome = await creditPrepaidPayment(endUserPayment({ livemode: true }), deps);
+  assert.equal(outcome.status, "completed");
+  assert.deepEqual(m4.calls.map((c) => c.op), ["getActor", "fundGrant", "fundAllocation"]);
+});

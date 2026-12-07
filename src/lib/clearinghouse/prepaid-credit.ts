@@ -5,6 +5,10 @@
  *   end_user_prepaid         grant leg, then allocation leg (gross of fees)
  *   developer_grant_funding  grant leg only (owner/developer top-ups)
  *
+ * A Stripe test-mode payment funds no grant unless test payments may (test-funding.ts, staging only):
+ * a sandbox user's payment then skips the grant leg and its allocation leg draws on what the owner put
+ * in the app's sandbox grant, held when that is short; an owner's test payment is held.
+ *
  * States: received → grant_applied → completed (grant-only skips straight to
  * completed), plus retry_due (transient failure, replayed later),
  * needs_operator (M4 refused or conflicted; money captured, a person decides)
@@ -16,6 +20,7 @@ import { loadAppBalanceBinding, planeTenancyHold } from "@/lib/clearinghouse/aut
 import { m4Client, type M4Failure, type M4Port } from "@/lib/clearinghouse/m4-client";
 import { buildOperationRef, operationRefPlane, type OperationRefKind } from "@/lib/clearinghouse/operation-refs";
 import { PaymentConflict, RetryableCreditError } from "@/lib/clearinghouse/errors";
+import { testPaymentsFundGrants } from "@/lib/clearinghouse/test-funding";
 import {
   APP_DELETED_HOLD,
   drizzleReceiptStore,
@@ -44,6 +49,8 @@ export type CreditDeps = {
   now: () => Date;
   /** Why the receipt's pinned tenant must not be funded now, or null; read uncached. */
   tenancyHold: (receipt: PrepaidReceipt) => Promise<string | null>;
+  /** Whether a test-mode payment may fund a grant (staging only). */
+  testPaymentsFundGrants: () => boolean;
 };
 
 export const defaultCreditDeps: CreditDeps = {
@@ -54,6 +61,7 @@ export const defaultCreditDeps: CreditDeps = {
     receipt.appId
       ? planeTenancyHold(await loadAppBalanceBinding(receipt.appId), receipt.livemode, receipt.tenantId)
       : APP_DELETED_HOLD,
+  testPaymentsFundGrants: () => testPaymentsFundGrants(),
 };
 
 export type CreditOutcome = {
@@ -177,9 +185,36 @@ export async function advanceReceipt(leased: PrepaidReceipt, deps: CreditDeps = 
   }
   let receipt = leased;
   if (!receipt.grantAppliedAt) {
+    if (!receipt.livemode && !deps.testPaymentsFundGrants()) return runSandboxDraw(receipt, deps);
     const step = await runGrantLeg(receipt, deps);
     if ("outcome" in step) return step.outcome;
     receipt = step.receipt;
+  }
+  return runAllocationLeg(receipt, deps);
+}
+
+/** The hold on an owner's test payment where test payments may not fund grants. */
+export const TEST_PAYMENT_FUNDS_NO_GRANT = "test_payment_funds_no_grant: a test payment cannot fund a grant";
+
+/**
+ * A sandbox user's test payment: no grant leg. Its allocation leg moves the amount from the owner's funds in
+ * the app's sandbox grant, so it is held when they are short (an operator releases it once the owner funds
+ * the grant). An owner's test payment funds nothing and is held.
+ */
+async function runSandboxDraw(receipt: PrepaidReceipt, deps: CreditDeps): Promise<CreditOutcome> {
+  if (receipt.purpose !== "end_user_prepaid") return park(receipt, TEST_PAYMENT_FUNDS_NO_GRANT, deps);
+  const hold = await deps.tenancyHold(receipt);
+  if (hold) return park(receipt, hold, deps);
+  const refusal = await verifyAllocation(receipt, deps);
+  if (refusal) return fail(receipt, refusal, deps);
+  const grant = await deps.m4.getGrant(receipt.tenantId);
+  if (grant.kind !== "applied") return fail(receipt, grant, deps);
+  if (grant.value.unallocatedUsdMicros < receipt.amountUsdMicros) {
+    return park(
+      receipt,
+      `sandbox_funds_short: the app's sandbox grant has ${grant.value.unallocatedUsdMicros} USD micros unallocated`,
+      deps,
+    );
   }
   return runAllocationLeg(receipt, deps);
 }

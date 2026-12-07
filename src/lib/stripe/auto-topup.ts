@@ -311,6 +311,7 @@ async function executeEnabledAutoTopUp(input: {
       app: input.developerAppId,
       payer: { externalUserId: input.externalUserId },
       livemode,
+      amountUsdMicros: input.amountUsdMicros,
     });
   } catch (err) {
     if (err instanceof PaymentRouteError) {

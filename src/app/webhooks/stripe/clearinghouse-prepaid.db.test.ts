@@ -68,7 +68,15 @@ test("signed M4 prepaid deliveries fund through the webhook and Postgres", async
   const route = await drizzlePaymentRoutes.find(appId, "user_1", false);
   assert.ok(route?.allocationId);
 
-  Object.assign(process.env, { M4_PRIVATE_URL: "http://m4-private.invalid", M4_ADMIN_TOKEN: "admin" });
+  // Staging's setting: a sandbox payment funds the grant, then the allocation.
+  Object.assign(process.env, {
+    M4_PRIVATE_URL: "http://m4-private.invalid",
+    M4_ADMIN_TOKEN: "admin",
+    CLEARINGHOUSE_TEST_PAYMENTS_FUND_GRANTS: "1",
+  });
+  t.after(() => {
+    delete process.env.CLEARINGHOUSE_TEST_PAYMENTS_FUND_GRANTS;
+  });
   const moves: string[] = [];
   t.mock.method(globalThis, "fetch", async (input: string, init: RequestInit) => {
     const url = new URL(input);

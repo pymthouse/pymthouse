@@ -108,6 +108,7 @@ export async function createBuilderTopUpCheckout(
     app: app.publicClientId,
     payer: { externalUserId: userId },
     livemode: platform.livemode,
+    amountUsdMicros: input.amountUsdMicros,
   });
   const origin = deps.origin();
   // A caller's key is scoped to the builder, so it never replays another builder's session.

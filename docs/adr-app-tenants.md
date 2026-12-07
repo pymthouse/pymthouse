@@ -75,6 +75,15 @@ a user's allocation in one of them.
   draws on unallocated), and is refused or held when the owner's funds run out. Separate sandbox and live
   grants keep owner money and user money apart. Staging, which has no live Stripe, gets a setting that lets
   test payments fund grants; it is never on in production.
+  - **How (built 2026-12-07).** Where test payments fund no grant (`test-funding.ts`), a sandbox user's
+    checkout is refused before any charge (409 `sandbox_funds_short`) unless the app's sandbox grant has
+    the amount unallocated, and an owner's test top-up is refused (409 `test_payment_funds_no_grant`). The
+    prepaid saga skips the grant leg for a test payment and funds the user's allocation from the grant's
+    unallocated balance; a payment those funds no longer cover when it lands is held for an operator, who
+    releases it once the owner has funded the grant. Staging sets
+    `CLEARINGHOUSE_TEST_PAYMENTS_FUND_GRANTS=1`; `VERCEL_ENV=production` ignores it.
+  - **Still to build:** the owner funding an app's sandbox grant with a live payment, which is a payment on
+    one plane funding the other plane's grant.
 - **Platform promo.** The PymtHouse admin manages promotional money in the platform default app's grant
   (owner decision, 2026-12-06).
   - **Funding.** The admin funds it from the platform's own money, with no payment
