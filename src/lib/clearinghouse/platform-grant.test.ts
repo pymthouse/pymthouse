@@ -215,3 +215,17 @@ test("moving a wallet reports a transient failure for a retry and a refusal for 
   const no = await refusal(moveIntoBuilderAccount({ payerId: "builder_1", amountUsdMicros: 1n, migrationId: "mig_1" }, refused.deps));
   assert.equal(no.code, "refused");
 });
+
+test("a moved wallet's free credit is drawn from promo once per migration row", async () => {
+  const { deps, m4, ledger } = arrange();
+  await fund(deps, 10_000_000n);
+  const draw = () => drawPlatformPromo({ kind: "migration", payerId: "builder_1", amountUsdMicros: 3_000_000n, migrationId: "mig_1" }, deps);
+  const entry = await draw();
+  assert.equal(entry.status, "applied");
+  assert.equal(entry.operationRef, "promo-alloc:v1:sbx:migration:mig_1");
+  assert.equal((await draw()).id, entry.id);
+  assert.equal(m4.calls.filter((c) => c.op === "fundAllocation").length, 1);
+  assert.equal((await ledger.totals(false)).availableUsdMicros, 7_000_000n);
+  const changed = await refusal(drawPlatformPromo({ kind: "migration", payerId: "builder_1", amountUsdMicros: 4_000_000n, migrationId: "mig_1" }, deps));
+  assert.equal(changed.code, "key_reused");
+});

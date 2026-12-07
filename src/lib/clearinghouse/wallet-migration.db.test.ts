@@ -37,10 +37,11 @@ test("the migration store opens once per payer and plane, freezes figures once a
     "the first close stands",
   );
 
-  const figures = { paidUsdMicros: 7_000_000n, trialUsdMicros: 1_000_000n, starterUsdMicros: 1_000_000n };
+  const figures = { paidUsdMicros: 7_000_000n, freeUsdMicros: 2_000_000n, trialUsdMicros: 1_000_000n, starterUsdMicros: 1_000_000n };
   const frozen = await store.snapshot(opened.id, figures, t1);
   assert.equal(frozen.status, "snapshotted");
   assert.equal(frozen.paidUsdMicros, 7_000_000n);
+  assert.equal(frozen.freeUsdMicros, 2_000_000n);
   const refrozen = await store.snapshot(opened.id, { ...figures, paidUsdMicros: 99n }, t1);
   assert.equal(refrozen.paidUsdMicros, 7_000_000n, "figures are frozen once");
 

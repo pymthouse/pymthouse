@@ -39,6 +39,7 @@ function memoryStore(): WalletMigrationStore & { rows: Map<string, WalletMigrati
         status: "enrolled",
         quiescedAt: null,
         paidUsdMicros: null,
+        freeUsdMicros: null,
         trialUsdMicros: null,
         starterUsdMicros: null,
         lastError: null,
@@ -70,7 +71,9 @@ function memoryStore(): WalletMigrationStore & { rows: Map<string, WalletMigrati
 
 const starterWallet = (over: Partial<Extract<OwnerWalletReading, { kind: "read" }>> = {}): OwnerWalletReading => ({
   kind: "read",
+  balanceUsdMicros: 12_000_000n,
   paidUsdMicros: 12_000_000n,
+  freeUsdMicros: 0n,
   pendingUsdMicros: 0n,
   trialUsdMicros: 2_000_000n,
   plan: "starter",
@@ -82,6 +85,7 @@ function arrange(over: Partial<WalletMigrationDeps> & { wallet?: OwnerWalletRead
   let wallet: OwnerWalletReading = over.wallet ?? starterWallet();
   const moves: { payerId: string; amountUsdMicros: bigint; migrationId: string }[] = [];
   const starters: [string, bigint][] = [];
+  const frees: { payerId: string; amountUsdMicros: bigint; migrationId: string }[] = [];
   const reads: string[] = [];
   const store = memoryStore();
   let ids = 0;
@@ -108,6 +112,9 @@ function arrange(over: Partial<WalletMigrationDeps> & { wallet?: OwnerWalletRead
       starters.push([payerId, amount]);
       return { amountUsdMicros: amount };
     },
+    drawFree: async (input) => {
+      frees.push(input);
+    },
     store,
     newId: () => `mig_${++ids}`,
     ...over,
@@ -117,6 +124,7 @@ function arrange(over: Partial<WalletMigrationDeps> & { wallet?: OwnerWalletRead
     store,
     moves,
     starters,
+    frees,
     reads,
     advance: (ms: number) => {
       now = new Date(now.getTime() + ms);
@@ -240,7 +248,7 @@ test("an unreadable wallet is retried, never counted as empty; credit still arri
 });
 
 test("Owner Paid and a negative balance go to an operator before anything moves", async () => {
-  for (const wallet of [starterWallet({ plan: "paid" }), starterWallet({ paidUsdMicros: -4_000_000n })]) {
+  for (const wallet of [starterWallet({ plan: "paid" }), starterWallet({ balanceUsdMicros: -4_000_000n, paidUsdMicros: 0n })]) {
     const { deps, moves, starters, advance } = arrange({ wallet });
     await migrateOwnerWallet("builder_1", APPLY, deps);
     advance(QUIET_MS);
@@ -287,14 +295,14 @@ test("a clearinghouse refusal, or promo running short, is reported", async () =>
   });
   await migrateOwnerWallet("builder_1", APPLY, short.deps);
   short.advance(QUIET_MS);
-  assert.deepEqual(await migrateOwnerWallet("builder_1", APPLY, short.deps), { status: "retry", detail: "fund it" });
+  assert.deepEqual(await migrateOwnerWallet("builder_1", APPLY, short.deps), { status: "waiting", reason: "promo_short", until: null });
   assert.equal(short.store.rows.get("mig_1")!.status, "snapshotted");
 });
 
 test("credit that reached the wallet after the snapshot goes to an operator", async () => {
   const { deps, advance, setWallet } = arrange({
     move: async () => {
-      setWallet(starterWallet({ paidUsdMicros: 22_000_000n }));
+      setWallet(starterWallet({ balanceUsdMicros: 22_000_000n, paidUsdMicros: 22_000_000n }));
     },
   });
   await migrateOwnerWallet("builder_1", APPLY, deps);
@@ -355,4 +363,27 @@ test("one payer's failure does not stop the batch", async () => {
       ["builder_b", "completed"],
     ],
   );
+});
+
+test("free credit in the wallet is drawn from promo, and a short promo waits for an operator to fund it", async () => {
+  const mixed = starterWallet({ balanceUsdMicros: 15_000_000n, paidUsdMicros: 12_000_000n, freeUsdMicros: 3_000_000n });
+  let promoShort = true;
+  const { deps, moves, frees, store, advance } = arrange({
+    wallet: mixed,
+    drawFree: async (input) => {
+      if (promoShort) throw new PlatformGrantError("insufficient_promo", "fund it first");
+      frees.push(input);
+    },
+  });
+  await migrateOwnerWallet("builder_1", APPLY, deps);
+  advance(QUIET_MS);
+  assert.deepEqual(await migrateOwnerWallet("builder_1", APPLY, deps), { status: "waiting", reason: "promo_short", until: null });
+  assert.equal(store.rows.get("mig_1")!.freeUsdMicros, 3_000_000n, "frozen with the snapshot");
+  promoShort = false;
+  assert.equal((await migrateOwnerWallet("builder_1", APPLY, deps)).status, "completed");
+  assert.deepEqual(moves, [
+    { payerId: "builder_1", amountUsdMicros: 12_000_000n, migrationId: "mig_1" },
+    { payerId: "builder_1", amountUsdMicros: 12_000_000n, migrationId: "mig_1" },
+  ], "paid moves 1:1 under the same refs on each pass");
+  assert.deepEqual(frees, [{ payerId: "builder_1", amountUsdMicros: 3_000_000n, migrationId: "mig_1" }]);
 });

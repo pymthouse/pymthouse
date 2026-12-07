@@ -222,11 +222,25 @@ export async function fundPlatformGrant(
 
 export type PromoDraw =
   | { kind: "starter"; payerId: string; amountUsdMicros: bigint }
-  | { kind: "credit"; payerId: string; amountUsdMicros: bigint; key: string; note: string; adminId: string };
+  | { kind: "credit"; payerId: string; amountUsdMicros: bigint; key: string; note: string; adminId: string }
+  | { kind: "migration"; payerId: string; amountUsdMicros: bigint; migrationId: string };
+
+/** What identifies a draw in its operation ref, and what its ledger entry records. */
+function drawIdentity(draw: PromoDraw): { id: string; note: string | null; createdBy: string | null } {
+  switch (draw.kind) {
+    case "starter":
+      return { id: refId(draw.payerId), note: null, createdBy: null };
+    case "credit":
+      return { id: refId(draw.adminId, draw.payerId, draw.key), note: draw.note, createdBy: draw.adminId };
+    case "migration":
+      return { id: draw.migrationId, note: "Free credit moved from OpenMeter", createdBy: null };
+  }
+}
 
 /**
  * Move promo from the platform grant into a default-app user's allocation: a builder's starter credit
- * (once per plane), or a customer-service credit (`key` makes a repeat the same credit).
+ * (once per plane), a customer-service credit (`key` makes a repeat the same credit), or the free credit
+ * of an OpenMeter wallet being moved (once per migration row).
  */
 export async function drawPlatformPromo(
   draw: PromoDraw,
@@ -234,8 +248,7 @@ export async function drawPlatformPromo(
 ): Promise<PromoEntry> {
   const grant = await platformGrant(deps);
   const plane = operationRefPlane(grant.livemode);
-  const id =
-    draw.kind === "starter" ? refId(draw.payerId) : refId(draw.adminId, draw.payerId, draw.key);
+  const { id, note, createdBy } = drawIdentity(draw);
   const reservation = await deps.ledger.reserveDraw({
     id: deps.newId(),
     livemode: grant.livemode,
@@ -243,8 +256,8 @@ export async function drawPlatformPromo(
     payerId: draw.payerId,
     amountUsdMicros: draw.amountUsdMicros,
     operationRef: buildOperationRef({ kind: "promo-alloc", plane, scope: draw.kind, id }),
-    note: draw.kind === "credit" ? draw.note : null,
-    createdBy: draw.kind === "credit" ? draw.adminId : null,
+    note,
+    createdBy,
   });
   if (reservation.kind === "insufficient") {
     throw new PlatformGrantError(
@@ -254,7 +267,7 @@ export async function drawPlatformPromo(
   }
   const { entry } = reservation;
   // A starter credit is once per builder: its amount is the one first reserved, whatever the setting is now.
-  if (draw.kind === "credit") assertRepeatOf(entry, draw.amountUsdMicros, draw.payerId);
+  if (draw.kind !== "starter") assertRepeatOf(entry, draw.amountUsdMicros, draw.payerId);
   return entry.status === "pending" ? applyDraw(entry, grant, deps) : entry;
 }
 

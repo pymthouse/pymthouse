@@ -17,8 +17,10 @@
  *      again. A payment still arriving (Konnect `pending`) waits; Owner Paid and a negative balance go to
  *      an operator. A payer with no wallet has nothing to move: their row is removed, and they get starter
  *      credit on first use like any new builder.
- *   4. Credit from the row, into the payer's builder account (made if they have none): prepaid credit 1:1,
- *      then the starter credit from promo. Both are idempotent, so a retry repeats them safely.
+ *   4. Credit from the row, into the payer's builder account (made if they have none): paid credit 1:1, then
+ *      free credit and the starter credit from promo. Konnect keeps one balance; its grants' sources split it,
+ *      free credit taken as spent first. All three are idempotent, so a retry repeats them safely. When promo
+ *      is short the move waits for an operator to fund it, then carries on.
  *   5. Check. The wallet is read again: if its credit changed since the snapshot (a payment that landed in
  *      OpenMeter after all), an operator decides.
  *
@@ -53,6 +55,7 @@ export type WalletMigration = {
   status: WalletMigrationStatus;
   quiescedAt: Date | null;
   paidUsdMicros: bigint | null;
+  freeUsdMicros: bigint | null;
   trialUsdMicros: bigint | null;
   starterUsdMicros: bigint | null;
   lastError: string | null;
@@ -60,6 +63,7 @@ export type WalletMigration = {
 
 export type WalletSnapshot = {
   paidUsdMicros: bigint;
+  freeUsdMicros: bigint;
   trialUsdMicros: bigint;
   starterUsdMicros: bigint;
 };
@@ -101,6 +105,8 @@ export type WalletMigrationDeps = {
   move: (input: { payerId: string; amountUsdMicros: bigint; migrationId: string }) => Promise<void>;
   /** Draw the starter credit; answers the amount of the entry, which an earlier draw may have set. */
   drawStarter: (payerId: string, amountUsdMicros: bigint) => Promise<{ amountUsdMicros: bigint }>;
+  /** Draw a moved wallet's free credit from promo, once per migration row. */
+  drawFree: (input: { payerId: string; amountUsdMicros: bigint; migrationId: string }) => Promise<unknown>;
   store: WalletMigrationStore;
   newId: () => string;
 };
@@ -116,7 +122,7 @@ export type WalletMigrationResult =
    * move first; an applied move is blocked until it is empty.
    */
   | { status: "preview"; wallet: OwnerWalletReading; starterUsdMicros: bigint | null; appsOnOpenMeter: string[] }
-  | { status: "waiting"; reason: "quiet_period" | "credit_pending"; until: Date | null }
+  | { status: "waiting"; reason: "quiet_period" | "credit_pending" | "promo_short"; until: Date | null }
   /** OpenMeter has no wallet for the payer: nothing moved, and their row is gone. */
   | { status: "no_wallet" }
   /** Not done yet, for a reason that may pass: call again. */
@@ -143,7 +149,7 @@ async function preflight(payerId: string, deps: WalletMigrationDeps): Promise<Co
 /** Why a read wallet must not be moved automatically, or null when it may. */
 function operatorReason(wallet: Extract<OwnerWalletReading, { kind: "read" }>): string | null {
   if (wallet.plan === "paid") return "owner_paid: the payer is on Owner Paid; settle its invoices first";
-  if (wallet.paidUsdMicros < 0n) return `negative_balance: the wallet owes ${-wallet.paidUsdMicros} USD micros`;
+  if (wallet.balanceUsdMicros < 0n) return `negative_balance: the wallet owes ${-wallet.balanceUsdMicros} USD micros`;
   return null;
 }
 
@@ -170,6 +176,7 @@ async function snapshot(row: WalletMigration, ctx: Context, deps: WalletMigratio
   if (refusal) return { result: await needsOperator(row, refusal, deps) };
   const figures: WalletSnapshot = {
     paidUsdMicros: wallet.paidUsdMicros,
+    freeUsdMicros: wallet.freeUsdMicros,
     trialUsdMicros: wallet.trialUsdMicros,
     starterUsdMicros: await deps.starterCredit(row.payerId, wallet.trialUsdMicros),
   };
@@ -183,6 +190,8 @@ async function credit(row: WalletMigration, ctx: Context, deps: WalletMigrationD
   try {
     const paid = row.paidUsdMicros ?? 0n;
     if (paid > 0n) await deps.move({ payerId: row.payerId, amountUsdMicros: paid, migrationId: row.id });
+    const free = row.freeUsdMicros ?? 0n;
+    if (free > 0n) await deps.drawFree({ payerId: row.payerId, amountUsdMicros: free, migrationId: row.id });
     const starter = row.starterUsdMicros ?? 0n;
     if (starter > 0n) {
       const drawn = await deps.drawStarter(row.payerId, starter);
@@ -193,6 +202,7 @@ async function credit(row: WalletMigration, ctx: Context, deps: WalletMigrationD
     if (!(err instanceof PlatformGrantError)) throw err;
     if (err.code === "refused" || err.code === "key_reused") return { result: await needsOperator(row, err.message, deps) };
     await deps.store.noteError(row.id, err.message);
+    if (err.code === "insufficient_promo") return { result: { status: "waiting", reason: "promo_short", until: null } };
     return { result: { status: "retry", detail: err.message } };
   }
 }
@@ -204,12 +214,12 @@ async function check(row: WalletMigration, ctx: Context, deps: WalletMigrationDe
     await deps.store.noteError(row.id, `wallet unreadable: ${wallet.detail}`);
     return { status: "retry", detail: wallet.detail };
   }
-  const paid = wallet.kind === "read" ? wallet.paidUsdMicros : 0n;
-  const pending = wallet.kind === "read" ? wallet.pendingUsdMicros : 0n;
-  if (paid !== row.paidUsdMicros || pending > 0n) {
+  const now = wallet.kind === "read" ? wallet : { paidUsdMicros: 0n, freeUsdMicros: 0n, pendingUsdMicros: 0n };
+  if (now.paidUsdMicros !== row.paidUsdMicros || now.freeUsdMicros !== row.freeUsdMicros || now.pendingUsdMicros > 0n) {
     return needsOperator(
       row,
-      `wallet_changed: ${row.paidUsdMicros} USD micros were moved, the wallet now holds ${paid} (${pending} pending)`,
+      `wallet_changed: ${row.paidUsdMicros} paid and ${row.freeUsdMicros} free USD micros were moved, the wallet now ` +
+        `holds ${now.paidUsdMicros} paid and ${now.freeUsdMicros} free (${now.pendingUsdMicros} pending)`,
       deps,
     );
   }
@@ -318,6 +328,7 @@ function migrationOf(row: Row): WalletMigration {
     status: row.status,
     quiescedAt: row.quiescedAt,
     paidUsdMicros: row.paidUsdMicros,
+    freeUsdMicros: row.freeUsdMicros,
     trialUsdMicros: row.trialUsdMicros,
     starterUsdMicros: row.starterUsdMicros,
     lastError: row.lastError,
@@ -441,6 +452,7 @@ export const defaultWalletMigrationDeps: WalletMigrationDeps = {
   ensureAccount: ensureBuilderAccount,
   move: (input) => moveIntoBuilderAccount(input),
   drawStarter: (payerId, amountUsdMicros) => drawPlatformPromo({ kind: "starter", payerId, amountUsdMicros }),
+  drawFree: (input) => drawPlatformPromo({ kind: "migration", ...input }),
   store: drizzleWalletMigrationStore,
   newId: randomUUID,
 };

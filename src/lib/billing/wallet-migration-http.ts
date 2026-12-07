@@ -18,6 +18,7 @@ function migrationJson(migration: WalletMigration) {
     status: migration.status,
     quiescedAt: migration.quiescedAt?.toISOString() ?? null,
     paidUsdMicros: micros(migration.paidUsdMicros),
+    freeUsdMicros: micros(migration.freeUsdMicros),
     trialUsdMicros: micros(migration.trialUsdMicros),
     starterUsdMicros: micros(migration.starterUsdMicros),
     lastError: migration.lastError,
@@ -29,7 +30,9 @@ function walletJson(wallet: OwnerWalletReading) {
   return {
     kind: wallet.kind,
     plan: wallet.plan,
+    balanceUsdMicros: wallet.balanceUsdMicros.toString(),
     paidUsdMicros: wallet.paidUsdMicros.toString(),
+    freeUsdMicros: wallet.freeUsdMicros.toString(),
     pendingUsdMicros: wallet.pendingUsdMicros.toString(),
     trialUsdMicros: wallet.trialUsdMicros.toString(),
   };

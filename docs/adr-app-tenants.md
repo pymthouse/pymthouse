@@ -118,16 +118,20 @@ since agents bill an owner wallet too.
   - **Quiet period.** The first applied call records when the payer's last spend path closed. The wallet is
     read only 15 minutes later, because authorities are cached, signer authorizations last a while and
     metering lags.
-  - **Snapshot, once.** The reading is frozen in the row: prepaid credit (Konnect `live`) and the Starter
-    trial left in the cycle. It comes from a reader that creates nothing in OpenMeter, which matters
+  - **Snapshot, once.** The reading is frozen in the row: the wallet's credit (Konnect `live`), split into
+    paid and free, and the Starter trial left in the cycle. Konnect keeps one balance and no remainder per
+    grant, so the split comes from the grants' sources (`pymthouse topup` and `pymthouse onramp` were paid
+    for; trial, manual, promo, plan_adjustment and anything unknown were not), with free credit taken as
+    spent first: paid is the balance up to what the payer paid in (owner decision, 2026-12-07). It comes from a reader that creates nothing in OpenMeter, which matters
     because the Konnect org is shared with production. Anything unreadable is retried, never counted as
     zero.
   - **Waits and refusals.** Credit still arriving (Konnect `pending`) waits. Owner Paid and a negative
     balance go to an operator.
-  - **Credit from the row.** Prepaid credit moves 1:1: the platform grant is funded, then the allocation,
-    under `migration-grant` and `migration-alloc` refs derived from the row. Then the starter credit is
-    drawn from promo.
-  - **Check.** The wallet is read again. If its credit changed after the snapshot (a payment pinned to
+  - **Credit from the row.** Paid credit moves 1:1: the platform grant is funded, then the allocation,
+    under `migration-grant` and `migration-alloc` refs derived from the row, because the platform holds
+    that money. Free credit is drawn from promo (`promo-alloc`, scope `migration`, 0062), then the starter
+    credit. When promo is short the move waits (`promo_short`) for an operator to fund it, then carries on.
+  - **Check.** The wallet is read again. If its paid or free credit changed after the snapshot (a payment pinned to
     OpenMeter that landed late), an operator decides.
   - **Voiding.** The Konnect credit grants are not voided: the API for that is not confirmed, and the old
     rail already refuses the payer's apps.
