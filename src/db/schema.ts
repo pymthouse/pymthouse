@@ -919,6 +919,25 @@ export const ownerWalletMigrations = pgTable(
   ],
 );
 
+/** An app's move from OpenMeter to the clearinghouse (0064): made when its authority flips to m4. */
+export const appMigrations = pgTable(
+  "app_migrations",
+  {
+    appId: text("app_id")
+      .primaryKey()
+      .references(() => developerApps.id, { onDelete: "cascade" }),
+    status: text("status").$type<"flipped" | "completed">().notNull(),
+    flippedAt: timestamp("flipped_at", { withTimezone: true }).notNull(),
+    livemode: boolean("livemode"),
+    subscriptionsCancelledAt: timestamp("subscriptions_cancelled_at", { withTimezone: true }),
+    lastError: text("last_error"),
+    createdBy: text("created_by").references(() => users.id),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("app_migrations_open").on(t.appId).where(sql`${t.status} = 'flipped'`)],
+);
+
 export const ownerSubscriptionTiers = pgTable(
   "owner_subscription_tiers",
   {
