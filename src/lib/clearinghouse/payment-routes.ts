@@ -532,12 +532,14 @@ async function ensureOwnerRoute(
  * OpenMeter apps get the legacy authority. M4 apps get the route's ids; an end
  * user without one is allotted one first, and refused before any charge (503)
  * while the router cannot allot. A test payment is refused before any charge
- * where it could not be credited (assertSandboxFunded).
+ * where it could not be credited (assertSandboxFunded). An owner's live payment
+ * with `fundsSandbox` pins the app's sandbox tenant (`sandbox_grant_funding`).
  */
 export async function prepaidPaymentMetadata(
   input: {
     app: string;
-    payer: { ownerUserId: string } | { externalUserId: string };
+    /** `fundsSandbox`: the owner pays for the app's sandbox grant, whatever the payment's plane. */
+    payer: { ownerUserId: string; fundsSandbox?: boolean } | { externalUserId: string };
     livemode: boolean;
     amountUsdMicros: bigint;
   },
@@ -549,8 +551,10 @@ export async function prepaidPaymentMetadata(
   }
   let pinned: PinnedRoute;
   if ("ownerUserId" in input.payer) {
-    const route = await ensureOwnerRoute(binding, input.payer.ownerUserId, input.livemode, deps);
-    pinned = { purpose: "developer_grant_funding", ...route, actorId: null, allocationId: null };
+    const crossPlane = input.payer.fundsSandbox === true && input.livemode;
+    const route = await ensureOwnerRoute(binding, input.payer.ownerUserId, crossPlane ? false : input.livemode, deps);
+    const purpose = crossPlane ? "sandbox_grant_funding" : "developer_grant_funding";
+    pinned = { purpose, ...route, actorId: null, allocationId: null };
   } else {
     const route = await deps.endUserRoute(binding, input.payer.externalUserId.trim(), input.livemode);
     pinned = { purpose: "end_user_prepaid", ...route };

@@ -13,7 +13,16 @@ import { and, eq, inArray, isNull, lt, lte, or } from "drizzle-orm";
 import { db } from "@/db/index";
 import { clearinghousePrepaidReceipts as receipts } from "@/db/schema";
 
-export type PrepaidPurpose = "end_user_prepaid" | "developer_grant_funding";
+/**
+ * `sandbox_grant_funding`: an owner's live payment for their app's sandbox grant (docs/adr-app-tenants.md,
+ * "Money"), the one payment that funds a plane other than its own.
+ */
+export type PrepaidPurpose = "end_user_prepaid" | "developer_grant_funding" | "sandbox_grant_funding";
+
+/** The plane of the tenant a payment funds: its own Stripe plane, except an owner's sandbox funding. */
+export function fundedLivemode(payment: { purpose: PrepaidPurpose; livemode: boolean }): boolean {
+  return payment.purpose === "sandbox_grant_funding" ? false : payment.livemode;
+}
 export type ReceiptState =
   | "received"
   | "grant_applied"

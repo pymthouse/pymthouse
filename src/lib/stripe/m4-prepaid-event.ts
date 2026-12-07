@@ -76,6 +76,9 @@ function assertCaptured(event: Loose, object: Loose, isIntent: boolean, paymentI
   return cents;
 }
 
+const OWNER_PURPOSES: ReadonlySet<unknown> = new Set<PrepaidPurpose>(["developer_grant_funding", "sandbox_grant_funding"]);
+const END_USER_PURPOSES: ReadonlySet<unknown> = new Set<PrepaidPurpose>(["end_user_prepaid"]);
+
 function recipientOf(meta: Loose): {
   ownerUserId: string | null;
   payerId: string;
@@ -90,8 +93,8 @@ function recipientOf(meta: Loose): {
   if (payerId !== field(meta[M4_METADATA.payerId], M4_METADATA.payerId)) {
     throw new InvalidPayment("Mismatched payment recipient");
   }
-  const purpose: PrepaidPurpose = ownerUserId ? "developer_grant_funding" : "end_user_prepaid";
-  if (meta[M4_METADATA.purpose] !== purpose) {
+  const purpose = meta[M4_METADATA.purpose];
+  if (!(ownerUserId ? OWNER_PURPOSES : END_USER_PURPOSES).has(purpose)) {
     throw new InvalidPayment("Payment purpose does not match its recipient");
   }
   const actorId = optional(meta[M4_METADATA.actorId], M4_METADATA.actorId);
@@ -100,7 +103,7 @@ function recipientOf(meta: Loose): {
   if (!ownerUserId && (!actorId || !allocationId)) {
     throw new InvalidPayment("End-user top-ups require a pinned allocation");
   }
-  return { ownerUserId, payerId, purpose, actorId, allocationId };
+  return { ownerUserId, payerId, purpose: purpose as PrepaidPurpose, actorId, allocationId };
 }
 
 export function parseM4Prepaid(raw: string, livemode: boolean): ParsedPrepaid | null {
@@ -130,6 +133,9 @@ export function parseM4Prepaid(raw: string, livemode: boolean): ParsedPrepaid | 
     throw new InvalidPayment("Paid and declared amounts differ");
   }
   const recipient = recipientOf(meta);
+  if (recipient.purpose === "sandbox_grant_funding" && !livemode) {
+    throw new InvalidPayment("Only a live payment funds a sandbox grant from another plane");
+  }
   const account = optional(event.account, "account");
 
   return {

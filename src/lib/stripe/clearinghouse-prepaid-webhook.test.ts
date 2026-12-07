@@ -278,3 +278,37 @@ test("a payment for an app deleted since checkout is held with no app, not dropp
     assert.equal(receipt?.appId, null, label);
   }
 });
+
+test("an owner's live payment for the sandbox grant funds the sandbox tenant, and nothing else", async () => {
+  const sandboxFunding = { ...ownerMeta, m4_purpose: "sandbox_grant_funding" };
+  const live = (raw: string) => raw.replace('"livemode":false', '"livemode":true');
+  const h = harness({ connectPlane: async () => null });
+  const deps: PrepaidWebhookDeps = {
+    loadBinding: async () => binding,
+    ownerDenial: async () => null,
+    connectPlane: async () => null,
+    isBuilderAccountApp: async () => false,
+    credit: creditDeps(h.store, h.m4.port, { now: new Date("2026-11-30T12:00:00Z") }),
+  };
+  const postLive = (meta: Record<string, unknown>, id: string) =>
+    handleClearinghousePrepaidEvent({ rawBody: live(piEvent(meta, { id }, null)), secretKind: "platform", livemode: true }, deps);
+
+  const funded = await postLive(sandboxFunding, "pi_sandbox");
+  assert.equal(funded?.body.credited, true);
+  assert.deepEqual(
+    h.m4.calls.map((c) => [c.op, c.tenantId, c.ref]),
+    [["fundGrant", ACTOR.tenantId, "owner-grant:v1:live:platform:pi_sandbox"]],
+  );
+  const toLive = await postLive({ ...sandboxFunding, m4_tenant_id: LIVE_TENANT }, "pi_forged");
+  assert.equal(toLive?.body.held, true, "never the live grant");
+  assert.equal(h.m4.calls.length, 1);
+
+  const sandbox = harness();
+  const refused = await sandbox.post(piEvent(sandboxFunding, {}, null), "platform");
+  assert.equal(refused?.status, 400, "a test payment cannot claim to fund across planes");
+  assert.equal(sandbox.m4.calls.length, 0);
+  assert.throws(
+    () => parseM4Prepaid(live(piEvent({ ...endUserMeta, m4_purpose: "sandbox_grant_funding" })), true),
+    InvalidPayment,
+  );
+});

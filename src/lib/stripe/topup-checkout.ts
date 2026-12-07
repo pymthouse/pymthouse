@@ -242,6 +242,8 @@ export async function createOwnerTopUpCheckoutSession(input: {
   cancelUrl?: string;
   /** Optional Stripe Idempotency-Key; generated when omitted. */
   idempotencyKey?: string;
+  /** Fund the app's sandbox grant (M4 apps), whatever the platform key's plane. */
+  fundsSandbox?: boolean;
 }): Promise<TopUpCheckoutResult> {
   const ownerUserId = input.ownerUserId.trim();
   const publicClientId = input.publicClientId.trim();
@@ -259,7 +261,7 @@ export async function createOwnerTopUpCheckoutSession(input: {
   // Owner top-ups run on the platform key; its mode is the payment's plane.
   const creditRouting = await prepaidPaymentMetadata({
     app: publicClientId,
-    payer: { ownerUserId },
+    payer: { ownerUserId, fundsSandbox: input.fundsSandbox },
     livemode: platform.livemode,
     amountUsdMicros: input.amountUsdMicros,
   });

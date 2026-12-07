@@ -82,8 +82,13 @@ a user's allocation in one of them.
     unallocated balance; a payment those funds no longer cover when it lands is held for an operator, who
     releases it once the owner has funded the grant. Staging sets
     `CLEARINGHOUSE_TEST_PAYMENTS_FUND_GRANTS=1`; `VERCEL_ENV=production` ignores it.
-  - **Still to build:** the owner funding an app's sandbox grant with a live payment, which is a payment on
-    one plane funding the other plane's grant.
+  - **Owner funding.** The app's owner funds its sandbox grant with
+    `POST /api/v1/apps/{id}/billing/sandbox-grant/top-up` (owner session, M4 apps), a Checkout on the platform
+    key. A live payment is the one payment that funds the other plane: its receipt purpose is
+    `sandbox_grant_funding` (0063), grant only, and every tenancy check uses the plane it funds
+    (`fundedLivemode`). Its ref keeps the payment's plane (`owner-grant:v1:live:platform:<pi>`). On staging
+    the platform key is in test mode, so the owner's test payment funds the sandbox grant directly under the
+    staging setting.
 - **Platform promo.** The PymtHouse admin manages promotional money in the platform default app's grant
   (owner decision, 2026-12-06).
   - **Funding.** The admin funds it from the platform's own money, with no payment

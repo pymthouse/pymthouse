@@ -468,3 +468,19 @@ test("where test payments fund no grant, a sandbox checkout needs the owner's fu
     "a live payment needs no owner funds",
   );
 });
+
+test("an owner's live payment for the sandbox grant pins the app's sandbox tenant", async () => {
+  const arranged = deps();
+  const checkout = checkoutOf(arranged);
+  const meta = await prepaidPaymentMetadata(
+    { app: "app_public", payer: { ownerUserId: "owner_1", fundsSandbox: true }, livemode: true, amountUsdMicros: 5_000_000n },
+    checkout,
+  );
+  assert.equal(meta.m4_tenant_id, SANDBOX_TENANT);
+  assert.equal(meta.m4_purpose, "sandbox_grant_funding");
+  const plain = await prepaidPaymentMetadata(
+    { app: "app_public", payer: { ownerUserId: "owner_1" }, livemode: true, amountUsdMicros: 5_000_000n },
+    checkout,
+  );
+  assert.deepEqual([plain.m4_tenant_id, plain.m4_purpose], [ACTOR.tenantId, "developer_grant_funding"]);
+});
