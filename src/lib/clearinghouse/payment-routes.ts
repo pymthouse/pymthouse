@@ -27,6 +27,7 @@ import {
 import { isRetiredOwnerActor } from "@/lib/clearinghouse/actors";
 import { m4Client, type M4Port } from "@/lib/clearinghouse/m4-client";
 import { testPaymentsFundGrants } from "@/lib/clearinghouse/test-funding";
+import { walletMoveStarted } from "@/lib/clearinghouse/wallet-move-state";
 import { allotEndUser, EndUserAlreadyAllotted, type EndUserAllocation } from "@/lib/clearinghouse/end-user-allocations";
 import { AppTenantError, ensureAppTenant, type TenantApp } from "@/lib/clearinghouse/app-tenants";
 import {
@@ -59,7 +60,8 @@ export type PaymentRouteErrorCode =
   | "tenant_rebound"
   | "clearinghouse_unavailable"
   | "sandbox_funds_short"
-  | "test_payment_funds_no_grant";
+  | "test_payment_funds_no_grant"
+  | "wallet_moved";
 
 const STATUS: Record<PaymentRouteErrorCode, number> = {
   app_not_found: 404,
@@ -73,6 +75,7 @@ const STATUS: Record<PaymentRouteErrorCode, number> = {
   clearinghouse_unavailable: 503,
   sandbox_funds_short: 409,
   test_payment_funds_no_grant: 409,
+  wallet_moved: 409,
 };
 
 export class PaymentRouteError extends Error {
@@ -457,6 +460,8 @@ export type CheckoutRouteDeps = {
   unallocated: (tenantId: string) => Promise<bigint | null>;
   /** Whether a test-mode payment may fund a grant (staging only). */
   testPaymentsFundGrants: () => boolean;
+  /** Whether the owner's OpenMeter wallet has started moving to their builder account. */
+  walletMoveStarted: (ownerUserId: string) => Promise<boolean>;
 };
 
 const defaultCheckoutDeps: CheckoutRouteDeps = {
@@ -469,6 +474,7 @@ const defaultCheckoutDeps: CheckoutRouteDeps = {
     return grant.kind === "applied" ? grant.value.unallocatedUsdMicros : null;
   },
   testPaymentsFundGrants: () => testPaymentsFundGrants(),
+  walletMoveStarted,
 };
 
 /**
@@ -550,6 +556,13 @@ export async function prepaidPaymentMetadata(
 ): Promise<Record<string, string>> {
   const binding = await deps.loadBinding(input.app);
   if (binding?.authority !== "m4") {
+    // The wallet's figures are frozen once its move starts: credit landing there now would be stranded.
+    if ("ownerUserId" in input.payer && (await deps.walletMoveStarted(input.payer.ownerUserId))) {
+      throw new PaymentRouteError(
+        "wallet_moved",
+        "Your wallet is moving to your builder account: top up your builder account instead",
+      );
+    }
     return openMeterPrepaidMetadata();
   }
   let pinned: PinnedRoute;

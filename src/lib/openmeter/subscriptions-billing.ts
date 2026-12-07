@@ -52,6 +52,7 @@ import {
   pickOccupyingCanceledSubscription,
   reactivateOccupyingCanceledSubscription,
 } from "./subscription-state";
+import { assertOpenMeterBalanceApp } from "@/lib/clearinghouse/authority";
 import {
   recordAppUserPaymentMethodCheckout,
   resolveAppUserCheckoutReturnUrl,
@@ -83,6 +84,9 @@ function parsePlanPriceAmount(raw: string | null | undefined): number {
   const n = Number.parseFloat(String(raw ?? "0").trim() || "0");
   return Number.isFinite(n) ? n : 0;
 }
+
+/** Why an app on the clearinghouse refuses a plan checkout or change. */
+const PLANS_NOT_SOLD_ON_M4 = "its users top up their own balance there, and OpenMeter plans are no longer sold";
 
 /** True when the plan bills a flat subscription fee that needs a payment method. */
 export function planRequiresPaymentMethod(plan: {
@@ -828,6 +832,7 @@ export async function createPaymentMethodCheckoutIfNeededForPlanChange(input: {
 export async function createEndUserCheckout(
   input: EndUserCheckoutInput,
 ): Promise<CheckoutResult> {
+  await assertOpenMeterBalanceApp(input.clientId, PLANS_NOT_SOLD_ON_M4);
   await assertAppUserRetailBillingSubject({
     clientId: input.clientId,
     externalUserId: input.externalUserId,
@@ -959,6 +964,7 @@ export async function changeAppUserSubscriptionPlan(input: {
   successUrl?: string;
   cancelUrl?: string;
 }): Promise<ChangeAppUserSubscriptionPlanResult> {
+  await assertOpenMeterBalanceApp(input.clientId, PLANS_NOT_SOLD_ON_M4);
   await assertAppUserRetailBillingSubject({
     clientId: input.clientId,
     externalUserId: input.externalUserId,

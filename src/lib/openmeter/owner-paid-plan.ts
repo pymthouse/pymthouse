@@ -1,6 +1,7 @@
 import type { OpenMeter } from "@openmeter/sdk";
 
 import { createAsyncTtlCache, resolveCacheTtlSeconds } from "@/lib/async-ttl-cache";
+import { walletMoveStarted } from "@/lib/clearinghouse/wallet-move-state";
 import {
   ensureDefaultOwnerPaidTierRow,
   getOwnerSubscriptionTierByKey,
@@ -382,7 +383,8 @@ export class OwnerPaidUpgradeError extends Error {
     | "tier_unavailable"
     | "upgrade_in_progress"
     | "upgrade_failed"
-    | "subscription_conflict";
+    | "subscription_conflict"
+    | "wallet_moved";
 
   constructor(
     code: OwnerPaidUpgradeError["code"],
@@ -553,6 +555,13 @@ export async function upgradeOwnerToPaidPlan(input: {
   hintOpenMeterSubscriptionId?: string | null;
 }): Promise<OwnerPaidUpgradeResult> {
   assertUpgradeConfirm(input.confirm);
+  // Before anything else is read: the move, not OpenMeter, decides this.
+  if (await walletMoveStarted(input.ownerUserId)) {
+    throw new OwnerPaidUpgradeError(
+      "wallet_moved",
+      "Your wallet is moving to your builder account, where usage is paid from your balance: plans are no longer sold",
+    );
+  }
   assertHostedOpenMeterConfigured();
 
   const ownerUserId = input.ownerUserId.trim();

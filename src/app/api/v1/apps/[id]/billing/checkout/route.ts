@@ -6,6 +6,8 @@ import { getAuthorizedProviderApp, getProviderApp } from "@/lib/provider-apps";
 import { AppUserOwnerWalletMutationError } from "@/lib/openmeter/billing-identity";
 import { describeOpenMeterError } from "@/lib/openmeter/plan-errors";
 import { createEndUserCheckout } from "@/lib/openmeter/subscriptions-billing";
+import { m4BalanceAppErrorProblem } from "@/lib/billing/m4-balance-problem";
+import { M4BalanceAppError } from "@/lib/clearinghouse/authority";
 
 async function resolveCheckoutApp(clientId: string, request: NextRequest) {
   const clientAuth = await authenticateAppClient(request);
@@ -52,6 +54,7 @@ async function runSellGate(appId: string): Promise<NextResponse | null> {
 }
 
 function checkoutErrorResponse(err: unknown): NextResponse {
+  if (err instanceof M4BalanceAppError) return m4BalanceAppErrorProblem(err);
   if (err instanceof AppUserOwnerWalletMutationError) {
     return NextResponse.json(
       { error: err.message, code: err.code },

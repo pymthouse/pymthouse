@@ -6,7 +6,8 @@ export type OwnerPaidUpgradeErrorCode =
   | "tier_unavailable"
   | "upgrade_in_progress"
   | "upgrade_failed"
-  | "subscription_conflict";
+  | "subscription_conflict"
+  | "wallet_moved";
 
 /** Map Owner Paid upgrade error codes to HTTP status codes. */
 export function ownerPaidUpgradeHttpStatus(
@@ -21,6 +22,7 @@ export function ownerPaidUpgradeHttpStatus(
       return 404;
     case "upgrade_in_progress":
     case "subscription_conflict":
+    case "wallet_moved":
       return 409;
     case "confirm_required":
     case "tier_unavailable":

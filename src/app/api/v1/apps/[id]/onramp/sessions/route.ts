@@ -3,6 +3,8 @@ import { getAdminUser } from "@/lib/admin-auth";
 import { getAuthorizedProviderApp } from "@/lib/provider-apps";
 import { createOnRampSession } from "@/lib/onramp/sessions";
 import { SANDBOX_ONRAMP_USD_AMOUNT } from "@/lib/onramp/amount";
+import { m4BalanceAppErrorProblem } from "@/lib/billing/m4-balance-problem";
+import { M4BalanceAppError } from "@/lib/clearinghouse/authority";
 
 /**
  * MoonPay / Turnkey prepaid on-ramp — platform-admin only (signer refill tooling).
@@ -72,6 +74,7 @@ export async function POST(
       fiatAmount,
     });
   } catch (error) {
+    if (error instanceof M4BalanceAppError) return m4BalanceAppErrorProblem(error);
     const message = error instanceof Error ? error.message : "Failed to create on-ramp session";
     console.error("[onramp/sessions] create failed:", error);
     if (

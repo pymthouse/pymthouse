@@ -1,4 +1,5 @@
 import { resolveOwnerStarterIncludedUsdMicros } from "@/lib/billing/owner-billing-config";
+import { walletMoveStarted } from "@/lib/clearinghouse/wallet-move-state";
 import { getHostedAdminClient, isHostedAdminClientAvailable } from "./admin-client";
 import { ensureOwnerCustomer, listOwnedPublicClientIds } from "./customers";
 import {
@@ -271,7 +272,8 @@ export type OwnerPaidResumeErrorCode =
   | "confirm_required"
   | "openmeter_unavailable"
   | "nothing_to_resume"
-  | "resume_failed";
+  | "resume_failed"
+  | "wallet_moved";
 
 export class OwnerPaidResumeError extends Error {
   readonly code: OwnerPaidResumeErrorCode;
@@ -355,6 +357,12 @@ export async function resumeOwnerPaidAfterScheduledDowngrade(input: {
       "ownerUserId is required",
     );
   }
+  if (await walletMoveStarted(ownerUserId)) {
+    throw new OwnerPaidResumeError(
+      "wallet_moved",
+      "Your wallet is moving to your builder account, where usage is paid from your balance: plans are no longer kept",
+    );
+  }
 
   const client = getHostedAdminClient();
   const publicClientIds = await listOwnedPublicClientIds(ownerUserId);
@@ -419,6 +427,8 @@ export function ownerPaidResumeHttpStatus(code: OwnerPaidResumeErrorCode): numbe
       return 404;
     case "confirm_required":
       return 400;
+    case "wallet_moved":
+      return 409;
     default:
       return 502;
   }

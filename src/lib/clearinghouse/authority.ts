@@ -150,18 +150,22 @@ export async function isM4BalanceApp(appOrClientId: string): Promise<boolean> {
 /** A legacy OpenMeter credit path was asked to fund an app whose balance lives in M4. */
 export class M4BalanceAppError extends Error {
   readonly code = "m4_balance_authority";
-  constructor(appOrClientId: string) {
+  /** `refused` names what was refused and why; by default, an OpenMeter credit grant. */
+  constructor(appOrClientId: string, refused?: string) {
     super(
       `App ${appOrClientId} keeps its prepaid balance in the M4 clearinghouse; ` +
-        "OpenMeter credit grants would not be spendable there",
+        (refused ?? "OpenMeter credit grants would not be spendable there"),
     );
   }
 }
 
-/** Guard for legacy grant paths (admin grants, on-ramp settlement). */
-export async function assertOpenMeterBalanceApp(appOrClientId: string): Promise<void> {
+/**
+ * Guard for legacy OpenMeter money-in paths: admin grants, the on-ramp, and plan checkouts and changes,
+ * which an app on the clearinghouse no longer takes (its users top up their allocations instead).
+ */
+export async function assertOpenMeterBalanceApp(appOrClientId: string, refused?: string): Promise<void> {
   if (await isM4BalanceApp(appOrClientId)) {
-    throw new M4BalanceAppError(appOrClientId);
+    throw new M4BalanceAppError(appOrClientId, refused);
   }
 }
 
