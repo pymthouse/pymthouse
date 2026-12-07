@@ -79,6 +79,8 @@ type Arranged = ReturnType<typeof deps>;
  */
 /** The sandbox grant's unallocated balance and staging's setting, as `checkoutOf` reads them. */
 let unallocated: bigint | null = 0n;
+/** Owners whose OpenMeter wallet move has started. */
+const movingOwners = new Set<string>();
 let testPaymentsFund = true;
 
 function checkoutOf(a: Arranged, made: string[] = [], allotted: string[] = []): CheckoutRouteDeps {
@@ -107,6 +109,7 @@ function checkoutOf(a: Arranged, made: string[] = [], allotted: string[] = []): 
     endUserRoute: (binding, externalUserId, livemode) => ensureEndUserRoute(binding, externalUserId, livemode, routeDeps),
     unallocated: async () => unallocated,
     testPaymentsFundGrants: () => testPaymentsFund,
+    walletMoveStarted: async (ownerUserId) => movingOwners.has(ownerUserId),
   };
 }
 
@@ -504,4 +507,17 @@ test("an end user the worker will never allot is refused at checkout as already 
   ).catch((e) => e);
   assert.ok(err instanceof PaymentRouteError && err.code === "already_allotted" && err.status === 409);
   assert.equal(arranged.repository.rows.size, 0);
+});
+
+test("an owner's OpenMeter top-up is refused once their wallet has started moving", async (t) => {
+  const arranged = deps();
+  const checkout: CheckoutRouteDeps = { ...checkoutOf(arranged), loadBinding: async () => null };
+  const input = { app: "app_om", payer: { ownerUserId: "owner_1" }, livemode: true, amountUsdMicros: 5_000_000n };
+  assert.equal((await prepaidPaymentMetadata(input, checkout)).pymthouse_credit_authority, "openmeter");
+  movingOwners.add("owner_1");
+  t.after(() => movingOwners.delete("owner_1"));
+  const err = await prepaidPaymentMetadata(input, checkout).catch((e) => e);
+  assert.ok(err instanceof PaymentRouteError && err.code === "wallet_moved" && err.status === 409);
+  const endUser = await prepaidPaymentMetadata({ ...input, payer: { externalUserId: "owner_1" } }, checkout);
+  assert.equal(endUser.pymthouse_credit_authority, "openmeter", "an end user's own top-up is not the owner's wallet");
 });

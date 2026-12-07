@@ -2,6 +2,7 @@ import { and, eq } from "drizzle-orm";
 
 import { db } from "@/db/index";
 import { plans } from "@/db/schema";
+import { assertOpenMeterBalanceApp } from "@/lib/clearinghouse/authority";
 import { getOrCreateStarterPlan } from "@/lib/starter-default-plan";
 import { planDisplayNameWithStarter } from "@/lib/starter-default-plan-display";
 import { getHostedAdminClient, isHostedAdminClientAvailable } from "./admin-client";
@@ -802,6 +803,8 @@ export async function resumeAppUserSubscription(input: {
   } catch (err) {
     mapOwnerWalletMutationError(err, AppUserSubscriptionResumeError);
   }
+  // Keeping a plan would charge another period on a rail the app has left.
+  await assertOpenMeterBalanceApp(clientId, "its users' OpenMeter plans end at the move and cannot be kept");
 
   if (!isHostedAdminClientAvailable()) {
     throw new AppUserSubscriptionResumeError(

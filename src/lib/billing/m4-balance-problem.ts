@@ -1,5 +1,15 @@
 import { NextResponse } from "next/server";
 
+import type { M4BalanceAppError } from "@/lib/clearinghouse/authority";
+
+/** 409 for an OpenMeter money-in path an app on the M4 clearinghouse no longer takes, in the refusal's words. */
+export function m4BalanceAppErrorProblem(err: M4BalanceAppError): NextResponse {
+  return NextResponse.json(
+    { status: 409, code: err.code, error: err.message },
+    { status: 409, headers: { "Content-Type": "application/problem+json" } },
+  );
+}
+
 /**
  * 409 for a legacy OpenMeter credit grant aimed at an app whose prepaid
  * balance lives in the M4 clearinghouse (`balance_authority = m4`).

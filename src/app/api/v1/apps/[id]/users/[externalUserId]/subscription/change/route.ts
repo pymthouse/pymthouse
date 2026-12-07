@@ -11,6 +11,8 @@ import { authorizeAppForBilling } from "@/lib/billing/app-auth";
 import { AppUserOwnerWalletMutationError } from "@/lib/openmeter/billing-identity";
 import { changeAppUserSubscriptionPlan } from "@/lib/openmeter/subscriptions-billing";
 import type { SubscriptionChangeTiming } from "@/lib/openmeter/konnect-subscriptions";
+import { m4BalanceAppErrorProblem } from "@/lib/billing/m4-balance-problem";
+import { M4BalanceAppError } from "@/lib/clearinghouse/authority";
 
 function parseTiming(raw: unknown): SubscriptionChangeTiming | undefined {
   if (raw === undefined || raw === null || raw === "") {
@@ -57,6 +59,7 @@ async function runSellGate(
 }
 
 function subscriptionChangeErrorResponse(err: unknown): NextResponse {
+  if (err instanceof M4BalanceAppError) return m4BalanceAppErrorProblem(err);
   if (err instanceof AppUserOwnerWalletMutationError) {
     return NextResponse.json(
       { error: err.message, code: err.code },

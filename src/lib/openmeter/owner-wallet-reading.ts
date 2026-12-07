@@ -10,6 +10,7 @@
 import { calendarMonthBoundsUtc } from "@/lib/billing-utils";
 import { getHostedAdminClient, isHostedAdminClientAvailable } from "@/lib/openmeter/admin-client";
 import { getHostedOpenMeterUrl } from "@/lib/openmeter/constants";
+import { findKonnectCustomerId } from "@/lib/openmeter/konnect-customer-lookup";
 import { buildOwnerCustomerKey, buildOwnerMeterSubjects } from "@/lib/openmeter/customer-key";
 import {
   decimalDollarsToUsdMicros,
@@ -144,25 +145,6 @@ export function ownerWalletReader(source: OwnerWalletSource): OwnerWalletReader 
       return { kind: "unreadable", detail: errorText(err) };
     }
   };
-}
-
-const CUSTOMER_PAGE_SIZE = 100;
-const CUSTOMER_PAGE_LIMIT = 20;
-
-/**
- * Konnect's `key` filter is a case-insensitive partial match, and an owner's compound keys contain their id,
- * so every page is searched for the exact key. Never "no customer" on a page it did not see.
- */
-async function findKonnectCustomerId(customerKey: string): Promise<string | null> {
-  const client = getHostedAdminClient();
-  for (let page = 1; page <= CUSTOMER_PAGE_LIMIT; page++) {
-    const listed = await client.customers.list({ key: customerKey, page, pageSize: CUSTOMER_PAGE_SIZE });
-    const items = listed?.items ?? [];
-    const exact = items.find((item) => item.key === customerKey);
-    if (exact) return exact.id;
-    if (items.length < CUSTOMER_PAGE_SIZE) return null;
-  }
-  throw new Error(`More than ${CUSTOMER_PAGE_LIMIT * CUSTOMER_PAGE_SIZE} customers match ${customerKey}`);
 }
 
 const konnectOwnerWalletSource: OwnerWalletSource = {

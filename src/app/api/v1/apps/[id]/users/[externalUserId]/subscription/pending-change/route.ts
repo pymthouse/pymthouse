@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 
 import { authorizeAppForBilling } from "@/lib/billing/app-auth";
+import { m4BalanceAppErrorProblem } from "@/lib/billing/m4-balance-problem";
+import { M4BalanceAppError } from "@/lib/clearinghouse/authority";
 import {
   readConfirmFlag,
   readJsonObject,
@@ -45,6 +47,7 @@ export async function DELETE(
     });
     return NextResponse.json(result);
   } catch (err) {
+    if (err instanceof M4BalanceAppError) return m4BalanceAppErrorProblem(err);
     if (err instanceof AppUserSubscriptionResumeError) {
       return NextResponse.json(
         { error: err.message, code: err.code },

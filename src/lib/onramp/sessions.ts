@@ -78,6 +78,8 @@ export async function createOnRampSession(input: {
   onRampTransactionId: string;
 }> {
   const clientId = input.clientId.trim();
+  // Before any deposit is arranged: settling it would be refused, and the money stranded.
+  await assertOpenMeterBalanceApp(clientId, "an on-ramp deposit would not be spendable there");
   const externalUserId = input.externalUserId.trim();
   const depositWalletAddress = input.depositWalletAddress.trim();
   const onRampTransactionId = input.onRampTransactionId.trim();

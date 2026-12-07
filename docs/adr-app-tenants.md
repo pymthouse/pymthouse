@@ -107,7 +107,7 @@ a user's allocation in one of them.
   - **The rule.** Promo draws never exceed what was funded. A payer's own top-up passes through the same
     grant's unallotted balance on its way to their allocation, so a draw is reserved against the promo
     funded, not against the grant's unallotted figure.
-- **Subscriptions are disabled for M4 apps; top-up only**, auto-top-up included. A plan can come back as a
+- **Subscriptions are disabled for M4 apps; top-up only**, auto-top-up included ("Moving an app" below). A plan can come back as a
   recurring top-up whose credit rolls over. An allowance that expires each period needs the clearinghouse to
   return part of an allocation to its grant; it can only revoke a whole allocation, which returns everything
   unspent, once. Usage billed in arrears needs credit beyond the prepaid balance (unified plan PR 8).
@@ -161,8 +161,49 @@ since agents bill an owner wallet too.
   - `POST …/platform/wallets/{payerId}/migrate`: a dry run, or `{"apply": true}`.
   - `POST …/platform/wallets/migrate`: a batch of 20, paged by `?after=`. One payer's failure is that
     payer's `retry`, never the page's.
-- **Apps.** An app moves on its own (4c), before its owner's wallet: preflight refuses a payer while any app
-  they own is still on OpenMeter.
+- **Apps.** An app moves on its own ("Moving an app", below), before its owner's wallet: preflight refuses a
+  payer while any app they own is still on OpenMeter.
+
+## Moving an app (0064)
+
+Existing users move without operator scripts (owner decision, 2026-12-07): each app is flipped once, and
+everything after the flip is carried on by the system. This is one app's part. The platform default app
+moves by the owner wallet moves above, and its flip waits on the signer cutover.
+
+- **Flip.** The app's balance authority becomes m4 (`setAppBalanceBinding`). From then:
+  - the old signer refuses the app at every OpenMeter balance (`signing_moved`), so its users' OpenMeter
+    balances stop changing;
+  - every OpenMeter money-in path refuses it with 409 `m4_balance_authority`: plan checkouts and plan
+    changes, the on-ramp, and admin grants. One-off top-ups, auto top-up included, are already routed to
+    the clearinghouse by the app's authority. Payments created before the flip still credit OpenMeter when
+    they land.
+  - One row per app (`app_migrations`) records `flipped_at`, after the flip took effect. App users' quiet
+    period starts there.
+- **Plans.** A merchant app's users' OpenMeter plans end (`end-app-user-plans.ts`), so no new period is
+  charged: a plan not yet started is deleted, and a live paid plan is cancelled at the end of its period.
+  Starter plans charge nothing and are left. Users of an app billed to its owner cannot hold plans.
+  - **Finding them.** The customer registry (`billing_customers`) is written best-effort, and in production
+    neither it nor the app's users list covers everyone. So the move takes the registry's end-user customers
+    for the app, and also looks up every key a user of the app can have: `eu_`, `sbx_eu_` and the legacy
+    `clientId:externalUserId`.
+  - **Nothing is made.** Lookups are by exact key, and the app's Starter plan is read, never created,
+    because the Konnect org is shared by staging and production. A customer OpenMeter cannot answer for
+    leaves the step to the next run, which repeats it safely; `last_error` says which.
+  - **Resuming is refused.** Keeping a cancelled plan would charge again, so a resume for an app on the
+    clearinghouse is refused (409 `m4_balance_authority`).
+  - **Consequence.** Usage included in a plan's current period cannot be spent after the flip: the old
+    signer refuses the app. Merchant free credit is dropped (owner decision), and included usage is
+    treated the same way.
+- **Not in production yet.** No production app is flipped with `apply` until its users' balances move too
+  (the next step): until then a flipped app's users would hold $0 in their allocations.
+- **Owners stop paying into a moving wallet.** Once an owner's wallet move has started, an Owner Paid
+  upgrade or resume and an owner's OpenMeter top-up are refused with 409 `wallet_moved`: the wallet's
+  figures are frozen, so new money there would be stranded.
+- **Routes.**
+  - `POST /api/v1/admin/billing/apps/{appId}/migrate`: a dry run (how many customers' plans it would end),
+    or `{"apply": true}`.
+  - `POST /api/v1/admin/billing/apps/migrate`: carries on with a page of 10 flipped apps with a step left,
+    paged by `?after=`. One app's failure is that app's `retry`, never the page's.
 
 ## Migration (0058)
 

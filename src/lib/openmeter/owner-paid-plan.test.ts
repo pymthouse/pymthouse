@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { __setWalletMoveStartedForTests } from "@/lib/clearinghouse/wallet-move-state";
+
 import {
   ensureOwnerPaidPlanSynced,
   isKonnectScheduledChangeForbidden,
@@ -12,6 +14,10 @@ import {
   upgradeOwnerToPaidPlan,
   OwnerPaidUpgradeError,
 } from "@/lib/openmeter/owner-paid-plan";
+
+/** No database here: no owner's wallet is moving unless a test says so. */
+const noWalletMoving = async () => false;
+__setWalletMoveStartedForTests(noWalletMoving);
 
 test("pickLiveOwnerWalletSubscription ignores scheduled-only wallets", () => {
   const listed = [
@@ -148,5 +154,18 @@ test("ownerPaidTierPlanMatchesPublished requires fee and included parity", () =>
       publishedFee: null,
     }),
     false,
+  );
+});
+
+test("upgradeOwnerToPaidPlan refuses an owner whose wallet has started moving", async (t) => {
+  __setWalletMoveStartedForTests(async (payerId) => payerId === "user_moving");
+  t.after(() => __setWalletMoveStartedForTests(noWalletMoving));
+  await assert.rejects(
+    () => upgradeOwnerToPaidPlan({ ownerUserId: "user_moving", confirm: true }),
+    (err: unknown) => err instanceof OwnerPaidUpgradeError && err.code === "wallet_moved",
+  );
+  await assert.rejects(
+    () => upgradeOwnerToPaidPlan({ ownerUserId: "user_staying", confirm: true }),
+    (err: unknown) => err instanceof OwnerPaidUpgradeError && err.code === "openmeter_unavailable",
   );
 });
