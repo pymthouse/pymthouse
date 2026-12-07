@@ -38,7 +38,6 @@ import { moveIntoAppAllocation, PlatformGrantError, type CreditMove } from "@/li
 import { DEFAULT_QUIET_MS } from "@/lib/clearinghouse/wallet-migration";
 import { readAppUserWallet, type AppUserWalletReader, type AppUserWalletReading } from "@/lib/openmeter/app-user-wallet-reading";
 import { buildEndUserCustomerKey, buildOpenMeterCustomerKey } from "@/lib/openmeter/customer-key";
-import { sanitizeForLog } from "@/lib/sanitize-for-log";
 
 export type AppUserBalanceMigrationStatus = "enrolled" | "snapshotted" | "completed" | "needs_operator";
 
