@@ -92,6 +92,14 @@ A refusal is kept for 30 s. A failure to reach PymtHouse answers 503 and is not 
 against `builderCore.ref` by `.github/workflows/engine-parts.yml`
 (`cd deploy/builder/engine && pytest`, with builder-core installed).
 
+**OpenAI routes on the worker.** With `LPB_OPENAI_MODELS` set, the worker serves `GET /v1/models`,
+`POST /v1/chat/completions` and `POST /v1/completions`, each request a paid job on the app its model names.
+Replies stream as they arrive and keep tool calls. Unset, those routes do not exist (404).
+
+| Variable | Value |
+|---|---|
+| `LPB_OPENAI_MODELS` | `model=app` pairs separated by commas, the model being the name the runner serves: `Qwen4-35B-A3B=blueclaw/chat/qwen4-35b-a3b` in both environments. Not a secret. `LPB_OPENAI_APP` (one app for every model) is the alternative; set one, not both |
+
 **Signer key.** The signer keeps PymtHouse's Turnkey automation.
 - At each start, `signer-turnkey-bootstrap` exports the wallet account into a keystore under
   `/run/signer-key`, never the volume. The keystore is encrypted with a password made for that start.
