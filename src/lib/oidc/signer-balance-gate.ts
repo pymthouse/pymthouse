@@ -224,12 +224,11 @@ export function buildSignerBalanceCheck(): BalanceCheck | undefined {
   // Soft-negative may still allow past prepaid $0 when overage-eligible;
   // scheduleInvoiceTrigger raises OM gathering mid-cycle asynchronously.
   return async function checkBalance(ctx) {
+    await refuseMovedSigning(ctx.identity);
     const balance = await readSpendableBalance(cache, ctx.identity);
     if (balance >= MIN_BALANCE_USD_MICROS) {
       return authorize();
     }
-
-    await refuseM4BalanceApp(ctx.identity);
 
     const lookupSubject = signerSpendableLookupSubject(ctx.identity.usage_subject);
     const topUp = await autoTopUpBeforeOverage(ctx.identity, lookupSubject);
@@ -297,11 +296,12 @@ async function readSpendableBalance(
 }
 
 /**
- * M4 apps: prepaid payments fund the clearinghouse, never this OpenMeter
- * balance, so auto-top-up would recharge the card on every request and
- * overage would extend credit M4 never sees. Deny instead.
+ * M4 apps: their balance is in the clearinghouse and their work runs through
+ * the worker, never this signer. Deny at every OpenMeter balance, before it is
+ * read: a positive one would otherwise stay spendable after the app moved, and
+ * auto-top-up or overage would charge for credit M4 never sees.
  */
-async function refuseM4BalanceApp(identity: UsageIdentity): Promise<void> {
+async function refuseMovedSigning(identity: UsageIdentity): Promise<void> {
   let m4App: boolean;
   try {
     m4App = await isM4BalanceApp(identity.client_id);
@@ -313,7 +313,7 @@ async function refuseM4BalanceApp(identity: UsageIdentity): Promise<void> {
     throw billingUnavailable("billing balance lookup failed");
   }
   if (m4App) {
-    throw insufficientBalance("overage_not_available");
+    throw insufficientBalance("signing_moved");
   }
 }
 

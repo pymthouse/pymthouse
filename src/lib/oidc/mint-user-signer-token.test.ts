@@ -6,11 +6,12 @@ import { __setTryAutoTopUpIfEnabledForTests } from "@/lib/stripe/auto-topup";
 
 import {
   enforceMintAllowanceGate,
-  enforceMintSpendable,
   isM2mOwnerSignJobRequest,
   isMintUserSignerTokenRequest,
   mintAllowanceGateDecision,
+  mintSignerJwtForExternalUser,
   MintUserSignerTokenError,
+  refuseMovedSigning,
 } from "./mint-user-signer-token";
 
 function params(entries: Record<string, string>): URLSearchParams {
@@ -259,14 +260,38 @@ function withHostedOpenMeter(t: test.TestContext) {
   process.env.OPENMETER_TEST_LIVE = "1";
 }
 
-const zeroAllowance = {
-  hasAccess: true,
-  balanceUsdMicros: "0",
-  consumedUsdMicros: "0",
-  lifetimeGrantedUsdMicros: "0",
-};
+test("refuseMovedSigning refuses an M4 app with a pointer to the worker", async (t) => {
+  withHostedOpenMeter(t);
+  __setBalanceAuthorityForTests(async () => "m4");
+  await assert.rejects(
+    refuseMovedSigning("app_m4"),
+    (err: unknown) =>
+      err instanceof MintUserSignerTokenError &&
+      err.status === 409 &&
+      err.code === "signing_moved" &&
+      err.reason === "signing_moved" &&
+      /router token/.test(err.message),
+  );
+});
 
-test("enforceMintSpendable never auto-tops-up an M4 app and refuses at zero", async (t) => {
+test("refuseMovedSigning lets an OpenMeter app through", async (t) => {
+  withHostedOpenMeter(t);
+  __setBalanceAuthorityForTests(async () => "openmeter");
+  await refuseMovedSigning("app_om");
+});
+
+test("refuseMovedSigning fails closed with 503 when the authority cannot be read", async (t) => {
+  withHostedOpenMeter(t);
+  __setBalanceAuthorityForTests(async () => {
+    throw new Error("db down");
+  });
+  await assert.rejects(
+    refuseMovedSigning("app_m4"),
+    (err: unknown) => err instanceof MintUserSignerTokenError && err.status === 503,
+  );
+});
+
+test("mintSignerJwtForExternalUser refuses an M4 app before anything is provisioned", async (t) => {
   withHostedOpenMeter(t);
   __setBalanceAuthorityForTests(async () => "m4");
   let topUpCalls = 0;
@@ -275,37 +300,9 @@ test("enforceMintSpendable never auto-tops-up an M4 app and refuses at zero", as
     return { status: "charged", paymentIntentId: "pi_never", grantedUsdMicros: "10000000" };
   });
   await assert.rejects(
-    enforceMintSpendable({
-      publicClientId: "app_m4",
-      provisionExternalUserId: "user_1",
-      identity: {} as Parameters<typeof enforceMintSpendable>[0]["identity"],
-      allowance: zeroAllowance,
-      gateSubject: "eu_user_1",
-    }),
-    (err: unknown) => err instanceof MintUserSignerTokenError && err.status === 402,
+    mintSignerJwtForExternalUser({ publicClientId: "app_m4", developerAppId: "dev_m4", externalUserId: "user_1" }),
+    (err: unknown) => err instanceof MintUserSignerTokenError && err.code === "signing_moved",
   );
   assert.equal(topUpCalls, 0);
 });
 
-test("enforceMintSpendable fails closed with 503 when the authority cannot be read", async (t) => {
-  withHostedOpenMeter(t);
-  __setBalanceAuthorityForTests(async () => {
-    throw new Error("db down");
-  });
-  let topUpCalls = 0;
-  __setTryAutoTopUpIfEnabledForTests(async () => {
-    topUpCalls += 1;
-    return { status: "skipped", reason: "test" };
-  });
-  await assert.rejects(
-    enforceMintSpendable({
-      publicClientId: "app_m4",
-      provisionExternalUserId: "user_1",
-      identity: {} as Parameters<typeof enforceMintSpendable>[0]["identity"],
-      allowance: zeroAllowance,
-      gateSubject: "eu_user_1",
-    }),
-    (err: unknown) => err instanceof MintUserSignerTokenError && err.status === 503,
-  );
-  assert.equal(topUpCalls, 0);
-});

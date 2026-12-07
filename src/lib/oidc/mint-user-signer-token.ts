@@ -456,9 +456,9 @@ async function enforceMintSoftNegativeOrOverage(input: {
 
 /**
  * Spendable gate for a mint: auto-top-up, then soft-negative/overage, then
- * the plain allowance gate. M4 apps skip the first two entirely: their
- * prepaid payments fund the clearinghouse, never this OpenMeter balance.
- * Throws MintUserSignerTokenError when the mint must be refused.
+ * the plain allowance gate. Never reached for an M4 app: the mint refuses it
+ * first (refuseMovedSigning). Throws MintUserSignerTokenError when the mint
+ * must be refused.
  */
 export async function enforceMintSpendable(input: {
   publicClientId: string;
@@ -467,23 +467,17 @@ export async function enforceMintSpendable(input: {
   allowance: TrialCreditBalance | null;
   gateSubject: string;
 }): Promise<{ allowsOverageInvoicing: boolean }> {
-  // M4 apps: prepaid payments fund the clearinghouse, never this OpenMeter
-  // balance, so neither auto-top-up (it would recharge the card on every
-  // mint) nor overage/soft-negative credit applies. The plain gate remains.
-  const m4App = await mintBalanceAuthorityIsM4(input.publicClientId);
   const { resolveAllowsOverageInvoicing } = await import(
     "@/lib/billing/overage-invoicing"
   );
-  const allowsOverageInvoicing = m4App
-    ? false
-    : await resolveAllowsOverageInvoicing({
-        clientId: input.publicClientId,
-        externalUserId: input.provisionExternalUserId,
-        identity: input.identity,
-      });
+  const allowsOverageInvoicing = await resolveAllowsOverageInvoicing({
+    clientId: input.publicClientId,
+    externalUserId: input.provisionExternalUserId,
+    identity: input.identity,
+  });
   const spendableMicros = BigInt(input.allowance?.balanceUsdMicros ?? "0");
 
-  if (isHostedAdminClientAvailable() && spendableMicros <= 0n && !m4App) {
+  if (isHostedAdminClientAvailable() && spendableMicros <= 0n) {
     const { tryAutoTopUpIfEnabled } = await import("@/lib/stripe/auto-topup");
     let topped: Awaited<ReturnType<typeof tryAutoTopUpIfEnabled>> | null = null;
     try {
@@ -536,17 +530,32 @@ export async function enforceMintSpendable(input: {
   return { allowsOverageInvoicing };
 }
 
-/** Fails closed (503) so an unreadable authority never reaches a card charge. */
-async function mintBalanceAuthorityIsM4(publicClientId: string): Promise<boolean> {
+/**
+ * An M4 app's balance is in the clearinghouse, and its work runs through the
+ * worker (router token exchange), never this signer: refuse it at every
+ * OpenMeter balance, before anything is provisioned there. Otherwise a
+ * positive OpenMeter balance would stay spendable after the app moved.
+ * Fails closed (503) so an unreadable authority never reaches a mint.
+ */
+export async function refuseMovedSigning(publicClientId: string): Promise<void> {
   const { isM4BalanceApp } = await import("@/lib/clearinghouse/authority");
+  let m4App: boolean;
   try {
-    return await isM4BalanceApp(publicClientId);
+    m4App = await isM4BalanceApp(publicClientId);
   } catch (err) {
     throw new MintUserSignerTokenError(
       "billing_unavailable",
       `Balance authority could not be read: ${err instanceof Error ? err.message : String(err)}`,
       503,
       "billing_unavailable",
+    );
+  }
+  if (m4App) {
+    throw new MintUserSignerTokenError(
+      "signing_moved",
+      BILLING_REASON_MESSAGE.signing_moved,
+      409,
+      "signing_moved",
     );
   }
 }
@@ -563,6 +572,7 @@ export async function mintSignerJwtForExternalUser(input: {
       "external_user_id is required",
     );
   }
+  await refuseMovedSigning(input.publicClientId);
 
   const identity = await resolveOpenMeterBillingIdentity({
     clientId: input.publicClientId,

@@ -931,6 +931,7 @@ Debt is read from the OpenMeter gathering invoice (`debtSource: "gathering_invoi
 | `overage_not_available` | `add_funds` | Credits exhausted and this account is not overage-eligible (for example the sandbox Starter's hard gate). |
 | `debt_ceiling_reached` | `awaiting_settlement` | Unbilled debt hit the overage limit while payment is still being collected. Clears on its own once the invoice settles. |
 | `billing_unavailable` | `none` | Allowance could not be confirmed upstream. Usually transient. |
+| `signing_moved` | `none` | The app's balance is in the M4 clearinghouse, so this signer refuses it at every balance. Run work through the worker with a router token (`POST /api/v1/oidc/token` with the worker as `resource`). The mint answers `409` with `error: "signing_moved"`; the remote signer answers `483`. Never a billing state. |
 
 #### Collection timing
 
