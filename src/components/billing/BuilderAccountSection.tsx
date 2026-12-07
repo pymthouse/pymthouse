@@ -1,31 +1,11 @@
 import AddCreditForm from "@/components/billing/AddCreditForm";
 import InfoTooltip from "@/components/InfoTooltip";
+import BuilderAccountAmounts from "@/components/billing/BuilderAccountAmounts";
 import type { BuilderAccountJson } from "@/lib/balance/builder-balance";
-import { formatUsdMicrosSummary } from "@/lib/format-usd-micros";
 
 const ACCOUNT_TIP =
   "Your PymtHouse account pays for your own usage, from any of your apps. Credit you add here is yours to " +
   "spend; your apps' users pay for themselves.";
-
-function Amounts({ account }: Readonly<{ account: Extract<BuilderAccountJson, { state: "ok" }> }>) {
-  return (
-    <>
-      <span className="font-mono text-[15px] tabular-nums leading-none text-zinc-400">
-        <b className="mr-0.5 text-[22px] font-medium tracking-[-0.01em] text-zinc-100">
-          {formatUsdMicrosSummary(account.availableUsdMicros)}
-        </b>
-        <span className="text-zinc-500"> available</span>
-      </span>
-      {account.grantedUsdMicros !== null && account.spentUsdMicros !== null ? (
-        <span className="font-mono text-[12px] text-zinc-500">
-          <b className="font-medium text-zinc-300">{formatUsdMicrosSummary(account.grantedUsdMicros)}</b> added
-          {" · "}
-          <b className="font-medium text-zinc-300">{formatUsdMicrosSummary(account.spentUsdMicros)}</b> spent
-        </span>
-      ) : null}
-    </>
-  );
-}
 
 /**
  * The builder's own account (`readBuilderAccountJson`): its balance, or that it can't be read (never $0),
@@ -47,7 +27,7 @@ export default function BuilderAccountSection({
       </div>
       <div className="flex flex-col gap-3 rounded-lg border border-white/[0.06] bg-black/20 px-4 py-3.5">
         {account.state === "ok" ? (
-          <Amounts account={account} />
+          <BuilderAccountAmounts account={account} />
         ) : (
           <p className="text-[12px] text-zinc-500">Your account balance can&apos;t be read right now.</p>
         )}

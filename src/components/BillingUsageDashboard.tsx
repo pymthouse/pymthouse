@@ -8,6 +8,7 @@ import DashboardLayout from "@/components/DashboardLayout";
 import AppFilterDropdown from "@/components/AppFilterDropdown";
 import AllowanceProgressBar from "@/components/AllowanceProgressBar";
 import CostWaterfall from "@/components/billing/CostWaterfall";
+import BuilderAccountSummary from "@/components/billing/BuilderAccountSummary";
 import UsageBreakdownChart from "@/components/UsageBreakdownChart";
 import SignedTicketRequestHistory from "@/components/SignedTicketRequestHistory";
 import BillingCyclePicker from "@/components/billing/BillingCyclePicker";
@@ -22,6 +23,7 @@ import type {
 } from "@/lib/billing-usage-dashboard-data";
 import { resolveOwnerBillingPressure } from "@/lib/billing/owner-billing-pressure";
 import { formatUsdMicrosSummary } from "@/lib/format-usd-micros";
+import type { BuilderAccountJson } from "@/lib/balance/builder-balance";
 import type { OwnerBillingSubscriptionRow } from "@/lib/owner-billing-data";
 import {
   BILLING_CYCLE_PARAM,
@@ -49,6 +51,7 @@ type BillingUsageDashboardClientPayload = {
   totalFeeWei: string;
   totalNetworkFeeUsdMicros: string;
   appsWithUsage: number;
+  builderAccount?: BuilderAccountJson | null;
   activeSubscriptions?: OwnerBillingSubscriptionRow[];
   creditBalanceUsdMicros?: string | null;
   defaultPaymentMethod?: { brand?: string | null; last4?: string | null } | null;
@@ -433,11 +436,15 @@ function BillingPeriodPanel({
 
       {showMineSubscriptions ? (
         <div className="mb-5">
-          <ActiveSubscriptionSummary
-            subscriptions={data.activeSubscriptions ?? []}
-            creditBalanceUsdMicros={data.creditBalanceUsdMicros ?? null}
-            defaultPaymentMethod={data.defaultPaymentMethod ?? null}
-          />
+          {data.builderAccount ? (
+            <BuilderAccountSummary account={data.builderAccount} />
+          ) : (
+            <ActiveSubscriptionSummary
+              subscriptions={data.activeSubscriptions ?? []}
+              creditBalanceUsdMicros={data.creditBalanceUsdMicros ?? null}
+              defaultPaymentMethod={data.defaultPaymentMethod ?? null}
+            />
+          )}
         </div>
       ) : null}
 
