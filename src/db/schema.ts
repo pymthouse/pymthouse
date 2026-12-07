@@ -893,6 +893,31 @@ export const platformPromoLedger = pgTable(
  * Platform Owner Paid subscription tiers (flat monthly fee + included usage).
  * Sandbox Starter remains separate; these are Upgrade targets only.
  */
+/** A payer's OpenMeter owner wallet moving into their builder account (drizzle/0061). */
+export const ownerWalletMigrations = pgTable(
+  "owner_wallet_migrations",
+  {
+    id: text("id").primaryKey(),
+    payerId: text("payer_id").notNull(),
+    livemode: boolean("livemode").notNull(),
+    status: text("status").$type<"enrolled" | "snapshotted" | "completed" | "needs_operator">().notNull(),
+    quiescedAt: timestamp("quiesced_at", { withTimezone: true }),
+    paidUsdMicros: bigint("paid_usd_micros", { mode: "bigint" }),
+    trialUsdMicros: bigint("trial_usd_micros", { mode: "bigint" }),
+    starterUsdMicros: bigint("starter_usd_micros", { mode: "bigint" }),
+    snapshottedAt: timestamp("snapshotted_at", { withTimezone: true }),
+    completedAt: timestamp("completed_at", { withTimezone: true }),
+    lastError: text("last_error"),
+    createdBy: text("created_by").references(() => users.id),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("owner_wallet_migrations_payer").on(t.payerId, t.livemode),
+    index("owner_wallet_migrations_open").on(t.livemode, t.payerId).where(sql`${t.status} in ('enrolled', 'snapshotted')`),
+  ],
+);
+
 export const ownerSubscriptionTiers = pgTable(
   "owner_subscription_tiers",
   {
