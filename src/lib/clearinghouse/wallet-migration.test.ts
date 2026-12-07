@@ -341,7 +341,7 @@ test("enrolment and the batch need the default app on a plane, and the batch mov
   advance(QUIET_MS);
   const again = await page(null);
   assert.deepEqual(again.results.map((entry) => entry.result.status), ["completed", "completed"]);
-  assert.deepEqual((await page(null)).results.map((entry) => entry.payerId), ["builder_c"], "finished payers leave the list")
+  assert.deepEqual((await page(null)).results.map((entry) => entry.payerId), ["builder_c"], "finished payers leave the list");
 });
 
 test("one payer's failure does not stop the batch", async () => {
