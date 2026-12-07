@@ -9,7 +9,9 @@
  *      checkouts and plan changes, the on-ramp, admin grants); a one-off top-up is routed to the
  *      clearinghouse. Its tenants are made on first need. `flipped_at` records when, after the flip took
  *      effect: the quiet period its users' balances wait for starts there.
- *   2. Plans. A merchant app's users' OpenMeter plans end (end-app-user-plans.ts): from the flip their usage
+ *   2. Users. A merchant app on the live plane enrols each of its users for their balance to move
+ *      (app-user-balance-migration.ts), which happens after the quiet period. Sandbox balances start at $0.
+ *   3. Plans. A merchant app's users' OpenMeter plans end (end-app-user-plans.ts): from the flip their usage
  *      is paid from their allocations, and no new period is charged. Its users' customers are found from
  *      the customer registry and by every key a user of the app can have, read-only. A failure leaves the
  *      step to the next run, which repeats it safely.
@@ -28,6 +30,7 @@ import {
   endUsers,
   oidcClients,
 } from "@/db/schema";
+import { drizzleAppUserBalanceMigrationStore } from "@/lib/clearinghouse/app-user-balance-migration";
 import { setAppBalanceBinding } from "@/lib/clearinghouse/authority";
 import {
   buildEndUserCustomerKey,
@@ -74,6 +77,8 @@ export type AppMigrationDeps = {
   loadApp: (appId: string) => Promise<MovableApp | null>;
   /** Set the app's balance authority to m4. */
   flip: (appId: string) => Promise<void>;
+  /** Enrol every user of the app for their balance to move; answers how many were new. */
+  enrolUsers: (appId: string) => Promise<number>;
   /** The OpenMeter customers of the app's users, by customer id: only those that exist. */
   customers: (app: MovableApp) => Promise<string[]>;
   /** End the customer's plans; answers how many were ended. Throws when it cannot. */
@@ -150,6 +155,16 @@ export async function migrateApp(
   // Recorded after the flip took effect, so the quiet period never starts before it.
   const row =
     existing ?? (await deps.store.open({ appId: app.appId, flippedAt: deps.now(), livemode: app.livemode, createdBy: options.adminId }));
+
+  if (app.billingMode === "merchant" && app.livemode === true) {
+    try {
+      await deps.enrolUsers(app.appId);
+    } catch (err) {
+      const detail = `users not enrolled: ${errorText(err)}`;
+      await deps.store.noteError(row.appId, detail);
+      return { status: "retry", detail, migration: row };
+    }
+  }
 
   let ended = 0;
   let current = row;
@@ -318,6 +333,7 @@ export const defaultAppMigrationDeps: AppMigrationDeps = {
   flip: async (appId) => {
     await setAppBalanceBinding(appId, { authority: "m4" });
   },
+  enrolUsers: (appId) => drizzleAppUserBalanceMigrationStore.enrolAll(appId),
   customers: (app) => appUserCustomers(app),
   endPlans: async (app, customerId) => endAppUserPlans(customerId, await findStarterPlanIdentity(app.publicClientId)),
   store: drizzleAppMigrationStore,

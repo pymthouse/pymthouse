@@ -77,6 +77,7 @@ export const defaultPlatformGrantDeps: PlatformGrantDeps = {
   newId: randomUUID,
 };
 
+/** An app's grant on its plane: the platform default app's, or any app's. */
 type PlatformGrant = { binding: AppBalanceBinding; livemode: boolean };
 
 async function platformGrant(deps: PlatformGrantDeps): Promise<PlatformGrant> {
@@ -141,10 +142,10 @@ async function allocationOf(grant: PlatformGrant, payerId: string, deps: Platfor
   try {
     route = await deps.route(grant.binding, payerId, grant.livemode);
   } catch (err) {
-    if (err instanceof PaymentRouteError && err.code === "clearinghouse_unavailable") {
-      throw new PlatformGrantError("unavailable", err.message);
-    }
-    throw err;
+    if (!(err instanceof PaymentRouteError)) throw err;
+    if (err.code === "clearinghouse_unavailable") throw new PlatformGrantError("unavailable", err.message);
+    // The payer's allocation cannot be had automatically (already allotted elsewhere, revoked, rebound…).
+    throw new PlatformGrantError("refused", `The payer's allocation could not be had: ${err.message}`);
   }
   if (!route.actorId || !route.allocationId) throw new PlatformGrantError("unavailable", "The payer has no allocation yet");
   return { tenantId: route.tenantId, actorId: route.actorId, allocationId: route.allocationId };
@@ -172,16 +173,37 @@ function assertApplied<T>(result: M4Result<T>, what: string): void {
   throw new PlatformGrantError("refused", `The clearinghouse refused ${what}: ${result.detail}`);
 }
 
+/** A move of a payer's own money out of OpenMeter: the refs of both legs derive from the migration row. */
+export type CreditMove = { payerId: string; amountUsdMicros: bigint; migrationId: string };
+
 /**
  * Move a payer's own money from their OpenMeter wallet into their builder account: fund the platform
  * grant with it, then their allocation. Not promo: the platform already holds this money, paid by the
- * payer. Both legs are idempotent by refs derived from the migration's row, so a retry repeats them.
+ * payer.
  */
-export async function moveIntoBuilderAccount(
-  input: { payerId: string; amountUsdMicros: bigint; migrationId: string },
+export async function moveIntoBuilderAccount(input: CreditMove, deps: PlatformGrantDeps = defaultPlatformGrantDeps): Promise<void> {
+  await moveIntoAllocation(await platformGrant(deps), input, deps);
+}
+
+/**
+ * Move a user's own money from their OpenMeter wallet for an app into their allocation in that app's
+ * tenant on `livemode`'s plane: fund the app's grant with it, then the allocation. The plane is the
+ * caller's, fixed when the move began. Its errors are `PlatformGrantError`s, as for the platform's grant.
+ */
+export async function moveIntoAppAllocation(
+  app: { appId: string; livemode: boolean },
+  input: CreditMove,
   deps: PlatformGrantDeps = defaultPlatformGrantDeps,
 ): Promise<void> {
-  const grant = await platformGrant(deps);
+  const binding = await deps.loadBinding(app.appId);
+  if (binding?.authority !== "m4") {
+    throw new PlatformGrantError("not_on_clearinghouse", `App ${app.appId} is not on the clearinghouse`);
+  }
+  await moveIntoAllocation({ binding, livemode: app.livemode }, input, deps);
+}
+
+/** Both legs are idempotent by refs derived from the migration's row, so a retry repeats them. */
+async function moveIntoAllocation(grant: PlatformGrant, input: CreditMove, deps: PlatformGrantDeps): Promise<void> {
   const plane = operationRefPlane(grant.livemode);
   const ref = (kind: "migration-grant" | "migration-alloc") =>
     buildOperationRef({ kind, plane, scope: "om", id: input.migrationId });
