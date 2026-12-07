@@ -4,7 +4,6 @@ import {
   restoreAppUserBillingProfileAfterPaymentMethodAttached,
   restoreAppUserBillingProfileForCheckoutSession,
 } from "@/lib/openmeter/app-user-payment-method";
-import { noteLateOpenMeterCredit } from "@/lib/clearinghouse/app-user-balance-migration";
 import { UnboundOwnerWireSubjectError } from "@/lib/openmeter/billing-identity";
 import { grantAllowanceUsdMicros } from "@/lib/openmeter/grant-allowance";
 import { sanitizeForLog } from "@/lib/sanitize-for-log";
@@ -453,7 +452,7 @@ async function settleMerchantTopUp(input: {
   }
 
   try {
-    const grant = await grantAllowanceUsdMicros({
+    await grantAllowanceUsdMicros({
       clientId: input.clientId,
       externalUserId: input.externalUserId,
       amountUsdMicros: input.amountUsdMicros,
@@ -466,12 +465,6 @@ async function settleMerchantTopUp(input: {
       // owner_rollup (Connect acct_ can still match while identity would
       // otherwise re-resolve onto the owner wallet).
       billingMode: "merchant",
-    });
-    await noteLateOpenMeterCredit({
-      app: input.clientId,
-      externalUserId: input.externalUserId,
-      reference: input.sessionId,
-      created: grant.created,
     });
     return NextResponse.json({
       received: true,
@@ -675,7 +668,7 @@ async function handleLegacyAutoTopUpPaymentIntentSucceeded(
   const amountUsdMicros = BigInt(amountCents) * 10_000n;
   try {
     // Idempotent with the sync grant path (same key).
-    const grant = await grantAllowanceUsdMicros({
+    await grantAllowanceUsdMicros({
       clientId,
       externalUserId,
       amountUsdMicros,
@@ -687,7 +680,6 @@ async function handleLegacyAutoTopUpPaymentIntentSucceeded(
       // end-user wallet even if billingMode flipped before this delivery.
       billingMode: "merchant",
     });
-    await noteLateOpenMeterCredit({ app: clientId, externalUserId, reference: paymentIntentId, created: grant.created });
     return NextResponse.json({
       received: true,
       credited: true,

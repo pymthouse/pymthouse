@@ -16,7 +16,6 @@ import { PaymentRouteError } from "@/lib/clearinghouse/payment-routes";
 const GRANT_RESULT = {
   externalUserId: "eu_y",
   source: "topup" as const,
-  created: true,
   grantedUsdMicros: "10000000",
   featureKey: "credits",
   balance: null,
@@ -57,7 +56,6 @@ function merchantRuntime(
       status: "succeeded",
     }),
     grantAllowanceUsdMicros: async () => GRANT_RESULT,
-    noteLateOpenMeterCredit: async () => undefined,
     resolveAppUserExternalId: async ({ externalUserId }) => externalUserId,
     prepaidPaymentMetadata: async () => ({ pymthouse_credit_authority: "openmeter" }),
     ...overrides,
@@ -564,19 +562,3 @@ test("an M4 auto-top-up that cannot be routed or priced never charges the card",
   t.after(() => __setAutoTopUpRuntimeForTests(null));
 });
 
-
-test("the grant's outcome is passed on, so a repeated grant notes no late credit", async (t) => {
-  const noted: Array<{ app: string; externalUserId: string; reference: string; created: boolean }> = [];
-  withRuntime(t, {
-    createConnectedOffSessionPaymentIntent: async () => ({ id: "pi_late", status: "succeeded" }),
-    grantAllowanceUsdMicros: async () => ({ ...GRANT_RESULT, created: false }),
-    noteLateOpenMeterCredit: async (input) => {
-      noted.push(input);
-    },
-  });
-  const ids = uniqueIds("late");
-  assert.equal((await tryAutoTopUpIfEnabled(ids)).status, "charged");
-  assert.deepEqual(noted, [
-    { app: ids.publicClientId, externalUserId: ids.externalUserId, reference: "pi_late", created: false },
-  ]);
-});

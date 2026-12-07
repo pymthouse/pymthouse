@@ -39,8 +39,6 @@ export type GrantAllowanceUsdMicros = (input: {
 }) => Promise<{
   externalUserId: string;
   source: GrantSource;
-  /** False when the idempotency key had already granted: nothing new was credited. */
-  created: boolean;
   grantedUsdMicros: string;
   featureKey: string;
   balance: TrialCreditBalance | null;
@@ -61,9 +59,31 @@ export function __setGrantAllowanceUsdMicrosForTests(
   grantAllowanceUsdMicrosForTests = fn;
 }
 
-export async function grantAllowanceUsdMicros(
-  input: Parameters<GrantAllowanceUsdMicros>[0],
-): ReturnType<GrantAllowanceUsdMicros> {
+export async function grantAllowanceUsdMicros(input: {
+  clientId: string;
+  externalUserId: string;
+  amountUsdMicros: bigint;
+  source: GrantSource;
+  featureKey?: string;
+  /** Stable key for Konnect credit-grant idempotency (e.g. onramp session id). */
+  idempotencyKey?: string;
+  /**
+   * Force merchant `eu_` / `sbx_eu_` from the Connect payment plane when the
+   * app's active stripeLivemode may already have switched.
+   */
+  stripeLivemode?: boolean;
+  /**
+   * Force merchant `eu_` / `sbx_eu_` when settling a Connect charge whose app
+   * may already have switched to `owner_rollup`.
+   */
+  billingMode?: "owner_rollup" | "merchant";
+}): Promise<{
+  externalUserId: string;
+  source: GrantSource;
+  grantedUsdMicros: string;
+  featureKey: string;
+  balance: TrialCreditBalance | null;
+}> {
   if (grantAllowanceUsdMicrosForTests) {
     return grantAllowanceUsdMicrosForTests(input);
   }
@@ -116,9 +136,8 @@ export async function grantAllowanceUsdMicros(
   const idempotencyKey =
     input.idempotencyKey?.trim() ||
     `manual:${customer.id}:${input.source}:${randomUUID()}`;
-  let created = true;
   if (useKonnect) {
-    ({ created } = await createKonnectCreditGrant({
+    await createKonnectCreditGrant({
       customerId: customer.id,
       amountUsdMicros: input.amountUsdMicros,
       name: `pymthouse ${input.source}`,
@@ -126,7 +145,7 @@ export async function grantAllowanceUsdMicros(
       featureKey,
       idempotencyKey,
       apiKey: omApiKey,
-    }));
+    });
   } else {
     await grantTrialCredits({
       client,
@@ -146,7 +165,6 @@ export async function grantAllowanceUsdMicros(
   return {
     externalUserId: provisionExternalUserId,
     source: input.source,
-    created,
     grantedUsdMicros: input.amountUsdMicros.toString(),
     featureKey,
     balance,

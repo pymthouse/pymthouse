@@ -45,7 +45,11 @@ export function appUserBalanceMigrationResultJson(result: AppUserBalanceMigratio
     case "retry":
       return result;
     case "preview":
-      return { status: result.status, wallet: walletJson(result.wallet) };
+      return {
+        status: result.status,
+        wallet: walletJson(result.wallet),
+        migration: result.migration ? migrationJson(result.migration) : null,
+      };
     case "waiting":
       return { status: result.status, reason: result.reason, until: result.until?.toISOString() ?? null };
     case "needs_operator":

@@ -166,8 +166,8 @@ since agents bill an owner wallet too.
 
 ## Moving an app (0064, 0065)
 
-Existing users move without operator scripts (owner decision, 2026-12-07): each app is flipped once, and
-everything after the flip is carried on by the system. This is one app's part. The platform default app
+Existing users move in one supervised operator run (owner decision, 2026-12-07, replacing a scheduled
+carry-on): moving them is a one-time transition, so it gets no lasting machinery. This is one app's part. The platform default app
 moves by the owner wallet moves above, and its flip waits on the signer cutover.
 
 - **Flip.** The app's balance authority becomes m4 (`setAppBalanceBinding`). From then:
@@ -211,23 +211,21 @@ moves by the owner wallet moves above, and its flip waits on the signer cutover.
   - **Sandbox and owner-billed.** A sandbox app's users are not enrolled: their balances start at $0 (owner
     decision). Users of an app billed to its owner hold no balance of their own.
   - **Preview.** A user's dry run reads their credit before the app is flipped too.
-- **Nobody runs it.** After an admin flips an app, the system carries everything on:
-  - `/api/internal/clearinghouse/migrations` (`CRON_SECRET`, from the clearinghouse workflow) carries on
-    flipped apps, then users, page after page within a time budget. The workflow asks for every five
-    minutes, but GitHub has run it every six to eight hours, so after a flip an admin runs it by hand
-    once the quiet period has passed;
-  - after each router token a user of a moved app mints, their own move is carried on (`onPaidBy`, after
-    the response). The mint does not check the balance, so a user at $0 still triggers it. A token minted
-    inside the quiet period is issued at once; its credit follows the next mint or run.
-
-  An operator sees only `needs_operator` rows: the run reports how many wait, and the workflow warns.
-- **Late payments.** A payment created before the flip can land after it, and still credits the user's
+- **An operator runs it, once.** Moving existing apps is a one-time transition, so it is a supervised run,
+  not something the system keeps doing: `scripts/clearinghouse-move-apps.ts` (`app-moves-run.ts`) takes the
+  apps by id and a PymtHouse admin to record and audit the moves under.
+  - Without `--apply` it only reads: each app's preview, and each user's credit next to their move's row.
+  - With `--apply` it moves each app (retrying a step that may pass), then every user of each app that
+    moved: it waits out the quiet period, retries what may pass, and reports anyone still waiting or
+    parked (`needs_operator`) after its last pass.
+  - Every step answers as it is when repeated, so the run can be repeated at any time.
+- **Late payments.** A payment created before the flip can land after it, and still credit the user's
   OpenMeter wallet (merchant top-up, auto top-up; an on-ramp settle is refused once the app moved). Before
-  the user's snapshot it is counted, and before their move completes the check catches it. After that, the
-  paid-credit path (merchant top-up, auto top-up and both of its settle paths) hands the completed move
-  to an operator (`late_credit`),
-  who moves the credit; a user with no move yet is enrolled. Only a grant that credited something counts:
-  a redelivery whose key had already granted (Konnect 409) notes nothing.
+  the run, an operator expires the app's open Checkout sessions and closes its pending on-ramp sessions,
+  so few can. Before a user's snapshot a late payment is counted, and before their move completes the
+  check catches it. After that, the run's check finds it: repeated without `--apply`, it lists every
+  completed move whose paid credit grew or has credit still arriving (`lateCredit`), and an operator moves
+  the difference. Repeat it once the last Checkout sessions could have expired (24 hours).
 - **Before a production app is flipped.** The live path has unit tests only: staging's apps are on the
   sandbox plane. Dry-run some of its users first.
 - **Owners stop paying into a moving wallet.** Once an owner's wallet move has started, an Owner Paid
@@ -236,10 +234,8 @@ moves by the owner wallet moves above, and its flip waits on the signer cutover.
 - **Routes.**
   - `POST /api/v1/admin/billing/apps/{appId}/migrate`: a dry run (how many customers' plans it would end),
     or `{"apply": true}`.
-  - `POST /api/v1/admin/billing/apps/migrate`: carries on with a page of 10 flipped apps with a step left,
-    paged by `?after=`. One app's failure is that app's `retry`, never the page's.
   - `POST /api/v1/admin/billing/apps/{appId}/users/{externalUserId}/balance-move`: one user's move, a dry
-    run (also before the flip) or `{"apply": true}`.
+    run (also before the flip, and after the move next to its frozen figures) or `{"apply": true}`.
 
 ## Migration (0058)
 

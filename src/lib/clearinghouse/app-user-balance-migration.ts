@@ -1,7 +1,7 @@
 /**
  * Moving an app user's OpenMeter balance into their allocation in the app's tenant, after the app moved
- * (docs/adr-app-tenants.md, "Moving an app"). Each user is moved on their own, by the system: the batch
- * (`/api/internal/clearinghouse/migrations`), and after each request the user pays for.
+ * (docs/adr-app-tenants.md, "Moving an app"). Each user is moved on their own, by the operator run that
+ * moves the app (`scripts/move-apps-off-openmeter.ts`), through the admin route.
  *
  * The order keeps money from moving twice or being spent on both rails:
  *
@@ -22,7 +22,7 @@
  */
 import { randomUUID } from "node:crypto";
 
-import { and, asc, count, eq, gt, inArray, or, sql } from "drizzle-orm";
+import { and, eq, inArray, or, sql } from "drizzle-orm";
 
 import { db } from "@/db/index";
 import {
@@ -73,12 +73,8 @@ export type AppUserBalanceMigrationStore = {
   noteError(id: string, lastError: string): Promise<void>;
   /** Enrol every user of the app; answers how many were new. */
   enrolAll(appId: string): Promise<number>;
-  /** How many moves wait for an operator, across every app. */
-  countNeedingOperator(): Promise<number>;
-  /** Hand a completed move to an operator; a row in any other state is answered as it is. */
-  reopen(id: string, lastError: string, at: Date): Promise<AppUserBalanceMigration>;
-  /** Rows not finished yet, by row id after `after` (keyset), so a blocked user never stalls a batch. */
-  unfinished(limit: number, after: string | null): Promise<AppUserBalanceMigration[]>;
+  /** The app's users (its end users and app users), by external id: the ones its move enrols. */
+  usersOf(appId: string): Promise<string[]>;
 };
 
 export type AppUserBalanceMigrationDeps = {
@@ -100,7 +96,7 @@ export type AppUserBalanceMigrationResult =
   /** The app's users are billed to its owner, or it is on the sandbox plane, where balances start at $0. */
   | { status: "nothing_to_move"; reason: "billed_to_owner" | "sandbox" }
   /** A dry run, also before the app is flipped: the user's credit as it would be read now. Nothing was written. */
-  | { status: "preview"; wallet: AppUserWalletReading }
+  | { status: "preview"; wallet: AppUserWalletReading; migration: AppUserBalanceMigration | null }
   | { status: "waiting"; reason: "quiet_period" | "credit_pending"; until: Date | null }
   /** Not done yet, for a reason that may pass: call again. */
   | { status: "retry"; detail: string }
@@ -198,11 +194,15 @@ export async function migrateAppUserBalance(
   const livemode = livemodeOf(app);
   if (livemode !== true) return { status: "nothing_to_move", reason: "sandbox" };
   const existing = await deps.store.find(app.appId, externalUserId);
+  if (!options.apply) {
+    // Also after the move: the frozen figures next to the credit now show any credit that landed since.
+    const wallet = await deps.readWallet(await deps.customerKeys(app, externalUserId));
+    return { status: "preview", wallet, migration: existing };
+  }
   if (existing?.status === "completed") return { status: "completed", migration: existing };
   if (existing?.status === "needs_operator") return { status: "needs_operator", migration: existing };
 
   const keys = await deps.customerKeys(app, externalUserId);
-  if (!options.apply) return { status: "preview", wallet: await deps.readWallet(keys) };
   if (!app.flip) return { status: "blocked", reason: "app_not_moved" };
 
   const quietUntil = new Date(app.flip.flippedAt.getTime() + deps.quietMs);
@@ -217,87 +217,6 @@ export async function migrateAppUserBalance(
   const credited = await credit(row, livemode, deps);
   if ("result" in credited) return credited.result;
   return check(credited.row, keys, deps);
-}
-
-/**
- * After a request paid by a user of an app: carry their balance move as far as it can go, so their credit
- * follows them without waiting for the batch. Never throws; what it cannot do now is left to the batch.
- */
-export async function moveAppUserBalanceOnUse(
-  payer: { developerAppId: string; externalUserId: string },
-  deps: AppUserBalanceMigrationDeps = defaultAppUserBalanceMigrationDeps,
-): Promise<void> {
-  try {
-    const result = await migrateAppUserBalance(payer.developerAppId, payer.externalUserId, { apply: true }, deps);
-    if (result.status === "needs_operator" || result.status === "retry") {
-      console.warn("app-user-balance: not moved on use:", result.status);
-    }
-  } catch (err) {
-    console.error("app-user-balance: move on use failed:", sanitizeForLog(err instanceof Error ? err.message : String(err)));
-  }
-}
-
-/**
- * A payment created before the app's flip can land after it, and still credit the user's OpenMeter wallet.
- * Before their move is snapshotted the snapshot counts it, and before it completes the check catches it.
- * After that the credit cannot be spent or moved automatically, so their completed move is handed to an
- * operator, who moves it. A user of a moved app with no row yet is enrolled, so the batch reads it. A
- * repeated grant credited nothing, so it is not late credit. Never throws: it runs after the credit, which
- * must stand.
- */
-export async function noteLateOpenMeterCredit(
-  input: {
-    app: string;
-    externalUserId: string;
-    reference: string;
-    /** Whether the grant credited anything: a key that had already granted (a redelivery) did not. */
-    created: boolean;
-  },
-  deps: AppUserBalanceMigrationDeps = defaultAppUserBalanceMigrationDeps,
-): Promise<void> {
-  if (!input.created) return;
-  try {
-    const app = await deps.app(input.app);
-    if (!app?.flip || livemodeOf(app) !== true || app.billingMode !== "merchant") return;
-    const row =
-      (await deps.store.find(app.appId, input.externalUserId)) ??
-      (await deps.store.open({ id: deps.newId(), appId: app.appId, externalUserId: input.externalUserId }));
-    if (row.status !== "completed") return;
-    const detail = `late_credit: ${input.reference} credited OpenMeter after the move completed; move it by hand`;
-    await deps.store.reopen(row.id, detail, deps.now());
-    console.warn("app-user-balance: late OpenMeter credit handed to an operator:", sanitizeForLog(row.id));
-  } catch (err) {
-    console.error("app-user-balance: late credit not noted:", sanitizeForLog(err instanceof Error ? err.message : String(err)));
-  }
-}
-
-export type AppUserBalanceMigrationBatch = {
-  results: { appId: string; externalUserId: string; result: AppUserBalanceMigrationResult }[];
-  /** Pass as `after` for the next page; null after the last one. */
-  next: string | null;
-};
-
-/**
- * Move a page of unfinished balances, by row id, each as far as it can go now. Page through with `next`;
- * start again from the beginning after the quiet period.
- */
-export async function migrateUnfinishedAppUserBalances(
-  input: { limit: number; after: string | null },
-  deps: AppUserBalanceMigrationDeps = defaultAppUserBalanceMigrationDeps,
-): Promise<AppUserBalanceMigrationBatch> {
-  const rows = await deps.store.unfinished(input.limit, input.after);
-  const results: AppUserBalanceMigrationBatch["results"] = [];
-  for (const row of rows) {
-    let result: AppUserBalanceMigrationResult;
-    try {
-      result = await migrateAppUserBalance(row.appId, row.externalUserId, { apply: true }, deps);
-    } catch (err) {
-      // One user's failure must not stop the page; theirs is retried on the next pass.
-      result = { status: "retry", detail: err instanceof Error ? err.message : String(err) };
-    }
-    results.push({ appId: row.appId, externalUserId: row.externalUserId, result });
-  }
-  return { results, next: rows.length === input.limit ? (rows.at(-1)?.id ?? null) : null };
 }
 
 // --- defaults -------------------------------------------------------------------------------------------
@@ -366,9 +285,7 @@ export const drizzleAppUserBalanceMigrationStore: AppUserBalanceMigrationStore =
   },
 
   enrolAll: async (appId) => {
-    const users = sql`(select ${endUsers.externalUserId} as external_user_id from ${endUsers}
-      where ${endUsers.appId} = ${appId} and ${endUsers.externalUserId} is not null
-      union select ${appUsers.externalUserId} from ${appUsers} where ${appUsers.clientId} = ${appId})`;
+    const users = appUserIds(appId);
     const result = await db.execute(sql`
       insert into ${appUserBalanceMigrations} (id, app_id, external_user_id, status)
       select gen_random_uuid()::text, ${appId}, users.external_user_id, 'enrolled'
@@ -378,37 +295,17 @@ export const drizzleAppUserBalanceMigrationStore: AppUserBalanceMigrationStore =
     return result.length;
   },
 
-  reopen: async (id, lastError, at) => {
-    await db
-      .update(appUserBalanceMigrations)
-      .set({ status: "needs_operator", lastError, updatedAt: at })
-      .where(and(eq(appUserBalanceMigrations.id, id), eq(appUserBalanceMigrations.status, "completed")));
-    return byId(id);
-  },
-
-  countNeedingOperator: async () => {
-    const [row] = await db
-      .select({ n: count() })
-      .from(appUserBalanceMigrations)
-      .where(eq(appUserBalanceMigrations.status, "needs_operator"));
-    return row?.n ?? 0;
-  },
-
-  unfinished: async (limit, after) =>
-    (
-      await db
-        .select()
-        .from(appUserBalanceMigrations)
-        .where(
-          and(
-            inArray(appUserBalanceMigrations.status, ["enrolled", "snapshotted"]),
-            after === null ? undefined : gt(appUserBalanceMigrations.id, after),
-          ),
-        )
-        .orderBy(asc(appUserBalanceMigrations.id))
-        .limit(limit)
-    ).map(migrationOf),
+  usersOf: async (appId) => (await db.execute(sql`select external_user_id from ${appUserIds(appId)} as users order by 1`)).map(
+    (row) => String(row.external_user_id),
+  ),
 };
+
+/** The app's users by external id: its end users and its app users, as a subquery. */
+function appUserIds(appId: string) {
+  return sql`(select ${endUsers.externalUserId} as external_user_id from ${endUsers}
+    where ${endUsers.appId} = ${appId} and ${endUsers.externalUserId} is not null
+    union select ${appUsers.externalUserId} from ${appUsers} where ${appUsers.clientId} = ${appId})`;
+}
 
 async function userApp(appId: string): Promise<UserApp | null> {
   const [row] = await db

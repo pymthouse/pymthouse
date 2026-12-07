@@ -2,9 +2,7 @@ name: Clearinghouse reconcile
 
 # Finishes M4 prepaid receipts that Stripe will not redeliver, by calling
 # /api/internal/clearinghouse/reconcile on staging and production every five
-# minutes (see README, "Reconcile"). Then carries on every move off OpenMeter
-# with a step left, by calling /api/internal/clearinghouse/migrations: flipped
-# apps, and their users' balances (docs/adr-app-tenants.md, "Moving an app").
+# minutes (see README, "Reconcile").
 #
 # Why GitHub Actions and not Vercel Schedules: staging.pymthouse.com is a
 # Preview deployment that moves between branches (deploy-staging.yml), and
@@ -105,35 +103,4 @@ jobs:
           if [ "$failed" -gt 0 ]; then
             echo "::error::$TARGET could not process $failed receipt(s); see the deployment's logs."
             exit 1
-          fi
-
-      - name: Carry on moves off OpenMeter
-        # Independent of the reconcile's outcome: a receipt it could not finish must not hold the moves up.
-        if: ${{ !cancelled() && steps.gate.outputs.run == 'true' }}
-        run: |
-          set -euo pipefail
-          out=$(mktemp)
-          status=$(curl -sS --max-time 300 --retry 2 --retry-all-errors -o "$out" -w '%{http_code}' \
-            -X POST -H "Authorization: Bearer $CRON_SECRET" \
-            "${BASE_URL%/}/api/internal/clearinghouse/migrations")
-          if [ "$status" = 404 ]; then
-            echo "::notice::$TARGET does not serve the moves route yet (an older deployment); skipped."
-            exit 0
-          fi
-          if [ "$status" != 200 ]; then
-            echo "::error::$TARGET answered HTTP $status for the moves run; see the deployment's logs."
-            exit 1
-          fi
-          summary=$(cat "$out")
-          echo "$summary"
-          {
-            echo "### Moves off OpenMeter on $TARGET"
-            echo
-            echo '```json'
-            echo "$summary" | jq .
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-          parked=$(echo "$summary" | jq '.needsOperator // 0')
-          if [ "$parked" -gt 0 ]; then
-            echo "::warning::$TARGET has $parked user balance move(s) waiting for an operator (needs_operator)."
           fi

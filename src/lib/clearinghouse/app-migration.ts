@@ -14,11 +14,11 @@
  *   3. Plans. A merchant app's users' OpenMeter plans end (end-app-user-plans.ts): from the flip their usage
  *      is paid from their allocations, and no new period is charged. Its users' customers are found from
  *      the customer registry and by every key a user of the app can have, read-only. A failure leaves the
- *      step to the next run, which repeats it safely.
+ *      step to the next apply, which repeats it safely.
  *
  * The platform default app moves by its own path (the owner wallet moves, wallet-migration.ts).
  */
-import { and, asc, eq, gt } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 
 import { db } from "@/db/index";
 import {
@@ -68,8 +68,6 @@ export type AppMigrationStore = {
   subscriptionsCancelled(appId: string, at: Date): Promise<AppMigration>;
   complete(appId: string, at: Date): Promise<AppMigration>;
   noteError(appId: string, lastError: string): Promise<void>;
-  /** Rows still `flipped`, by app id after `after` (keyset). */
-  unfinished(limit: number, after: string | null): Promise<AppMigration[]>;
 };
 
 export type AppMigrationDeps = {
@@ -176,34 +174,6 @@ export async function migrateApp(
   }
   return { status: "completed", migration: await deps.store.complete(current.appId, deps.now()), plansEnded: ended };
 }
-
-export type AppMigrationBatch = {
-  results: { appId: string; result: AppMigrationResult }[];
-  /** Pass as `after` for the next page; null after the last one. */
-  next: string | null;
-};
-
-/** Carry on with a page of flipped apps whose move has a step left, by app id. */
-export async function migrateUnfinishedApps(
-  input: { limit: number; after: string | null; adminId: string | null },
-  deps: AppMigrationDeps = defaultAppMigrationDeps,
-): Promise<AppMigrationBatch> {
-  const rows = await deps.store.unfinished(input.limit, input.after);
-  const results: AppMigrationBatch["results"] = [];
-  for (const row of rows) {
-    let result: AppMigrationResult;
-    try {
-      result = await migrateApp(row.appId, { apply: true, adminId: input.adminId }, deps);
-    } catch (err) {
-      // One app's failure must not stop the page; it is retried on the next pass.
-      result = { status: "retry", detail: errorText(err), migration: row };
-    }
-    results.push({ appId: row.appId, result });
-  }
-  return { results, next: rows.length === input.limit ? (rows.at(-1)?.appId ?? null) : null };
-}
-
-// --- defaults -------------------------------------------------------------------------------------------
 
 /**
  * The OpenMeter customers of the app's users. The customer registry is written best-effort, so every key a
@@ -315,16 +285,6 @@ export const drizzleAppMigrationStore: AppMigrationStore = {
   noteError: async (appId, lastError) => {
     await db.update(appMigrations).set({ lastError, updatedAt: new Date() }).where(eq(appMigrations.appId, appId));
   },
-
-  unfinished: async (limit, after) =>
-    (
-      await db
-        .select()
-        .from(appMigrations)
-        .where(and(eq(appMigrations.status, "flipped"), after === null ? undefined : gt(appMigrations.appId, after)))
-        .orderBy(asc(appMigrations.appId))
-        .limit(limit)
-    ).map(migrationOf),
 };
 
 export const defaultAppMigrationDeps: AppMigrationDeps = {
