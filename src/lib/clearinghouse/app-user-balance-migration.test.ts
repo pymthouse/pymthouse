@@ -4,6 +4,7 @@ import test from "node:test";
 import {
   migrateAppUserBalance,
   moveAppUserBalanceOnUse,
+  noteLateOpenMeterCredit,
   migrateUnfinishedAppUserBalances,
   type AppUserBalanceMigration,
   type AppUserBalanceMigrationDeps,
@@ -46,6 +47,10 @@ function memoryStore(): AppUserBalanceMigrationStore & { rows: Map<string, AppUs
       put({ ...byId(id), lastError });
     },
     enrolAll: async () => 0,
+    reopen: async (id, lastError) => {
+      const row = byId(id);
+      return row.status === "completed" ? put({ ...row, status: "needs_operator", lastError }) : row;
+    },
     countNeedingOperator: async () => [...rows.values()].filter((r) => r.status === "needs_operator").length,
     unfinished: async (limit, after) =>
       [...rows.values()]
@@ -241,4 +246,42 @@ test("an error that is not a refusal is recorded and retried", async () => {
   });
   assert.deepEqual(await migrateAppUserBalance("app_1", "user_1", APPLY, deps), { status: "retry", detail: "db blip" });
   assert.equal(store.rows.get("app_1|user_1")?.lastError, "db blip");
+});
+
+test("OpenMeter credit landing after a user's move completed hands the move to an operator", async (t) => {
+  t.mock.method(console, "warn", () => undefined);
+  const { deps, store } = arrange();
+  await migrateAppUserBalance("app_1", "user_1", APPLY, deps);
+  const late = { app: "app_1", externalUserId: "user_1", reference: "cs_late" };
+  await noteLateOpenMeterCredit(late, deps);
+  const row = store.rows.get("app_1|user_1");
+  assert.equal(row?.status, "needs_operator");
+  assert.match(row?.lastError ?? "", /late_credit: cs_late/);
+});
+
+test("late credit for a user with no move yet enrols them; an open move is left to its snapshot and check", async () => {
+  const { deps, store } = arrange();
+  await noteLateOpenMeterCredit({ app: "app_1", externalUserId: "user_new", reference: "pi_1" }, deps);
+  assert.equal(store.rows.get("app_1|user_new")?.status, "enrolled");
+  await noteLateOpenMeterCredit({ app: "app_1", externalUserId: "user_new", reference: "pi_2" }, deps);
+  assert.equal(store.rows.get("app_1|user_new")?.status, "enrolled");
+});
+
+test("late credit is ignored for apps whose users do not move, and never throws", async (t) => {
+  for (const app of [
+    { ...LIVE_APP, flip: null },
+    { ...LIVE_APP, billingMode: "owner_rollup" as const },
+    { ...LIVE_APP, flip: { flippedAt: FLIPPED, livemode: false } },
+  ]) {
+    const { deps, store } = arrange({}, app);
+    await noteLateOpenMeterCredit({ app: "app_1", externalUserId: "user_1", reference: "pi_1" }, deps);
+    assert.equal(store.rows.size, 0);
+  }
+  t.mock.method(console, "error", () => undefined);
+  const broken = arrange({
+    app: async () => {
+      throw new Error("db down");
+    },
+  });
+  await noteLateOpenMeterCredit({ app: "app_1", externalUserId: "user_1", reference: "pi_1" }, broken.deps);
 });

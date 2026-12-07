@@ -218,10 +218,12 @@ moves by the owner wallet moves above, and its flip waits on the signer cutover.
     the response). A token minted inside the quiet period is issued at once; its credit follows.
 
   An operator sees only `needs_operator` rows: the run reports how many wait, and the workflow warns.
-- **Before a production app is flipped.** A payment created before the flip that lands after the user's
-  move completed still credits OpenMeter, where it cannot be spent. Production needs a signal for it in the
-  Stripe webhook's OpenMeter grant paths first. The live path has unit tests only: staging's apps are on
-  the sandbox plane.
+- **Late payments.** A payment created before the flip can land after it, and still credits the user's
+  OpenMeter wallet (merchant top-up, auto top-up, on-ramp). Before the user's snapshot it is counted, and
+  before their move completes the check catches it. After that, the paid-credit path hands the completed
+  move to an operator (`late_credit`), who moves the credit; a user with no move yet is enrolled.
+- **Before a production app is flipped.** The live path has unit tests only: staging's apps are on the
+  sandbox plane. Dry-run some of its users first.
 - **Owners stop paying into a moving wallet.** Once an owner's wallet move has started, an Owner Paid
   upgrade or resume and an owner's OpenMeter top-up are refused with 409 `wallet_moved`: the wallet's
   figures are frozen, so new money there would be stranded.

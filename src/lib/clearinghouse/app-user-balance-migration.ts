@@ -22,7 +22,7 @@
  */
 import { randomUUID } from "node:crypto";
 
-import { and, asc, count, eq, gt, inArray, sql } from "drizzle-orm";
+import { and, asc, count, eq, gt, inArray, or, sql } from "drizzle-orm";
 
 import { db } from "@/db/index";
 import {
@@ -75,6 +75,8 @@ export type AppUserBalanceMigrationStore = {
   enrolAll(appId: string): Promise<number>;
   /** How many moves wait for an operator, across every app. */
   countNeedingOperator(): Promise<number>;
+  /** Hand a completed move to an operator; a row in any other state is answered as it is. */
+  reopen(id: string, lastError: string, at: Date): Promise<AppUserBalanceMigration>;
   /** Rows not finished yet, by row id after `after` (keyset), so a blocked user never stalls a batch. */
   unfinished(limit: number, after: string | null): Promise<AppUserBalanceMigration[]>;
 };
@@ -82,7 +84,8 @@ export type AppUserBalanceMigrationStore = {
 export type AppUserBalanceMigrationDeps = {
   now: () => Date;
   quietMs: number;
-  app: (appId: string) => Promise<UserApp | null>;
+  /** The app, by its id or its public client id. */
+  app: (appOrClientId: string) => Promise<UserApp | null>;
   /** Every OpenMeter customer key the user can have in the app. */
   customerKeys: (app: UserApp, externalUserId: string) => Promise<string[]>;
   readWallet: AppUserWalletReader;
@@ -133,6 +136,11 @@ async function snapshot(row: AppUserBalanceMigration, keys: string[], deps: AppU
   }
   const figures = { paidUsdMicros: wallet.paidUsdMicros, freeUsdMicros: wallet.freeUsdMicros };
   return { row: await deps.store.snapshot(row.id, figures, deps.now()) };
+}
+
+/** The plane the app was on when it was flipped, or is on now while it is not. */
+function livemodeOf(app: UserApp): boolean | null {
+  return app.flip ? app.flip.livemode : app.livemode;
 }
 
 async function credit(row: AppUserBalanceMigration, livemode: boolean, deps: AppUserBalanceMigrationDeps): Promise<Step> {
@@ -187,8 +195,7 @@ export async function migrateAppUserBalance(
   const app = await deps.app(appId);
   if (!app) return { status: "blocked", reason: "not_found" };
   if (app.billingMode !== "merchant") return { status: "nothing_to_move", reason: "billed_to_owner" };
-  // The plane the app was on when it was flipped, or is on now while it is not.
-  const livemode = app.flip ? app.flip.livemode : app.livemode;
+  const livemode = livemodeOf(app);
   if (livemode !== true) return { status: "nothing_to_move", reason: "sandbox" };
   const existing = await deps.store.find(app.appId, externalUserId);
   if (existing?.status === "completed") return { status: "completed", migration: existing };
@@ -227,6 +234,32 @@ export async function moveAppUserBalanceOnUse(
     }
   } catch (err) {
     console.error("app-user-balance: move on use failed:", sanitizeForLog(err instanceof Error ? err.message : String(err)));
+  }
+}
+
+/**
+ * A payment created before the app's flip can land after it, and still credit the user's OpenMeter wallet.
+ * Before their move is snapshotted the snapshot counts it, and before it completes the check catches it.
+ * After that the credit cannot be spent or moved automatically, so their completed move is handed to an
+ * operator, who moves it. A user of a moved app with no row yet is enrolled, so the batch reads it. Never
+ * throws: it runs after the credit, which must stand.
+ */
+export async function noteLateOpenMeterCredit(
+  input: { app: string; externalUserId: string; reference: string },
+  deps: AppUserBalanceMigrationDeps = defaultAppUserBalanceMigrationDeps,
+): Promise<void> {
+  try {
+    const app = await deps.app(input.app);
+    if (!app?.flip || livemodeOf(app) !== true || app.billingMode !== "merchant") return;
+    const row =
+      (await deps.store.find(app.appId, input.externalUserId)) ??
+      (await deps.store.open({ id: deps.newId(), appId: app.appId, externalUserId: input.externalUserId }));
+    if (row.status !== "completed") return;
+    const detail = `late_credit: ${input.reference} credited OpenMeter after the move completed; move it by hand`;
+    await deps.store.reopen(row.id, detail, deps.now());
+    console.warn("app-user-balance: late OpenMeter credit handed to an operator:", sanitizeForLog(row.id));
+  } catch (err) {
+    console.error("app-user-balance: late credit not noted:", sanitizeForLog(err instanceof Error ? err.message : String(err)));
   }
 }
 
@@ -337,6 +370,14 @@ export const drizzleAppUserBalanceMigrationStore: AppUserBalanceMigrationStore =
     return result.length;
   },
 
+  reopen: async (id, lastError, at) => {
+    await db
+      .update(appUserBalanceMigrations)
+      .set({ status: "needs_operator", lastError, updatedAt: at })
+      .where(and(eq(appUserBalanceMigrations.id, id), eq(appUserBalanceMigrations.status, "completed")));
+    return byId(id);
+  },
+
   countNeedingOperator: async () => {
     const [row] = await db
       .select({ n: count() })
@@ -375,7 +416,7 @@ async function userApp(appId: string): Promise<UserApp | null> {
     .innerJoin(oidcClients, eq(oidcClients.id, developerApps.oidcClientId))
     .leftJoin(appBillingConfig, eq(appBillingConfig.clientId, developerApps.id))
     .leftJoin(appMigrations, eq(appMigrations.appId, developerApps.id))
-    .where(eq(developerApps.id, appId.trim()))
+    .where(or(eq(developerApps.id, appId.trim()), eq(oidcClients.clientId, appId.trim())))
     .limit(1);
   if (!row) return null;
   return {
