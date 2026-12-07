@@ -251,7 +251,7 @@ curl -fsS -H "Authorization: Bearer $CRON_SECRET" https://<host>/api/internal/cl
 
 The response counts what the run did: `leased`, `completed`, `retryDue`, `inProgress`, `failed`, and the two parked outcomes a person has to resolve, `needsOperator` and `held`.
 
-[`clearinghouse-reconcile.yml`](.github/workflows/clearinghouse-reconcile.yml) calls it every five minutes on staging and production, and can be run by hand for one target. Each target runs only once it is turned on:
+[`clearinghouse-reconcile.yml`](.github/workflows/clearinghouse-reconcile.yml) asks to call it every five minutes on staging and production (GitHub has run it every six to eight hours), and can be run by hand for one target. Each target runs only once it is turned on:
 
 | Target | Repository variable | Repository secret (equals that deployment's `CRON_SECRET`) | Base URL |
 |---|---|---|---|

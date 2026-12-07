@@ -212,16 +212,22 @@ moves by the owner wallet moves above, and its flip waits on the signer cutover.
     decision). Users of an app billed to its owner hold no balance of their own.
   - **Preview.** A user's dry run reads their credit before the app is flipped too.
 - **Nobody runs it.** After an admin flips an app, the system carries everything on:
-  - every five minutes, `/api/internal/clearinghouse/migrations` (`CRON_SECRET`, from the clearinghouse
-    workflow) carries on flipped apps, then users, page after page within a time budget;
-  - after each request a user of a moved app pays for, their own move is carried on (`onPaidBy`, after
-    the response). A token minted inside the quiet period is issued at once; its credit follows.
+  - `/api/internal/clearinghouse/migrations` (`CRON_SECRET`, from the clearinghouse workflow) carries on
+    flipped apps, then users, page after page within a time budget. The workflow asks for every five
+    minutes, but GitHub has run it every six to eight hours, so after a flip an admin runs it by hand
+    once the quiet period has passed;
+  - after each router token a user of a moved app mints, their own move is carried on (`onPaidBy`, after
+    the response). The mint does not check the balance, so a user at $0 still triggers it. A token minted
+    inside the quiet period is issued at once; its credit follows the next mint or run.
 
   An operator sees only `needs_operator` rows: the run reports how many wait, and the workflow warns.
 - **Late payments.** A payment created before the flip can land after it, and still credits the user's
-  OpenMeter wallet (merchant top-up, auto top-up, on-ramp). Before the user's snapshot it is counted, and
-  before their move completes the check catches it. After that, the paid-credit path hands the completed
-  move to an operator (`late_credit`), who moves the credit; a user with no move yet is enrolled.
+  OpenMeter wallet (merchant top-up, auto top-up; an on-ramp settle is refused once the app moved). Before
+  the user's snapshot it is counted, and before their move completes the check catches it. After that, the
+  paid-credit path (merchant top-up, auto top-up and both of its settle paths) hands the completed move
+  to an operator (`late_credit`),
+  who moves the credit; a user with no move yet is enrolled. Only a grant that credited something counts:
+  a redelivery whose key had already granted (Konnect 409) notes nothing.
 - **Before a production app is flipped.** The live path has unit tests only: staging's apps are on the
   sandbox plane. Dry-run some of its users first.
 - **Owners stop paying into a moving wallet.** Once an owner's wallet move has started, an Owner Paid

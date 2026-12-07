@@ -241,13 +241,21 @@ export async function moveAppUserBalanceOnUse(
  * A payment created before the app's flip can land after it, and still credit the user's OpenMeter wallet.
  * Before their move is snapshotted the snapshot counts it, and before it completes the check catches it.
  * After that the credit cannot be spent or moved automatically, so their completed move is handed to an
- * operator, who moves it. A user of a moved app with no row yet is enrolled, so the batch reads it. Never
- * throws: it runs after the credit, which must stand.
+ * operator, who moves it. A user of a moved app with no row yet is enrolled, so the batch reads it. A
+ * repeated grant credited nothing, so it is not late credit. Never throws: it runs after the credit, which
+ * must stand.
  */
 export async function noteLateOpenMeterCredit(
-  input: { app: string; externalUserId: string; reference: string },
+  input: {
+    app: string;
+    externalUserId: string;
+    reference: string;
+    /** Whether the grant credited anything: a key that had already granted (a redelivery) did not. */
+    created: boolean;
+  },
   deps: AppUserBalanceMigrationDeps = defaultAppUserBalanceMigrationDeps,
 ): Promise<void> {
+  if (!input.created) return;
   try {
     const app = await deps.app(input.app);
     if (!app?.flip || livemodeOf(app) !== true || app.billingMode !== "merchant") return;

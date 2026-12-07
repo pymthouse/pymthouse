@@ -4,7 +4,6 @@ import { db } from "@/db/index";
 import { appUsers, onrampSessions } from "@/db/schema";
 import { provisionAppUserBilling } from "@/lib/billing/provision-app-user";
 import { assertOpenMeterBalanceApp } from "@/lib/clearinghouse/authority";
-import { noteLateOpenMeterCredit } from "@/lib/clearinghouse/app-user-balance-migration";
 import { grantAllowanceUsdMicros } from "@/lib/openmeter/grant-allowance";
 import { fiatAmountToUsdMicros } from "./amount";
 import { verifyOnRampTransactionStatus } from "./turnkey-client";
@@ -224,7 +223,6 @@ export async function settleOnRampSession(input: {
     source: "onramp",
     idempotencyKey: session.id,
   });
-  await noteLateOpenMeterCredit({ app: clientId, externalUserId: session.externalUserId, reference: session.id });
 
   await db
     .update(onrampSessions)
