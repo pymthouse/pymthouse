@@ -222,9 +222,10 @@ moves by the owner wallet moves above, and its flip waits on the signer cutover.
 
   An operator sees only `needs_operator` rows: the run reports how many wait, and the workflow warns.
 - **Late payments.** A payment created before the flip can land after it, and still credits the user's
-  OpenMeter wallet (merchant top-up, auto top-up, on-ramp). Before the user's snapshot it is counted, and
-  before their move completes the check catches it. After that, the paid-credit path (merchant top-up,
-  auto top-up, both of its settle paths, on-ramp) hands the completed move to an operator (`late_credit`),
+  OpenMeter wallet (merchant top-up, auto top-up; an on-ramp settle is refused once the app moved). Before
+  the user's snapshot it is counted, and before their move completes the check catches it. After that, the
+  paid-credit path (merchant top-up, auto top-up and both of its settle paths) hands the completed move
+  to an operator (`late_credit`),
   who moves the credit; a user with no move yet is enrolled. Only a grant that credited something counts:
   a redelivery whose key had already granted (Konnect 409) notes nothing.
 - **Before a production app is flipped.** The live path has unit tests only: staging's apps are on the
