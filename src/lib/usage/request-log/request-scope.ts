@@ -27,4 +27,9 @@ export type RequestRowsRead = {
   rows: UsageRequestRow[];
   /** Whether the source's events can be read at all. */
   configured: boolean;
+  /**
+   * False when the source stopped short: a payer's events past what one log reads, or a payer whose
+   * events could not be listed. Events are read newest first, so what is missing is the oldest.
+   */
+  complete: boolean;
 };

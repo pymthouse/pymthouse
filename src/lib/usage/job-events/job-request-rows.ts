@@ -10,7 +10,14 @@
  * A job that was refused or failed has no delivered event, only cost events, so rows are keyed on the job.
  * A job's cost events are its first observation and then one per correction, each carrying the
  * difference, so its fee is their sum: what the wholesale meter adds for it.
+ *
+ * Staging and production send to one OpenMeter, so a log of every app is a log of this platform's apps.
+ * A payer whose events can't be listed, or has more than one log reads, leaves the log incomplete
+ * rather than failing it; only a log whose every payer failed is an error.
  */
+import { db } from "@/db/index";
+import { developerApps, oidcClients } from "@/db/schema";
+import { eq } from "drizzle-orm";
 import { decimalToUnits } from "@/lib/clearinghouse/money";
 import { getHostedOpenMeterClient } from "@/lib/openmeter/client";
 import { openMeterUsesLiveNetworkInTests } from "@/lib/openmeter/constants";
@@ -61,10 +68,12 @@ export type JobRequestDeps = {
   appNames: (clientIds: string[]) => Promise<Map<string, string>>;
   /** The identities a developer holds on apps they only use (`resolveViewerUsageSubjects`). */
   viewerIdentities: (userId: string) => Promise<Set<string>>;
+  /** Every app of this platform, by public client id: what a log of every app covers. */
+  platformClientIds: () => Promise<Set<string>>;
 };
 
 /** Which payers on which apps a scope may read: a pair is readable when any grant covers it. */
-type Grant = { clientIds: ReadonlySet<string> | null; payers: ReadonlySet<string> | null };
+type Grant = { clientIds: ReadonlySet<string>; payers: ReadonlySet<string> | null };
 
 function idSet(ids: readonly string[] | null | undefined): Set<string> | null {
   const kept = (ids ?? []).map((id) => id.trim()).filter(Boolean);
@@ -80,7 +89,12 @@ async function grantsFor(scope: RequestLogScope, deps: JobRequestDeps): Promise<
     case "end_user":
       return [{ clientIds: new Set([scope.clientId.trim()]), payers: new Set([scope.externalUserId.trim()]) }];
     case "admin":
-      return [{ clientIds: idSet(scope.clientIds), payers: idSet(scope.externalUserIds) }];
+      return [
+        {
+          clientIds: idSet(scope.clientIds) ?? (await deps.platformClientIds()),
+          payers: idSet(scope.externalUserIds),
+        },
+      ];
     case "developer": {
       const chosen = idSet(scope.externalUserIds);
       const managed = idSet(scope.managedClientIds);
@@ -98,7 +112,7 @@ async function grantsFor(scope: RequestLogScope, deps: JobRequestDeps): Promise<
 function allowed(grants: readonly Grant[], clientId: string, payer: string): boolean {
   return grants.some(
     (grant) =>
-      (grant.clientIds === null || grant.clientIds.has(clientId)) &&
+      grant.clientIds.has(clientId) &&
       (grant.payers === null || grant.payers.has(payer)),
   );
 }
@@ -185,8 +199,8 @@ function jobRow(jobId: string, job: JobEvents, appNames: ReadonlyMap<string, str
   };
 }
 
-/** The subjects paying for readable pairs, the busiest first. */
-function subjectsFor(rows: readonly JobPayerRow[], grants: readonly Grant[]): string[] {
+/** The subjects paying for readable pairs, the busiest first, and whether any were left out. */
+function subjectsFor(rows: readonly JobPayerRow[], grants: readonly Grant[]): { subjects: string[]; complete: boolean } {
   const weight = new Map<string, number>();
   for (const row of rows) {
     const group = row.groupBy ?? {};
@@ -195,26 +209,55 @@ function subjectsFor(rows: readonly JobPayerRow[], grants: readonly Grant[]): st
     weight.set(subject, (weight.get(subject) ?? 0) + (row.value ?? 0));
   }
   const ranked = [...weight].toSorted((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([subject]) => subject);
-  if (ranked.length > MAX_SUBJECTS) {
+  const complete = ranked.length <= MAX_SUBJECTS;
+  if (!complete) {
     console.warn("[job-request-rows] listing the busiest subjects only", { subjects: ranked.length, listed: MAX_SUBJECTS });
   }
-  return ranked.slice(0, MAX_SUBJECTS);
+  return { subjects: ranked.slice(0, MAX_SUBJECTS), complete };
 }
 
-async function subjectEvents(subject: string, range: RequestLogRange, deps: JobRequestDeps): Promise<JobEvent[]> {
+/** A subject's events, newest first, and whether all of them were read. */
+async function subjectEvents(
+  subject: string,
+  range: RequestLogRange,
+  deps: JobRequestDeps,
+): Promise<{ events: JobEvent[]; complete: boolean }> {
   const events: JobEvent[] = [];
   let cursor: string | null = null;
   for (let page = 0; page < MAX_EVENT_PAGES; page += 1) {
     const listed: JobEventsPage = await deps.eventsPage(subject, range, cursor);
     events.push(...listed.events);
     cursor = listed.nextCursor;
-    if (!cursor) return events;
+    if (!cursor) return { events, complete: true };
   }
   console.warn("[job-request-rows] subject has more job events than one log reads", {
     subject,
     read: events.length,
   });
-  return events;
+  return { events, complete: false };
+}
+
+/** Every subject's events; a subject that fails is left out, unless every one fails. */
+async function listSubjects(
+  subjects: readonly string[],
+  range: RequestLogRange,
+  deps: JobRequestDeps,
+): Promise<{ events: JobEvent[]; complete: boolean }> {
+  const settled = await Promise.allSettled(subjects.map((subject) => subjectEvents(subject, range, deps)));
+  const listed = settled.flatMap((result) => (result.status === "fulfilled" ? [result.value] : []));
+  const failed = settled.flatMap((result) => (result.status === "rejected" ? [result.reason] : []));
+  if (failed.length > 0 && listed.length === 0) {
+    throw failed[0] instanceof Error ? failed[0] : new Error("job events could not be listed");
+  }
+  for (const reason of failed) {
+    console.warn("[job-request-rows] a subject's job events could not be listed", {
+      error: reason instanceof Error ? reason.message : String(reason),
+    });
+  }
+  return {
+    events: listed.flatMap((read) => read.events),
+    complete: failed.length === 0 && listed.every((read) => read.complete),
+  };
 }
 
 export async function collectJobRequestRows(
@@ -223,13 +266,13 @@ export async function collectJobRequestRows(
   deps: JobRequestDeps,
 ): Promise<RequestRowsRead> {
   const payerRows = await deps.payerRows(range);
-  if (payerRows === null) return { rows: [], configured: false };
+  if (payerRows === null) return { rows: [], configured: false, complete: true };
   const grants = await grantsFor(scope, deps);
-  const subjects = subjectsFor(payerRows, grants);
-  const listed = await Promise.all(subjects.map((subject) => subjectEvents(subject, range, deps)));
+  const chosen = subjectsFor(payerRows, grants);
+  const listed = await listSubjects(chosen.subjects, range, deps);
 
   const jobs = new Map<string, JobEvents>();
-  for (const event of listed.flat()) {
+  for (const event of listed.events) {
     const jobId = text(event.data, "job_id");
     const said = attributes(event);
     if (!jobId || !allowed(grants, text(said, "client_id"), text(said, "external_user_id"))) continue;
@@ -241,7 +284,11 @@ export async function collectJobRequestRows(
   }
 
   const appNames = await deps.appNames([...jobs.values()].map((job) => text(attributes(job.delivered ?? job.costs[0]), "client_id")));
-  return { rows: [...jobs].map(([jobId, job]) => jobRow(jobId, job, appNames)), configured: true };
+  return {
+    rows: [...jobs].map(([jobId, job]) => jobRow(jobId, job, appNames)),
+    configured: true,
+    complete: chosen.complete && listed.complete,
+  };
 }
 
 const PAYER_GROUPS = ["client_id", "external_user_id", "subject"];
@@ -295,4 +342,11 @@ export const defaultJobRequestDeps: JobRequestDeps = {
   },
   appNames: loadAppNames,
   viewerIdentities: resolveViewerUsageSubjects,
+  async platformClientIds() {
+    const rows = await db
+      .select({ clientId: oidcClients.clientId })
+      .from(developerApps)
+      .innerJoin(oidcClients, eq(developerApps.oidcClientId, oidcClients.id));
+    return new Set(rows.map((row) => row.clientId));
+  },
 };

@@ -167,6 +167,7 @@ export async function handleEndUserMeUsageRequestsGet(
       items: result.items,
       nextCursor: result.nextCursor,
       openMeterConfigured: result.openMeterConfigured,
+      complete: result.complete,
       clientId: auth.publicClientId,
       externalUserId: auth.externalUserId,
       groupBy: "request",

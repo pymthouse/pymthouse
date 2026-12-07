@@ -1186,3 +1186,68 @@ dbTest("collectEndUserSignedTicketRequestRows keeps the actor on owner-rollup ti
   );
   assert.equal(result.rows[0]?.pipeline, "fixed");
 });
+
+test("the signed-ticket reader lists requests for an admin, a developer and one payer", async (t) => {
+  const { __testSetHostedOpenMeterClient, resetHostedOpenMeterClientForTests } =
+    await import("./client");
+  const { signedTicketUsageReader } = await import("@/lib/usage/readers/signed-ticket-usage-reader");
+  const tenantEvent = sampleEvent({
+    id: "evt-tenant",
+    subject: "app_abc:eu_tenant",
+    data: {
+      client_id: "app_abc",
+      external_user_id: "eu_tenant",
+      usage_subject: "eu_tenant",
+      gateway_request_id: "req-tenant",
+    },
+  });
+  const otherEvent = sampleEvent({
+    id: "evt-other",
+    subject: "app_abc:eu_other",
+    data: {
+      client_id: "app_abc",
+      external_user_id: "eu_other",
+      usage_subject: "eu_other",
+      gateway_request_id: "req-other",
+    },
+  });
+  __testSetHostedOpenMeterClient(
+    fakeOpenMeterClient(
+      { "app_abc:eu_tenant": [tenantEvent], "app_abc:eu_other": [otherEvent], eu_tenant: [tenantEvent] },
+      [
+        { subject: "app_abc:eu_tenant", value: 2, groupBy: { client_id: "app_abc", external_user_id: "eu_tenant" } },
+        { subject: "app_abc:eu_other", value: 1, groupBy: { client_id: "app_abc", external_user_id: "eu_other" } },
+      ],
+    ) as never,
+  );
+  t.after(() => resetHostedOpenMeterClientForTests());
+  const range = { from: "2026-07-01T00:00:00.000Z", to: "2026-08-01T00:00:00.000Z" };
+  // Subject fan-out can return a request twice; the shared pager keeps it once.
+  const ids = (read: { rows: { gatewayRequestId: string }[] }) =>
+    [...new Set(read.rows.map((row) => row.gatewayRequestId))].toSorted();
+
+  const admin = await signedTicketUsageReader.requestRows(
+    { kind: "admin", clientIds: ["app_abc"], externalUserIds: ["eu_other"] },
+    range,
+  );
+  assert.deepEqual(ids(admin), ["req-other"]);
+  assert.equal(admin.complete, true);
+
+  const developer = await signedTicketUsageReader.requestRows(
+    {
+      kind: "developer",
+      userId: "00000000-0000-0000-0000-000000000000",
+      managedClientIds: ["app_abc"],
+      memberClientIds: [],
+      externalUserIds: null,
+    },
+    range,
+  );
+  assert.deepEqual(ids(developer), ["req-other", "req-tenant"]);
+
+  const payer = await signedTicketUsageReader.requestRows(
+    { kind: "end_user", clientId: "app_abc", externalUserId: "eu_tenant" },
+    range,
+  );
+  assert.deepEqual(ids(payer), ["req-tenant"]);
+});

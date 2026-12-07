@@ -61,7 +61,7 @@ function payer(clientId: string, externalUserId: string, subject: string, value 
 function fakeDeps(
   rows: JobPayerRow[] | null,
   eventsBySubject: Record<string, JobEvent[]>,
-  options: { pageSize?: number; viewerIdentities?: string[] } = {},
+  options: { pageSize?: number; viewerIdentities?: string[]; failing?: string[]; platformApps?: string[] } = {},
 ) {
   const listed: string[] = [];
   const pageSize = options.pageSize ?? 100;
@@ -69,6 +69,7 @@ function fakeDeps(
     payerRows: async () => rows,
     eventsPage: async (subject, _range, cursor) => {
       listed.push(subject);
+      if (options.failing?.includes(subject)) throw new Error(`listing ${subject} failed`);
       const all = eventsBySubject[subject] ?? [];
       const start = cursor ? Number(cursor) : 0;
       const next = start + pageSize;
@@ -76,6 +77,7 @@ function fakeDeps(
     },
     appNames: async (clientIds) => new Map(clientIds.map((id) => [id, `name-${id}`])),
     viewerIdentities: async () => new Set(options.viewerIdentities ?? [VIEWER]),
+    platformClientIds: async () => new Set(options.platformApps ?? ["app_default"]),
   };
   return { deps, listed };
 }
@@ -93,6 +95,7 @@ test("a delivered job is one row with what it used and what it cost", async () =
     deps,
   );
   assert.equal(read.configured, true);
+  assert.equal(read.complete, true);
   assert.deepEqual(read.rows, [
     {
       time: "2026-12-07T08:27:50.000Z",
@@ -225,6 +228,109 @@ test("without job meters the log is not configured", async () => {
   const { deps } = fakeDeps(null, {});
   assert.deepEqual(
     await collectJobRequestRows({ kind: "admin", clientIds: null, externalUserIds: null }, RANGE, deps),
-    { rows: [], configured: false },
+    { rows: [], configured: false, complete: true },
   );
+});
+
+test("a log of every app covers this platform's apps, not another environment's on the same OpenMeter", async () => {
+  const { deps, listed } = fakeDeps(
+    [payer("app_default", VIEWER, VIEWER), payer("app_staging", "tester", "tester")],
+    {
+      [VIEWER]: [delivered("ours", "app_default", VIEWER, "2026-12-07T08:00:00.000Z")],
+      tester: [delivered("theirs", "app_staging", "tester", "2026-12-07T08:01:00.000Z")],
+    },
+    { platformApps: ["app_default"] },
+  );
+  const read = await collectJobRequestRows({ kind: "admin", clientIds: null, externalUserIds: null }, RANGE, deps);
+  assert.deepEqual(read.rows.map((row) => row.gatewayRequestId), ["ours"]);
+  assert.deepEqual(listed, [VIEWER]);
+});
+
+test("a payer whose events can't be listed leaves the log incomplete, not failed", async () => {
+  const { deps } = fakeDeps(
+    [payer("app_default", VIEWER, VIEWER, 2), payer("app_default", "other", "other", 1)],
+    { [VIEWER]: [delivered("j1", "app_default", VIEWER, "2026-12-07T08:00:00.000Z")] },
+    { failing: ["other"] },
+  );
+  const read = await collectJobRequestRows({ kind: "admin", clientIds: ["app_default"], externalUserIds: null }, RANGE, deps);
+  assert.deepEqual(read.rows.map((row) => row.gatewayRequestId), ["j1"]);
+  assert.equal(read.complete, false);
+});
+
+test("a log whose every payer fails is an error", async () => {
+  const { deps } = fakeDeps([payer("app_default", VIEWER, VIEWER)], {}, { failing: [VIEWER] });
+  await assert.rejects(
+    () => collectJobRequestRows({ kind: "end_user", clientId: "app_default", externalUserId: VIEWER }, RANGE, deps),
+    /listing .* failed/,
+  );
+});
+
+test("a payer with more events than one log reads leaves it incomplete, newest kept", async () => {
+  const events = Array.from({ length: 25 }, (_, index) =>
+    delivered(`j${index}`, "app_default", VIEWER, new Date(Date.UTC(2026, 11, 7, 8, 59 - index)).toISOString()),
+  );
+  const { deps } = fakeDeps([payer("app_default", VIEWER, VIEWER)], { [VIEWER]: events }, { pageSize: 1 });
+  const read = await collectJobRequestRows({ kind: "end_user", clientId: "app_default", externalUserId: VIEWER }, RANGE, deps);
+  assert.equal(read.complete, false);
+  assert.equal(read.rows.length, 20);
+  assert.ok(read.rows.some((row) => row.gatewayRequestId === "j0"));
+  assert.ok(!read.rows.some((row) => row.gatewayRequestId === "j24"));
+});
+
+test("the default wiring reads payers from both job meters and pages events by cursor", async (t) => {
+  const { __testSetHostedOpenMeterClient, resetHostedOpenMeterClientForTests } = await import(
+    "@/lib/openmeter/client"
+  );
+  const { defaultJobRequestDeps } = await import("@/lib/usage/job-events/job-request-rows");
+  const meterCalls: Array<{ meter: string; groupBy: unknown }> = [];
+  const listCalls: Array<Record<string, unknown>> = [];
+  __testSetHostedOpenMeterClient({
+    meters: {
+      query: async (meter: string, query: { groupBy: unknown }) => {
+        meterCalls.push({ meter, groupBy: query.groupBy });
+        return { data: [{ value: meter === "livepeer_job_deliveries" ? 3 : 0.5, groupBy: { subject: VIEWER } }] };
+      },
+    },
+    events: {
+      listV2: async (params: Record<string, unknown>) => {
+        listCalls.push(params);
+        return {
+          items: [{ event: { id: "e1", type: "livepeer.job.delivered", subject: VIEWER, time: "2026-12-07T08:27:50Z", data: { job_id: "j1" } } }],
+          nextCursor: params.cursor ? null : "page-2",
+        };
+      },
+    },
+  } as never);
+  const live = process.env.OPENMETER_TEST_LIVE;
+  process.env.OPENMETER_TEST_LIVE = "1";
+  t.after(() => {
+    resetHostedOpenMeterClientForTests();
+    if (live === undefined) delete process.env.OPENMETER_TEST_LIVE;
+    else process.env.OPENMETER_TEST_LIVE = live;
+  });
+
+  const rows = await defaultJobRequestDeps.payerRows(RANGE);
+  assert.deepEqual(meterCalls.map((call) => call.meter).toSorted(), ["livepeer_job_deliveries", "livepeer_job_wholesale_usd"]);
+  assert.deepEqual(meterCalls[0]?.groupBy, ["client_id", "external_user_id", "subject"]);
+  // A failed job's cost ranks no payer: only deliveries weigh.
+  assert.deepEqual(rows?.map((row) => row.value), [3, 0]);
+
+  const first = await defaultJobRequestDeps.eventsPage(VIEWER, RANGE, null);
+  assert.equal(first.nextCursor, "page-2");
+  assert.equal(first.events[0]?.time, "2026-12-07T08:27:50.000Z");
+  const filter = JSON.parse(String(listCalls[0]?.filter));
+  assert.deepEqual(filter, {
+    type: { in: ["livepeer.job.delivered", "livepeer.job.cost"] },
+    subject: { eq: VIEWER },
+    time: { gte: RANGE.from, lte: RANGE.to },
+  });
+  const second = await defaultJobRequestDeps.eventsPage(VIEWER, RANGE, "page-2");
+  assert.equal(listCalls[1]?.cursor, "page-2");
+  assert.equal(second.nextCursor, null);
+});
+
+test("without OpenMeter the default wiring reads nothing", async () => {
+  const { defaultJobRequestDeps } = await import("@/lib/usage/job-events/job-request-rows");
+  assert.equal(await defaultJobRequestDeps.payerRows(RANGE), null);
+  assert.deepEqual(await defaultJobRequestDeps.eventsPage(VIEWER, RANGE, null), { events: [], nextCursor: null });
 });

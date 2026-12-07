@@ -38,4 +38,6 @@ export type UsageRequestPage = {
   items: UsageRequestRow[];
   nextCursor: string | null;
   openMeterConfigured: boolean;
+  /** False when a source stopped short, so the oldest requests in the range are missing. */
+  complete: boolean;
 };

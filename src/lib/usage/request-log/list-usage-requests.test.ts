@@ -44,10 +44,11 @@ function depsFor(tickets: UsageReader, jobs: UsageReader, jobApps: readonly stri
 }
 
 test("a developer's apps are read by their own sources, and the rows paged as one log", async () => {
-  const tickets = fakeReader({ rows: [row("t1", "2026-12-07T08:00:00.000Z")], configured: true });
+  const tickets = fakeReader({ rows: [row("t1", "2026-12-07T08:00:00.000Z")], configured: true, complete: true });
   const jobs = fakeReader({
     rows: [row("j1", "2026-12-07T09:00:00.000Z"), row("j2", "2026-12-07T07:00:00.000Z")],
     configured: true,
+    complete: true,
   });
   const page = await listUsageRequests(
     {
@@ -81,8 +82,8 @@ test("a developer's apps are read by their own sources, and the rows paged as on
 });
 
 test("an admin's log of every app asks every source", async () => {
-  const tickets = fakeReader({ rows: [], configured: true });
-  const jobs = fakeReader({ rows: [row("j1", "2026-12-07T09:00:00.000Z")], configured: true });
+  const tickets = fakeReader({ rows: [], configured: true, complete: true });
+  const jobs = fakeReader({ rows: [row("j1", "2026-12-07T09:00:00.000Z")], configured: true, complete: true });
   const page = await listUsageRequests(
     { kind: "admin", clientIds: null, externalUserIds: null },
     RANGE,
@@ -94,8 +95,8 @@ test("an admin's log of every app asks every source", async () => {
 });
 
 test("one payer's log is read by their app's source alone", async () => {
-  const tickets = fakeReader({ rows: [], configured: true });
-  const jobs = fakeReader({ rows: [row("j1", "2026-12-07T09:00:00.000Z")], configured: true });
+  const tickets = fakeReader({ rows: [], configured: true, complete: true });
+  const jobs = fakeReader({ rows: [row("j1", "2026-12-07T09:00:00.000Z")], configured: true, complete: true });
   await listUsageRequests(
     { kind: "end_user", clientId: "app_chat", externalUserId: "user-1" },
     { ...RANGE, gatewayRequestIds: ["j1"] },
@@ -106,13 +107,25 @@ test("one payer's log is read by their app's source alone", async () => {
 });
 
 test("a developer with no apps gets an empty log, configured as the platform is", async () => {
-  const tickets = fakeReader({ rows: [], configured: true });
-  const jobs = fakeReader({ rows: [], configured: true });
+  const tickets = fakeReader({ rows: [], configured: true, complete: true });
+  const jobs = fakeReader({ rows: [], configured: true, complete: true });
   const page = await listUsageRequests(
     { kind: "developer", userId: "viewer", managedClientIds: [], memberClientIds: [], externalUserIds: null },
     {},
     { ...depsFor(tickets.reader, jobs.reader, []), configured: () => false },
   );
-  assert.deepEqual(page, { items: [], nextCursor: null, openMeterConfigured: false });
+  assert.deepEqual(page, { items: [], nextCursor: null, openMeterConfigured: false, complete: true });
   assert.equal(tickets.asked.length + jobs.asked.length, 0);
+});
+
+test("a log is incomplete when any source stopped short", async () => {
+  const tickets = fakeReader({ rows: [], configured: true, complete: true });
+  const jobs = fakeReader({ rows: [row("j1", "2026-12-07T09:00:00.000Z")], configured: true, complete: false });
+  const page = await listUsageRequests(
+    { kind: "admin", clientIds: null, externalUserIds: null },
+    RANGE,
+    depsFor(tickets.reader, jobs.reader, []),
+  );
+  assert.equal(page.complete, false);
+  assert.equal(page.items.length, 1);
 });

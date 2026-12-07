@@ -201,6 +201,7 @@ export async function handleMeUsageRequestsGet(
       items: result.items,
       nextCursor: result.nextCursor,
       openMeterConfigured: result.openMeterConfigured,
+      complete: result.complete,
       scope,
       groupBy: "request",
     });

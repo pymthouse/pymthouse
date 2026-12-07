@@ -99,5 +99,5 @@ export async function listUsageRequests(
     },
   );
   const openMeterConfigured = reads.length > 0 ? reads.some((read) => read.configured) : deps.configured();
-  return { ...page, openMeterConfigured };
+  return { ...page, openMeterConfigured, complete: reads.every((read) => read.complete) };
 }

@@ -30,6 +30,8 @@ type RequestsResponse = {
   items: UsageRequestRow[];
   nextCursor: string | null;
   openMeterConfigured: boolean;
+  /** False when the oldest requests in the range are missing. */
+  complete?: boolean;
   error?: string;
 };
 
@@ -236,6 +238,7 @@ export function RequestTable({
   onLoadMore,
   compact,
   showIdentity,
+  incomplete,
 }: Readonly<{
   items: UsageRequestRow[];
   nextCursor: string | null;
@@ -244,9 +247,16 @@ export function RequestTable({
   compact?: boolean;
   /** Render the identity column (hidden when every row is one known identity). */
   showIdentity?: boolean;
+  /** The log stopped short, so the oldest requests in the range are missing. */
+  incomplete?: boolean;
 }>) {
   return (
     <>
+      {incomplete ? (
+        <p className="mb-2 text-xs text-amber-300/80">
+          Only the newest requests in this period are listed. Narrow the dates to see older ones.
+        </p>
+      ) : null}
       <div className="overflow-x-auto -mx-1">
         <table className="w-full min-w-[640px] text-left text-sm">
           <thead>
@@ -575,6 +585,8 @@ function SessionTable({
 
 type HistoryPageResult = {
   openMeterConfigured: boolean;
+  /** False when the oldest requests in the range are missing. */
+  complete: boolean;
   nextCursor: string | null;
   items: SignedTicketSessionRow[] | UsageRequestRow[];
   mode: ViewMode;
@@ -584,11 +596,13 @@ function applyHistoryPage(
   page: HistoryPageResult,
   append: boolean,
   setOpenMeterConfigured: (value: boolean) => void,
+  setComplete: (value: boolean) => void,
   setNextCursor: (value: string | null) => void,
   setSessions: Dispatch<SetStateAction<SignedTicketSessionRow[]>>,
   setRequests: Dispatch<SetStateAction<UsageRequestRow[]>>,
 ): void {
   setOpenMeterConfigured(page.openMeterConfigured);
+  setComplete(page.complete);
   setNextCursor(page.nextCursor);
   if (page.mode === "session") {
     const rows = page.items as SignedTicketSessionRow[];
@@ -747,6 +761,7 @@ function HistoryBody({
   viewMode,
   sessions,
   requests,
+  requestsComplete,
   nextCursor,
   loadingMore,
   onLoadMore,
@@ -761,6 +776,7 @@ function HistoryBody({
   viewMode: ViewMode;
   sessions: SignedTicketSessionRow[];
   requests: UsageRequestRow[];
+  requestsComplete: boolean;
   nextCursor: string | null;
   loadingMore: boolean;
   onLoadMore: () => void;
@@ -808,6 +824,7 @@ function HistoryBody({
       loadingMore={loadingMore}
       onLoadMore={onLoadMore}
       showIdentity
+      incomplete={!requestsComplete}
     />
   );
 }
@@ -846,6 +863,7 @@ export default function SignedTicketRequestHistory({
   const [requests, setRequests] = useState<UsageRequestRow[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [openMeterConfigured, setOpenMeterConfigured] = useState(true);
+  const [complete, setComplete] = useState(true);
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -925,6 +943,7 @@ export default function SignedTicketRequestHistory({
 
       return {
         openMeterConfigured: body.openMeterConfigured !== false,
+        complete: body.complete !== false,
         nextCursor: body.nextCursor,
         items: body.items,
         mode,
@@ -948,6 +967,7 @@ export default function SignedTicketRequestHistory({
           page,
           false,
           setOpenMeterConfigured,
+          setComplete,
           setNextCursor,
           setSessions,
           setRequests,
@@ -989,6 +1009,7 @@ export default function SignedTicketRequestHistory({
         page,
         true,
         setOpenMeterConfigured,
+        setComplete,
         setNextCursor,
         setSessions,
         setRequests,
@@ -1035,6 +1056,7 @@ export default function SignedTicketRequestHistory({
         viewMode={viewMode}
         sessions={sessions}
         requests={requests}
+        requestsComplete={complete}
         nextCursor={nextCursor}
         loadingMore={loadingMore}
         onLoadMore={() => void onLoadMore()}

@@ -398,7 +398,7 @@ function usageEventsClient(): OpenMeter | null {
   return getHostedOpenMeterClient();
 }
 
-const NOT_CONFIGURED: RequestRowsRead = { rows: [], configured: false };
+const NOT_CONFIGURED: RequestRowsRead = { rows: [], configured: false, complete: true };
 
 async function signedTicketRequestRows(matching: IngestedEventLike[]): Promise<UsageRequestRow[]> {
   const appNames = await loadAppNames(
@@ -433,7 +433,7 @@ export async function collectAdminSignedTicketRequestRows(
       eventMatchesAdminSignedTicket(ev, clientIdFilter) &&
       eventMatchesUsageSubjectKeys(ev, identityKeys),
   );
-  return { rows: await signedTicketRequestRows(matching), configured: true };
+  return { rows: await signedTicketRequestRows(matching), configured: true, complete: true };
 }
 
 /**
@@ -451,7 +451,7 @@ export async function collectDeveloperSignedTicketRequestRows(
   const managed = normalizeClientIdFilter(null, input.managedClientIds);
   const member = normalizeClientIdFilter(null, input.memberClientIds);
   if (!managed && !member) {
-    return { rows: [], configured: true };
+    return { rows: [], configured: true, complete: true };
   }
 
   const identityKeys = buildSubjectMatchKeys(normalizeIdentityFilter(input.externalUserIds));
@@ -483,7 +483,7 @@ export async function collectDeveloperSignedTicketRequestRows(
     }
     return Boolean(member && eventMatchesViewerSubjects(ev, viewerSubjects, member));
   });
-  return { rows: await signedTicketRequestRows(matching), configured: true };
+  return { rows: await signedTicketRequestRows(matching), configured: true, complete: true };
 }
 
 export type CollectEndUserSignedTicketRequestsInput = {
@@ -503,7 +503,7 @@ export async function collectEndUserSignedTicketRequestRows(
   const client = usageEventsClient();
   if (!client) return NOT_CONFIGURED;
   if (!externalUserId || !clientId) {
-    return { rows: [], configured: true };
+    return { rows: [], configured: true, complete: true };
   }
 
   // Query CE subjects by payer (owner / eu_… / legacy compound) but filter
@@ -550,7 +550,7 @@ export async function collectEndUserSignedTicketRequestRows(
       eventMatchesViewerSubjects(ev, subjects, clientIdFilter) &&
       eventMatchesUsageSubjectKeys(ev, actorKeys),
   );
-  return { rows: await signedTicketRequestRows(matching), configured: true };
+  return { rows: await signedTicketRequestRows(matching), configured: true, complete: true };
 }
 
 /**
