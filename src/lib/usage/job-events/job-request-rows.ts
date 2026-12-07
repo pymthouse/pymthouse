@@ -132,6 +132,17 @@ function attributes(event: JobEvent): Record<string, unknown> {
   return value && typeof value === "object" ? (value as Record<string, unknown>) : {};
 }
 
+/** `12` and `5` as `12.5`; `12` alone when there is no fraction. */
+function withFraction(integer: string, fraction: string): string {
+  return fraction ? integer + "." + fraction : integer;
+}
+
+function trimTrailingZeros(digits: string): string {
+  let end = digits.length;
+  while (end > 0 && digits[end - 1] === "0") end -= 1;
+  return digits.slice(0, end);
+}
+
 /** A decimal string, `1.07E-7` included, as plain digits: `0.000000107`. */
 function plainDecimal(raw: string): string | null {
   const match = /^(-?)(\d+)(?:\.(\d*))?[eE]([+-]?\d+)$/.exec(raw);
@@ -144,7 +155,7 @@ function plainDecimal(raw: string): string | null {
   const at = Math.max(point, 1);
   const integer = padded.slice(0, at).replace(/^0+(?=\d)/, "");
   const rest = padded.slice(at);
-  return `${sign}${integer}${rest ? `.${rest}` : ""}`;
+  return sign + withFraction(integer, rest);
 }
 
 /** The billable fee of one cost event, in atto-USD; 0 when it has none. */
@@ -160,15 +171,16 @@ function billableAtto(event: JobEvent): bigint {
 function attoToMicrosString(atto: bigint): string {
   const negative = atto < 0n;
   const magnitude = negative ? -atto : atto;
-  const fraction = (magnitude % ATTO_PER_MICRO).toString().padStart(12, "0").replace(/0+$/, "");
-  const micros = `${magnitude / ATTO_PER_MICRO}${fraction ? `.${fraction}` : ""}`;
+  const fraction = trimTrailingZeros((magnitude % ATTO_PER_MICRO).toString().padStart(12, "0"));
+  const micros = withFraction((magnitude / ATTO_PER_MICRO).toString(), fraction);
   return negative && micros !== "0" ? `-${micros}` : micros;
 }
 
 type JobEvents = { delivered?: JobEvent; costs: JobEvent[] };
 
 function earliest(events: readonly JobEvent[]): string {
-  return events.map((event) => event.time ?? "").filter(Boolean).toSorted()[0] ?? new Date(0).toISOString();
+  const times = events.map((event) => event.time ?? "").filter(Boolean);
+  return times.toSorted((a, b) => a.localeCompare(b))[0] ?? new Date(0).toISOString();
 }
 
 function jobRow(jobId: string, job: JobEvents, appNames: ReadonlyMap<string, string>): UsageRequestRow {
