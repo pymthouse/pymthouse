@@ -1,9 +1,9 @@
 import { NextResponse } from "next/server";
 
 import { withAdminGuard } from "@/lib/api-guards";
-import { createCorrelationId, writeAuditLog } from "@/lib/audit";
 import { parseAdminGrantBody } from "@/lib/billing/admin-grant-body";
 import { adminGrantKey } from "@/lib/billing/admin-grant-idempotency";
+import { auditPlatformGrantFund } from "@/lib/billing/platform-promo-audit";
 import { platformGrantProblem, promoEntryJson } from "@/lib/billing/platform-promo-http";
 import { fundPlatformGrant } from "@/lib/clearinghouse/platform-grant";
 
@@ -33,23 +33,15 @@ export const POST = withAdminGuard(async (request, context) => {
     source: "fund",
     note,
   });
-  const correlationId = createCorrelationId();
-  const audit = (status: "success" | "error", metadata: Record<string, unknown>) =>
-    writeAuditLog({
-      clientId: null,
-      actorUserId: context.admin.id,
-      action: "admin_platform_grant_fund",
-      status,
-      correlationId,
-      metadata: { amountUsdMicros: amountUsdMicros.toString(), note, ...metadata },
-    });
   try {
     const entry = await fundPlatformGrant({ amountUsdMicros, key, note, adminId: context.admin.id });
-    await audit("success", { entryId: entry.id, livemode: entry.livemode });
+    await auditPlatformGrantFund(context.admin.id, { amountUsdMicros, note }, { entryId: entry.id, livemode: entry.livemode });
     return NextResponse.json(promoEntryJson(entry));
   } catch (err) {
     const problem = platformGrantProblem(err);
-    await audit("error", { error: err instanceof Error ? err.message : String(err) });
+    await auditPlatformGrantFund(context.admin.id, { amountUsdMicros, note }, {
+      error: err instanceof Error ? err.message : String(err),
+    });
     if (problem) return problem;
     throw err;
   }

@@ -90,7 +90,7 @@ function registerMetadataRoutes(routes: MetadataRoute[]): void {
 }
 
 registerMetadataRoutes([
-  ["get", "/api/v1/internal/me/usage/requests", OPENAPI_TAGS.viewerUsage, "List signed-ticket request history for the session user"],
+  ["get", "/api/v1/internal/me/usage/requests", OPENAPI_TAGS.viewerUsage, "List request history (signed tickets and jobs) for the session user"],
   ["get", "/api/v1/internal/dashboard/usage", OPENAPI_TAGS.viewerUsage, "Dashboard usage summary for the session user"],
   ["get", "/api/v1/internal/apps", OPENAPI_TAGS.appsAdmin, "List apps for the signed-in provider", "v"],
   ["post", "/api/v1/internal/apps", OPENAPI_TAGS.appsAdmin, "Create app", "v"],

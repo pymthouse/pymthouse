@@ -92,6 +92,19 @@ A refusal is kept for 30 s. A failure to reach PymtHouse answers 503 and is not 
 against `builderCore.ref` by `.github/workflows/engine-parts.yml`
 (`cd deploy/builder/engine && pytest`, with builder-core installed).
 
+**OpenAI routes on the worker.** With `LPB_OPENAI_MODELS` set, the worker serves `GET /v1/models`,
+`POST /v1/chat/completions` and `POST /v1/completions`, each request a paid job on the app its model names.
+Replies stream as they arrive and keep tool calls. Unset, those routes do not exist (404).
+
+For Qwen4 in Cursor, add `Qwen4-35B-A3B-low`, `Qwen4-35B-A3B-high`, `Qwen4-35B-A3B-xhigh`, and
+`Qwen4-35B-A3B-off` as custom models. The worker lists these IDs when the base Qwen4 model has an available runner.
+Each suffix fixes the chat reasoning profile for the entire tool exchange. The unsuffixed model defaults to
+High and accepts an explicit effort. All profiles enable thinking except the explicit Off alias.
+
+| Variable | Value |
+|---|---|
+| `LPB_OPENAI_MODELS` | `model=app` pairs separated by commas, the model being the name the runner serves: `Qwen4-35B-A3B=blueclaw/chat/qwen4-35b-a3b` in both environments. Not a secret. `LPB_OPENAI_APP` (one app for every model) is the alternative; set one, not both |
+
 **Signer key.** The signer keeps PymtHouse's Turnkey automation.
 - At each start, `signer-turnkey-bootstrap` exports the wallet account into a keystore under
   `/run/signer-key`, never the volume. The keystore is encrypted with a password made for that start.

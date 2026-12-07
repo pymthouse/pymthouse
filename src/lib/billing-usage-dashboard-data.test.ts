@@ -224,6 +224,8 @@ test("Explorer with only default membership sees Livepeer Direct alone", async (
     assert.equal(result.data.orderedApps[0]?.usageKind, "personal");
     assert.equal(result.data.totalRequests, 3);
     assert.equal(result.data.totalNetworkFeeUsdMicros.toString(), "3000");
+    // The default app is on OpenMeter, so builders' accounts have not moved: the page shows the plan.
+    assert.equal(result.data.builderAccount, null);
   });
 });
 

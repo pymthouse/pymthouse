@@ -3,11 +3,10 @@ import { getServerSession } from "next-auth";
 
 import { authOptions } from "@/lib/next-auth-options";
 import {
-  listAdminSignedTicketRequests,
   listAdminSignedTicketSessions,
-  listDeveloperSignedTicketRequests,
   listDeveloperSignedTicketSessions,
 } from "@/lib/openmeter/signed-ticket-events";
+import { listUsageRequests } from "@/lib/usage/request-log/list-usage-requests";
 import {
   resolveViewerUsageClientScopes,
   type ViewerUsageClientScopes,
@@ -105,7 +104,7 @@ function parseOptionalDateRange(
   return { from: parsed.from, to: parsed.to };
 }
 
-/** Session-authenticated viewer signed-ticket history (Internal API). */
+/** Session-authenticated viewer request history: signed tickets and jobs (Internal API). */
 export async function handleMeUsageRequestsGet(
   request: NextRequest,
 ): Promise<NextResponse> {
@@ -181,18 +180,28 @@ export async function handleMeUsageRequestsGet(
       });
     }
 
-    const result =
+    const result = await listUsageRequests(
       scope === "all"
-        ? await listAdminSignedTicketRequests({ ...adminInput, manifestId })
-        : await listDeveloperSignedTicketRequests({
-            ...developerInput,
-            manifestId,
-          });
+        ? {
+            kind: "admin",
+            clientIds: adminInput.clientIds ?? null,
+            externalUserIds: listInput.externalUserIds ?? null,
+          }
+        : {
+            kind: "developer",
+            userId,
+            managedClientIds: viewerScopes.managed,
+            memberClientIds: viewerScopes.member,
+            externalUserIds: listInput.externalUserIds ?? null,
+          },
+      { ...listInput, manifestId },
+    );
 
     return NextResponse.json({
       items: result.items,
       nextCursor: result.nextCursor,
       openMeterConfigured: result.openMeterConfigured,
+      complete: result.complete,
       scope,
       groupBy: "request",
     });

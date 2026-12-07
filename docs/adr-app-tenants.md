@@ -163,12 +163,24 @@ since agents bill an owner wallet too.
     payer's `retry`, never the page's.
 - **Apps.** An app moves on its own ("Moving an app", below), before its owner's wallet: preflight refuses a
   payer while any app they own is still on OpenMeter.
+- **An operator runs it, once.** `scripts/clearinghouse-move-builders.ts` (`builder-moves-run.ts`) moves the
+  default app and its builders in one supervised run, after the merchant apps' run:
+  - **The default app.** It is put on the plane the operator names (`--plane`), only while it is still on
+    OpenMeter, then flipped, and every payer is enrolled in the same sitting, so no existing builder is
+    given new-builder starter credit in between. `--promo-usd` and `--promo-key` fund the platform grant's
+    promo, which the free and starter credit draw on.
+  - **Each builder's own apps** still on OpenMeter and billed to them are flipped. A merchant app is left to
+    the apps' run, and its owner's wallet waits for it.
+  - **Each wallet**, every unfinished one or those named with `--payer`, in passes: the first starts its
+    quiet period, a later one freezes, credits and checks it. A short promo waits for an operator.
+  - Without `--apply` it only reads. Each step is audited under the admin named with `--admin`, as the
+    routes do, and the run can be repeated at any time.
 
 ## Moving an app (0064, 0065)
 
 Existing users move in one supervised operator run (owner decision, 2026-12-07, replacing a scheduled
 carry-on): moving them is a one-time transition, so it gets no lasting machinery. This is one app's part. The platform default app
-moves by the owner wallet moves above, and its flip waits on the signer cutover.
+moves with its builders' wallets, by the builders' run above.
 
 - **Flip.** The app's balance authority becomes m4 (`setAppBalanceBinding`). From then:
   - the old signer refuses the app at every OpenMeter balance (`signing_moved`), so its users' OpenMeter

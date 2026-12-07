@@ -29,9 +29,14 @@ import {
 import { millisToSecsString } from "@/lib/openmeter/usage-read";
 import { PLATFORM_DEFAULT_USAGE_DISPLAY_NAME } from "@/lib/platform-default-labels";
 import { resolveSignedTicketAppAttribution } from "@/lib/openmeter/signed-ticket-attribution";
+import {
+  clampRequestPageLimit,
+  decodeOffsetCursor,
+  encodeOffsetCursor,
+} from "@/lib/usage/request-log/page-request-rows";
+import type { UsageRequestRow } from "@/lib/usage/request-log/request-row";
+import type { RequestRowsRead } from "@/lib/usage/request-log/request-scope";
 
-const DEFAULT_PAGE_SIZE = 25;
-const MAX_PAGE_SIZE = 50;
 const LIST_FETCH_LIMIT = 100;
 /** Cap meter-discovered subjects so admin event fan-out stays bounded. */
 const MAX_ADMIN_DISCOVERED_SUBJECTS = 40;
@@ -44,67 +49,32 @@ export class SignedTicketEventsListError extends Error {
   }
 }
 
-export type SignedTicketRequestRow = {
-  time: string;
-  clientId: string;
-  appName?: string;
-  externalUserId: string;
-  gatewayRequestId: string;
-  pipeline: string;
-  modelId: string;
-  networkFeeUsdMicros: string;
-  feeWei?: string;
-  pixels?: string;
-  manifestId?: string;
-  ethUsdPrice?: string;
-  billableSecs?: number;
-  eventId: string;
-};
-
 /**
- * Signed-ticket history for a signed-in developer.
+ * Signed-ticket requests for a signed-in developer.
  *
  * `managedClientIds` are apps the viewer owns or administers — every identity's
  * requests are readable there, which is what makes per-identity request logs
  * work on the Usage page. `memberClientIds` are apps where the viewer only holds
  * an `app_users` membership, so those stay limited to the viewer's own subjects.
  */
-export type ListDeveloperSignedTicketRequestsInput = {
+export type CollectDeveloperSignedTicketRequestsInput = {
   userId: string;
   /** Public OIDC client_ids (app_…), not developer_apps.id. */
-  managedClientIds: string[];
-  memberClientIds: string[];
+  managedClientIds: readonly string[];
+  memberClientIds: readonly string[];
   /** When set, only return requests for these identities (external_user_id). */
-  externalUserIds?: string[] | null;
-  /** When set, only return requests for this stream/session mid. */
-  manifestId?: string | null;
-  cursor?: string | null;
-  limit?: number;
-  from?: string;
-  to?: string;
+  externalUserIds?: readonly string[] | null;
+  from: string;
+  to: string;
 };
 
-export type ListAdminSignedTicketRequestsInput = {
-  /**
-   * Public OIDC client_id(s) (app_…), not developer_apps.id.
-   * Prefer `clientIds`; `clientId` is kept for single-app callers.
-   */
-  clientId?: string | null;
-  clientIds?: string[] | null;
+export type CollectAdminSignedTicketRequestsInput = {
+  /** Public OIDC client_ids (app_…), not developer_apps.id; every app when null. */
+  clientIds?: readonly string[] | null;
   /** When set, only return requests for these identities (external_user_id). */
-  externalUserIds?: string[] | null;
-  /** When set, only return requests for this stream/session mid. */
-  manifestId?: string | null;
-  cursor?: string | null;
-  limit?: number;
-  from?: string;
-  to?: string;
-};
-
-export type ListViewerSignedTicketRequestsResult = {
-  items: SignedTicketRequestRow[];
-  nextCursor: string | null;
-  openMeterConfigured: boolean;
+  externalUserIds?: readonly string[] | null;
+  from: string;
+  to: string;
 };
 
 /** One remote-signer session (manifest_id) with cycle fee totals from analytics meters. */
@@ -160,8 +130,6 @@ type IngestedEventLike = {
 };
 
 type DateLikeValue = Date | string | undefined;
-
-type OffsetCursor = { offset: number };
 
 /** Normalize SDK / Konnect list payloads into IngestedEvent-shaped rows. */
 export function coerceIngestedEvent(raw: unknown): IngestedEventLike | null {
@@ -381,7 +349,7 @@ export function eventMatchesAdminSignedTicket(
 export function normalizeSignedTicketEvent(
   event: IngestedEventLike,
   appNameByClientId?: ReadonlyMap<string, string>,
-): SignedTicketRequestRow | null {
+): UsageRequestRow | null {
   if (!event?.event) {
     return null;
   }
@@ -422,162 +390,86 @@ export function normalizeSignedTicketEvent(
   };
 }
 
-async function listSignedTicketRequestsForSubjects(input: {
-  subjects: ReadonlySet<string>;
-  /**
-   * When set, post-filter events to these actor external_user_id values
-   * (used for owner_rollup end-user self-serve history).
-   */
-  actorExternalUserIds?: ReadonlySet<string> | null;
-  clientId?: string | null;
-  clientIds?: string[] | null;
-  manifestId?: string | null;
-  gatewayRequestIds?: ReadonlySet<string> | null;
-  cursor?: string | null;
-  limit?: number;
-  from?: string;
-  to?: string;
-}): Promise<ListViewerSignedTicketRequestsResult> {
+/** The configured hosted client, or null when signed-ticket events can't be read. */
+function usageEventsClient(): OpenMeter | null {
   if (!requireOpenMeterForUsageReads() || !isOpenMeterEnabled()) {
-    return { items: [], nextCursor: null, openMeterConfigured: false };
+    return null;
   }
+  return getHostedOpenMeterClient();
+}
 
-  const client = getHostedOpenMeterClient();
-  if (!client) {
-    return { items: [], nextCursor: null, openMeterConfigured: false };
-  }
+const NOT_CONFIGURED: RequestRowsRead = { rows: [], configured: false, complete: true };
 
-  if (input.subjects.size === 0) {
-    return { items: [], nextCursor: null, openMeterConfigured: true };
-  }
-
-  const cycle = calendarMonthBoundsUtc(new Date());
-  const from = input.from?.trim() || cycle.start;
-  const to = input.to?.trim() || cycle.end;
-  const limit = clampLimit(input.limit);
-  const idFilter = normalizeGatewayRequestIdFilter(input.gatewayRequestIds);
-  const offset = idFilter ? 0 : decodeOffsetCursor(input.cursor);
-  const clientIdFilter = normalizeClientIdFilter(input.clientId, input.clientIds);
-
-  const rawEvents = await fetchSignedTicketEvents({
-    client,
-    subjects: input.subjects,
-    clientIds: clientIdFilter,
-    from,
-    to,
-  });
-
-  const actorKeys = buildSubjectMatchKeys(input.actorExternalUserIds);
-  const matching = rawEvents.filter(
-    (ev) =>
-      eventMatchesViewerSubjects(ev, input.subjects, clientIdFilter) &&
-      eventMatchesUsageSubjectKeys(ev, actorKeys),
+async function signedTicketRequestRows(matching: IngestedEventLike[]): Promise<UsageRequestRow[]> {
+  const appNames = await loadAppNames(
+    matching.map((ev) => eventClientId(ev)).filter((id): id is string => Boolean(id)),
   );
-
-  return pageSignedTicketEvents(
-    matching,
-    limit,
-    offset,
-    input.manifestId,
-    idFilter,
-  );
+  return matching
+    .map((ev) => normalizeSignedTicketEvent(ev, appNames))
+    .filter((row): row is UsageRequestRow => row != null);
 }
 
 /**
- * Platform-wide signed-ticket history for admins (All Usage).
+ * Platform-wide signed-ticket requests for admins (All Usage).
  * Does not filter by viewer subjects — only event type + optional clientId(s).
  */
-export async function listAdminSignedTicketRequests(
-  input: ListAdminSignedTicketRequestsInput,
-): Promise<ListViewerSignedTicketRequestsResult> {
-  if (!requireOpenMeterForUsageReads() || !isOpenMeterEnabled()) {
-    return { items: [], nextCursor: null, openMeterConfigured: false };
-  }
+export async function collectAdminSignedTicketRequestRows(
+  input: CollectAdminSignedTicketRequestsInput,
+): Promise<RequestRowsRead> {
+  const client = usageEventsClient();
+  if (!client) return NOT_CONFIGURED;
 
-  const client = getHostedOpenMeterClient();
-  if (!client) {
-    return { items: [], nextCursor: null, openMeterConfigured: false };
-  }
-
-  const cycle = calendarMonthBoundsUtc(new Date());
-  const from = input.from?.trim() || cycle.start;
-  const to = input.to?.trim() || cycle.end;
-  const limit = clampLimit(input.limit);
-  const offset = decodeOffsetCursor(input.cursor);
-  const clientIdFilter = normalizeClientIdFilter(input.clientId, input.clientIds);
-
+  const clientIdFilter = normalizeClientIdFilter(null, input.clientIds ?? null);
   const rawEvents = await fetchPlatformSignedTicketEvents({
     client,
     clientIds: clientIdFilter,
-    from,
-    to,
+    from: input.from,
+    to: input.to,
   });
 
-  const identityKeys = buildSubjectMatchKeys(
-    normalizeIdentityFilter(input.externalUserIds),
-  );
+  const identityKeys = buildSubjectMatchKeys(normalizeIdentityFilter(input.externalUserIds));
   const matching = rawEvents.filter(
     (ev) =>
       eventMatchesAdminSignedTicket(ev, clientIdFilter) &&
       eventMatchesUsageSubjectKeys(ev, identityKeys),
   );
-
-  return pageSignedTicketEvents(matching, limit, offset, input.manifestId);
+  return { rows: await signedTicketRequestRows(matching), configured: true, complete: true };
 }
 
 /**
- * Signed-ticket history for a developer's Usage page.
+ * Signed-ticket requests for a developer's Usage page.
  *
  * Managed apps are read app-wide (all identities, optionally narrowed to
  * selected ones); membership-only apps stay gated on the viewer's own subjects.
  */
-export async function listDeveloperSignedTicketRequests(
-  input: ListDeveloperSignedTicketRequestsInput,
-): Promise<ListViewerSignedTicketRequestsResult> {
-  if (!requireOpenMeterForUsageReads() || !isOpenMeterEnabled()) {
-    return { items: [], nextCursor: null, openMeterConfigured: false };
-  }
-
-  const client = getHostedOpenMeterClient();
-  if (!client) {
-    return { items: [], nextCursor: null, openMeterConfigured: false };
-  }
+export async function collectDeveloperSignedTicketRequestRows(
+  input: CollectDeveloperSignedTicketRequestsInput,
+): Promise<RequestRowsRead> {
+  const client = usageEventsClient();
+  if (!client) return NOT_CONFIGURED;
 
   const managed = normalizeClientIdFilter(null, input.managedClientIds);
   const member = normalizeClientIdFilter(null, input.memberClientIds);
   if (!managed && !member) {
-    return { items: [], nextCursor: null, openMeterConfigured: true };
+    return { rows: [], configured: true, complete: true };
   }
 
-  const cycle = calendarMonthBoundsUtc(new Date());
-  const from = input.from?.trim() || cycle.start;
-  const to = input.to?.trim() || cycle.end;
-  const limit = clampLimit(input.limit);
-  const offset = decodeOffsetCursor(input.cursor);
-  const identityKeys = buildSubjectMatchKeys(
-    normalizeIdentityFilter(input.externalUserIds),
-  );
-
+  const identityKeys = buildSubjectMatchKeys(normalizeIdentityFilter(input.externalUserIds));
   const viewerSubjects = member
     ? await resolveViewerUsageSubjects(input.userId)
     : new Set<string>();
 
   const [managedEvents, memberEvents] = await Promise.all([
     managed
-      ? fetchPlatformSignedTicketEvents({
-          client,
-          clientIds: managed,
-          from,
-          to,
-        })
+      ? fetchPlatformSignedTicketEvents({ client, clientIds: managed, from: input.from, to: input.to })
       : Promise.resolve([]),
     member
       ? fetchSignedTicketEvents({
           client,
           subjects: viewerSubjects,
           clientIds: member,
-          from,
-          to,
+          from: input.from,
+          to: input.to,
         })
       : Promise.resolve([]),
   ]);
@@ -589,107 +481,29 @@ export async function listDeveloperSignedTicketRequests(
     if (managed && eventMatchesAdminSignedTicket(ev, managed)) {
       return true;
     }
-    return Boolean(
-      member && eventMatchesViewerSubjects(ev, viewerSubjects, member),
-    );
+    return Boolean(member && eventMatchesViewerSubjects(ev, viewerSubjects, member));
   });
-
-  return pageSignedTicketEvents(matching, limit, offset, input.manifestId);
+  return { rows: await signedTicketRequestRows(matching), configured: true, complete: true };
 }
 
-function normalizeGatewayRequestIdFilter(
-  ids?: ReadonlySet<string> | readonly string[] | null,
-): Set<string> | null {
-  if (!ids) return null;
-  const out = new Set<string>();
-  for (const id of ids) {
-    const trimmed = id.trim();
-    if (trimmed) out.add(trimmed);
-  }
-  return out.size > 0 ? out : null;
-}
-
-async function pageSignedTicketEvents(
-  matching: IngestedEventLike[],
-  limit: number,
-  offset: number,
-  manifestId?: string | null,
-  gatewayRequestIds?: ReadonlySet<string> | null,
-): Promise<ListViewerSignedTicketRequestsResult> {
-  const appNames = await loadAppNames(
-    matching.map((ev) => eventClientId(ev)).filter((id): id is string => Boolean(id)),
-  );
-
-  const manifestFilter = manifestId?.trim() || null;
-
-  const rows = matching
-    .map((ev) => normalizeSignedTicketEvent(ev, appNames))
-    .filter((row): row is SignedTicketRequestRow => row != null)
-    .filter((row) => {
-      if (
-        gatewayRequestIds &&
-        gatewayRequestIds.size > 0 &&
-        !gatewayRequestIds.has(row.gatewayRequestId)
-      ) {
-        return false;
-      }
-      if (!manifestFilter) return true;
-      const mid = row.manifestId?.trim() || "unknown";
-      return mid === manifestFilter;
-    });
-
-  rows.sort((a, b) => {
-    const byTime = b.time.localeCompare(a.time);
-    if (byTime !== 0) return byTime;
-    return b.eventId.localeCompare(a.eventId);
-  });
-
-  // Dedupe by event id / gateway request id (fan-out can overlap).
-  const seen = new Set<string>();
-  const deduped: SignedTicketRequestRow[] = [];
-  for (const row of rows) {
-    const key = row.eventId || row.gatewayRequestId;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    deduped.push(row);
-  }
-
-  const page = deduped.slice(offset, offset + limit);
-  const nextOffset = offset + page.length;
-  const nextCursor =
-    nextOffset < deduped.length ? encodeOffsetCursor({ offset: nextOffset }) : null;
-
-  return {
-    items: page,
-    nextCursor,
-    openMeterConfigured: true,
-  };
-}
-
-export type ListEndUserSignedTicketRequestsInput = {
+export type CollectEndUserSignedTicketRequestsInput = {
   externalUserId: string;
   /** Public OIDC client_id (app_…), not developer_apps.id. */
   clientId: string;
-  manifestId?: string | null;
-  gatewayRequestIds?: readonly string[] | null;
-  cursor?: string | null;
-  limit?: number;
-  from?: string;
-  to?: string;
+  from: string;
+  to: string;
 };
 
-/** Signed-ticket history for one end-user subject (Bearer `/api/v1/user` API). */
-export async function listEndUserSignedTicketRequests(
-  input: ListEndUserSignedTicketRequestsInput,
-): Promise<ListViewerSignedTicketRequestsResult> {
+/** Signed-ticket requests of one end-user subject on one app. */
+export async function collectEndUserSignedTicketRequestRows(
+  input: CollectEndUserSignedTicketRequestsInput,
+): Promise<RequestRowsRead> {
   const externalUserId = input.externalUserId.trim();
   const clientId = input.clientId.trim();
+  const client = usageEventsClient();
+  if (!client) return NOT_CONFIGURED;
   if (!externalUserId || !clientId) {
-    return {
-      items: [],
-      nextCursor: null,
-      openMeterConfigured: isOpenMeterEnabled(),
-    };
+    return { rows: [], configured: true, complete: true };
   }
 
   // Query CE subjects by payer (owner / eu_… / legacy compound) but filter
@@ -721,18 +535,22 @@ export async function listEndUserSignedTicketRequests(
     /* fall through with actor-only subject set */
   }
 
-  return listSignedTicketRequestsForSubjects({
+  const clientIdFilter = normalizeClientIdFilter(clientId, null);
+  const rawEvents = await fetchSignedTicketEvents({
+    client,
     subjects,
-    // Actor filter — eventMatchesViewerSubjects matches data.external_user_id.
-    actorExternalUserIds: new Set([externalUserId]),
-    clientId,
-    manifestId: input.manifestId,
-    gatewayRequestIds: normalizeGatewayRequestIdFilter(input.gatewayRequestIds),
-    cursor: input.cursor,
-    limit: input.limit,
+    clientIds: clientIdFilter,
     from: input.from,
     to: input.to,
   });
+  // Actor filter — eventMatchesViewerSubjects matches data.external_user_id.
+  const actorKeys = buildSubjectMatchKeys(new Set([externalUserId]));
+  const matching = rawEvents.filter(
+    (ev) =>
+      eventMatchesViewerSubjects(ev, subjects, clientIdFilter) &&
+      eventMatchesUsageSubjectKeys(ev, actorKeys),
+  );
+  return { rows: await signedTicketRequestRows(matching), configured: true, complete: true };
 }
 
 /**
@@ -788,7 +606,7 @@ export async function listDeveloperSignedTicketSessions(input: {
 
   return pageSignedTicketSessions(
     [...managedRows, ...memberRows],
-    clampLimit(input.limit),
+    clampRequestPageLimit(input.limit),
     decodeOffsetCursor(input.cursor),
   );
 }
@@ -881,7 +699,7 @@ async function listSignedTicketSessionsForClientIds(input: {
 
   return pageSignedTicketSessions(
     items,
-    clampLimit(input.limit),
+    clampRequestPageLimit(input.limit),
     decodeOffsetCursor(input.cursor),
   );
 }
@@ -1208,7 +1026,7 @@ export function eventMatchesUsageSubjectKeys(
 
 /** Identity filter from request params: `null`/empty means "all identities". */
 function normalizeIdentityFilter(
-  externalUserIds?: string[] | null,
+  externalUserIds?: readonly string[] | null,
 ): Set<string> | null {
   const ids = (externalUserIds ?? [])
     .map((id) => id.trim())
@@ -1724,7 +1542,7 @@ async function discoverAdminUsageSubjects(input: {
 
 function normalizeClientIdFilter(
   clientId?: string | null,
-  clientIds?: string[] | null,
+  clientIds?: readonly string[] | null,
 ): ReadonlySet<string> | null {
   const ids = [
     ...(clientIds ?? []),
@@ -1809,7 +1627,8 @@ function buildSubjectQueries(
   return [...queries];
 }
 
-async function loadAppNames(clientIds: string[]): Promise<Map<string, string>> {
+/** Display names of apps by public client id; empty when the database cannot be read. */
+export async function loadAppNames(clientIds: string[]): Promise<Map<string, string>> {
   const unique = [...new Set(clientIds.map((id) => id.trim()).filter(Boolean))];
   const map = new Map<string, string>();
   if (unique.length === 0) {
@@ -1883,32 +1702,4 @@ function toIsoTime(value: Date | string | null | undefined): string | null {
   if (!trimmed) return null;
   const parsed = new Date(trimmed);
   return Number.isNaN(parsed.getTime()) ? trimmed : parsed.toISOString();
-}
-
-function clampLimit(limit?: number): number {
-  if (limit == null || !Number.isFinite(limit)) {
-    return DEFAULT_PAGE_SIZE;
-  }
-  return Math.min(MAX_PAGE_SIZE, Math.max(1, Math.trunc(limit)));
-}
-
-function encodeOffsetCursor(cursor: OffsetCursor): string {
-  return Buffer.from(JSON.stringify(cursor), "utf8").toString("base64url");
-}
-
-function decodeOffsetCursor(raw?: string | null): number {
-  if (!raw?.trim()) {
-    return 0;
-  }
-  try {
-    const parsed = JSON.parse(
-      Buffer.from(raw.trim(), "base64url").toString("utf8"),
-    ) as OffsetCursor;
-    if (typeof parsed.offset === "number" && Number.isFinite(parsed.offset) && parsed.offset >= 0) {
-      return Math.trunc(parsed.offset);
-    }
-  } catch {
-    // ignore malformed cursors
-  }
-  return 0;
 }

@@ -5,6 +5,7 @@
  */
 import type { OpenMeterAppDashboardUsage, OpenMeterIdentityTotalsRow } from "@/lib/openmeter/usage-read";
 import type { AppUsageQuery } from "@/lib/usage/build-app-usage-response";
+import type { RequestLogRange, RequestLogScope, RequestRowsRead } from "@/lib/usage/request-log/request-scope";
 
 export type AppUsageRead =
   | { kind: "ok"; body: Record<string, unknown> }
@@ -34,4 +35,6 @@ export type UsageReader = {
   identityTotals(range: IdentityTotalsRange): Promise<OpenMeterIdentityTotalsRow[]>;
   /** One app's usage dashboard rows over a cycle; null when the meters are not configured. */
   dashboardUsage(range: DashboardUsageRange): Promise<OpenMeterAppDashboardUsage | null>;
+  /** Every request the scope allows in the range, for the request log (`listUsageRequests`). */
+  requestRows(scope: RequestLogScope, range: RequestLogRange): Promise<RequestRowsRead>;
 };
