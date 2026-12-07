@@ -27,7 +27,7 @@ import {
 import { isRetiredOwnerActor } from "@/lib/clearinghouse/actors";
 import { m4Client, type M4Port } from "@/lib/clearinghouse/m4-client";
 import { testPaymentsFundGrants } from "@/lib/clearinghouse/test-funding";
-import { allotEndUser, type EndUserAllocation } from "@/lib/clearinghouse/end-user-allocations";
+import { allotEndUser, EndUserAlreadyAllotted, type EndUserAllocation } from "@/lib/clearinghouse/end-user-allocations";
 import { AppTenantError, ensureAppTenant, type TenantApp } from "@/lib/clearinghouse/app-tenants";
 import {
   m4PrepaidMetadata,
@@ -55,6 +55,7 @@ export type PaymentRouteErrorCode =
   | "actor_mismatch"
   | "actor_revoked"
   | "allocation_in_use"
+  | "already_allotted"
   | "tenant_rebound"
   | "clearinghouse_unavailable"
   | "sandbox_funds_short"
@@ -67,6 +68,7 @@ const STATUS: Record<PaymentRouteErrorCode, number> = {
   actor_mismatch: 422,
   actor_revoked: 422,
   allocation_in_use: 409,
+  already_allotted: 409,
   tenant_rebound: 409,
   clearinghouse_unavailable: 503,
   sandbox_funds_short: 409,
@@ -381,6 +383,7 @@ async function routeOnPlane(
     allocation = await deps.allot({ appId: binding.appId, ownerId: binding.ownerId, externalUserId: payerId, livemode });
   } catch (err) {
     if (err instanceof AppTenantError) throw new PaymentRouteError("clearinghouse_unavailable", err.message);
+    if (err instanceof EndUserAlreadyAllotted) throw new PaymentRouteError("already_allotted", err.message);
     throw err;
   }
   return routeAllotted(binding.appId, payerId, livemode, allocation, deps);

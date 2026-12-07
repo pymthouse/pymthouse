@@ -15,6 +15,7 @@ import {
   type RouteRegistrationDeps,
 } from "@/lib/clearinghouse/payment-routes";
 import { AppTenantError, type TenantApp } from "@/lib/clearinghouse/app-tenants";
+import { EndUserAlreadyAllotted } from "@/lib/clearinghouse/end-user-allocations";
 import { ACTOR, fakeM4 } from "@/test-utils/clearinghouse";
 
 const SANDBOX_TENANT = "tenant_sbx";
@@ -483,4 +484,24 @@ test("an owner's live payment for the sandbox grant pins the app's sandbox tenan
     checkout,
   );
   assert.deepEqual([plain.m4_tenant_id, plain.m4_purpose], [ACTOR.tenantId, "developer_grant_funding"]);
+});
+
+test("an end user the worker will never allot is refused at checkout as already allotted (409), with no route", async () => {
+  const arranged = deps();
+  const checkout: CheckoutRouteDeps = {
+    ...checkoutOf(arranged),
+    endUserRoute: (binding, externalUserId, livemode) =>
+      ensureEndUserRoute(binding, externalUserId, livemode, {
+        ...arranged.d,
+        allot: async () => {
+          throw new EndUserAlreadyAllotted("actor already allotted");
+        },
+      }),
+  };
+  const err = await prepaidPaymentMetadata(
+    { app: "app_public", payer: { externalUserId: "user_1" }, livemode: true, amountUsdMicros: 5_000_000n },
+    checkout,
+  ).catch((e) => e);
+  assert.ok(err instanceof PaymentRouteError && err.code === "already_allotted" && err.status === 409);
+  assert.equal(arranged.repository.rows.size, 0);
 });

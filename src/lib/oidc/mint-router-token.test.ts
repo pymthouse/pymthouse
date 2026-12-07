@@ -3,6 +3,7 @@ import test from "node:test";
 
 import type { AppBalanceBinding } from "@/lib/clearinghouse/authority";
 import { AppTenantError } from "@/lib/clearinghouse/app-tenants";
+import { EndUserAlreadyAllotted } from "@/lib/clearinghouse/end-user-allocations";
 import { SIGN_MINT_USER_TOKEN_SCOPE } from "@/lib/oidc/scopes";
 import { MintUserSignerTokenError } from "@/lib/oidc/mint-user-signer-token";
 import {
@@ -274,6 +275,21 @@ test("an actor the router cannot allot yet answers 503 temporarily_unavailable",
     assert.equal(err.code, "temporarily_unavailable");
     assert.equal(err.status, 503);
   }
+  assert.equal(signed.length, 0);
+});
+
+test("an actor the worker will never allot is refused with the reason, not asked to try again", async () => {
+  const { deps, signed } = arrange({
+    endUserActor: async () => {
+      throw new EndUserAlreadyAllotted("actor already allotted");
+    },
+  });
+  const err = await handleRouterTokenRequest({ grant: "client_credentials", clientId: "m2m_1", clientSecret: "s", resource: [AUDIENCE], externalUserId: "u1" }, deps).then(
+    () => assert.fail("minted"),
+    (e: unknown) => e as RouterTokenError,
+  );
+  assert.deepEqual([err.code, err.status], ["invalid_request", 400]);
+  assert.match(err.message, /worker did not make/);
   assert.equal(signed.length, 0);
 });
 

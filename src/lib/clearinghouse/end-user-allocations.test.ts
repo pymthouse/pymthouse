@@ -3,6 +3,7 @@ import test from "node:test";
 
 import { allotEndUser, type EndUserAllocationDeps } from "@/lib/clearinghouse/end-user-allocations";
 import { AppTenantError, type AppTenantRow } from "@/lib/clearinghouse/app-tenants";
+import { EndUserAlreadyAllotted } from "@/lib/clearinghouse/end-user-allocations";
 import type { WorkerAdminPort } from "@/lib/workers/types";
 import { workerOf } from "@/test-utils/workers";
 import { ACTOR, fakeM4 } from "@/test-utils/clearinghouse";
@@ -70,4 +71,13 @@ test("a worker that will not allot refuses as unavailable", async () => {
   const worker = recordingWorker([]);
   worker.allot = async () => ({ kind: "permanent", status: 402, detail: "no admin key of tenant" });
   await assert.rejects(allotEndUser(input, arrange(true, worker)), AppTenantError);
+});
+
+test("an actor holding an allocation the worker did not make is refused for good, not as unavailable", async () => {
+  const input = { appId: "app_1", ownerId: "owner_1", externalUserId: "u1", livemode: false };
+  const worker = recordingWorker([]);
+  worker.allot = async () => ({ kind: "conflict", detail: "actor already allotted" });
+  const err = await allotEndUser(input, arrange(true, worker)).catch((e: unknown) => e);
+  assert.ok(err instanceof EndUserAlreadyAllotted);
+  assert.match(err.message, /operator must revoke it \(actor already allotted\)/);
 });

@@ -69,3 +69,16 @@ test("allot posts a $0 allocation under the reference and checks the answer name
   answer = { tenant_id: "t 1", actor_id: "eu_1" };
   assert.equal((await worker.allot("t 1", "eu_1", "", "r")).kind, "transient");
 });
+
+test("a worker's 409 is a definite conflict, unless it says the operation is still running", async (t) => {
+  let answer: Response = Response.json({ detail: "actor eu_1 already has an allocation (alloc_0)" }, { status: 409 });
+  withWorker(t, () => answer);
+  const passedThrough = await worker.allot("t 1", "eu_1", "", "r");
+  assert.deepEqual(passedThrough, { kind: "conflict", detail: "worker answered HTTP 409" });
+  answer = Response.json({ code: "already_allotted", detail: "actor eu_1 already has an allocation" }, { status: 409 });
+  assert.deepEqual(await worker.allot("t 1", "eu_1", "", "r"), { kind: "conflict", detail: "worker answered HTTP 409 (already_allotted)" });
+  answer = Response.json({ code: "operation_in_progress" }, { status: 409 });
+  assert.equal((await worker.allot("t 1", "eu_1", "", "r")).kind, "transient");
+  answer = new Response("busy", { status: 409, headers: { "retry-after": "2" } });
+  assert.equal((await worker.allot("t 1", "eu_1", "", "r")).kind, "transient");
+});
