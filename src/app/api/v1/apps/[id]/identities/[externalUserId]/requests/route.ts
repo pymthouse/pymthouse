@@ -5,9 +5,9 @@ import {
   isValidBoundedDateRange,
 } from "@/lib/billing-utils";
 import { requireOpenMeterForUsageReads } from "@/lib/openmeter/constants";
-import { listEndUserSignedTicketRequests } from "@/lib/openmeter/signed-ticket-events";
 import { getAuthorizedProviderApp } from "@/lib/provider-apps";
 import { resolveAppPublicClientId } from "@/lib/usage/identity-rollup";
+import { listUsageRequests } from "@/lib/usage/request-log/list-usage-requests";
 
 const MAX_LIMIT = 100;
 
@@ -18,7 +18,7 @@ function parseLimit(raw: string | null): number {
 }
 
 /**
- * Signed-ticket request log for one identity on one app.
+ * Request log for one identity on one app: its signed tickets or its jobs, by the app's source.
  *
  * Authorization is app ownership: an app owner may read any identity under their
  * own app. `/api/v1/me/usage/requests` covers the same ground for the Usage page
@@ -68,15 +68,16 @@ export async function GET(
   }
 
   const publicClientId = await resolveAppPublicClientId(providerAuth.app.id);
-  const result = await listEndUserSignedTicketRequests({
-    externalUserId,
-    clientId: publicClientId,
-    manifestId: url.searchParams.get("manifestId"),
-    cursor: url.searchParams.get("cursor"),
-    limit: parseLimit(url.searchParams.get("limit")),
-    from,
-    to,
-  });
+  const result = await listUsageRequests(
+    { kind: "end_user", clientId: publicClientId, externalUserId },
+    {
+      manifestId: url.searchParams.get("manifestId"),
+      cursor: url.searchParams.get("cursor"),
+      limit: parseLimit(url.searchParams.get("limit")),
+      from,
+      to,
+    },
+  );
 
   return NextResponse.json(result);
 }

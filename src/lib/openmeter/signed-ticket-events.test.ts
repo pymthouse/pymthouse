@@ -21,9 +21,9 @@ import {
   enrichSessionRowWithEventStats,
   isSignedTicketSessionEnded,
   listAdminSignedTicketSessions,
-  listDeveloperSignedTicketRequests,
+  collectDeveloperSignedTicketRequestRows,
   listDeveloperSignedTicketSessions,
-  listEndUserSignedTicketRequests,
+  collectEndUserSignedTicketRequestRows,
   listEndUserSignedTicketSessions,
   manifestMeterRowToSessionRow,
   normalizeSignedTicketEvent,
@@ -793,7 +793,7 @@ function fakeOpenMeterClient(
   };
 }
 
-test("listDeveloperSignedTicketRequests shows every identity on managed apps", async (t) => {
+test("collectDeveloperSignedTicketRequestRows shows every identity on managed apps", async (t) => {
   const { __testSetHostedOpenMeterClient, resetHostedOpenMeterClientForTests } =
     await import("./client");
   const tenantEvent = sampleEvent({
@@ -838,7 +838,7 @@ test("listDeveloperSignedTicketRequests shows every identity on managed apps", a
   );
   t.after(() => resetHostedOpenMeterClientForTests());
 
-  const all = await listDeveloperSignedTicketRequests({
+  const all = await collectDeveloperSignedTicketRequestRows({
     // The viewer owns app_abc but is neither of these identities.
     userId: "00000000-0000-0000-0000-000000000000",
     managedClientIds: ["app_abc"],
@@ -847,11 +847,11 @@ test("listDeveloperSignedTicketRequests shows every identity on managed apps", a
     to: "2026-08-01T00:00:00.000Z",
   });
   assert.deepEqual(
-    all.items.map((row) => row.externalUserId).sort(),
+    all.rows.map((row) => row.externalUserId).sort(),
     ["eu_other", "eu_tenant"],
   );
 
-  const filtered = await listDeveloperSignedTicketRequests({
+  const filtered = await collectDeveloperSignedTicketRequestRows({
     userId: "00000000-0000-0000-0000-000000000000",
     managedClientIds: ["app_abc"],
     memberClientIds: [],
@@ -860,19 +860,20 @@ test("listDeveloperSignedTicketRequests shows every identity on managed apps", a
     to: "2026-08-01T00:00:00.000Z",
   });
   assert.deepEqual(
-    filtered.items.map((row) => row.gatewayRequestId),
+    filtered.rows.map((row) => row.gatewayRequestId),
     ["req-other"],
   );
 });
 
-test("listDeveloperSignedTicketRequests stays empty without authorized apps", async () => {
-  const result = await listDeveloperSignedTicketRequests({
+test("collectDeveloperSignedTicketRequestRows stays empty without authorized apps", async () => {
+  const result = await collectDeveloperSignedTicketRequestRows({
     userId: "00000000-0000-0000-0000-000000000000",
     managedClientIds: [],
     memberClientIds: [],
+    from: "2026-07-01T00:00:00.000Z",
+    to: "2026-08-01T00:00:00.000Z",
   });
-  assert.deepEqual(result.items, []);
-  assert.equal(result.nextCursor, null);
+  assert.deepEqual(result.rows, []);
 });
 
 test("listDeveloperSignedTicketSessions reads managed apps app-wide", async (t) => {
@@ -991,7 +992,7 @@ test("enrichSessionRowWithEventStats uses live-video-to-video pipeline when app 
   assert.equal(enriched.modelId, "live-video-to-video");
 });
 
-test("listDeveloperSignedTicketRequests falls through empty list to listV2 with from/to", async (t) => {
+test("collectDeveloperSignedTicketRequestRows falls through empty list to listV2 with from/to", async (t) => {
   const { __testSetHostedOpenMeterClient, resetHostedOpenMeterClientForTests } =
     await import("./client");
   const ticket = sampleEvent({
@@ -1026,7 +1027,7 @@ test("listDeveloperSignedTicketRequests falls through empty list to listV2 with 
 
   const from = "2026-07-01T00:00:00.000Z";
   const to = "2026-08-01T00:00:00.000Z";
-  const result = await listDeveloperSignedTicketRequests({
+  const result = await collectDeveloperSignedTicketRequestRows({
     userId: "00000000-0000-0000-0000-000000000000",
     managedClientIds: ["app_abc"],
     memberClientIds: [],
@@ -1034,7 +1035,7 @@ test("listDeveloperSignedTicketRequests falls through empty list to listV2 with 
     to,
   });
   assert.deepEqual(
-    result.items.map((row) => row.gatewayRequestId),
+    result.rows.map((row) => row.gatewayRequestId),
     ["req-v2"],
   );
   assert.ok(listV2Calls.length > 0);
@@ -1049,7 +1050,7 @@ test("listDeveloperSignedTicketRequests falls through empty list to listV2 with 
   );
 });
 
-test("listDeveloperSignedTicketRequests throws when every event fetch fails", async (t) => {
+test("collectDeveloperSignedTicketRequestRows throws when every event fetch fails", async (t) => {
   const { __testSetHostedOpenMeterClient, resetHostedOpenMeterClientForTests } =
     await import("./client");
   __testSetHostedOpenMeterClient(
@@ -1069,7 +1070,7 @@ test("listDeveloperSignedTicketRequests throws when every event fetch fails", as
 
   await assert.rejects(
     () =>
-      listDeveloperSignedTicketRequests({
+      collectDeveloperSignedTicketRequestRows({
         userId: "00000000-0000-0000-0000-000000000000",
         managedClientIds: ["app_abc"],
         memberClientIds: [],
@@ -1080,7 +1081,7 @@ test("listDeveloperSignedTicketRequests throws when every event fetch fails", as
   );
 });
 
-dbTest("listDeveloperSignedTicketRequests finds owner-rollup tickets by payer subject", async (t) => {
+dbTest("collectDeveloperSignedTicketRequestRows finds owner-rollup tickets by payer subject", async (t) => {
   const { __testSetHostedOpenMeterClient, resetHostedOpenMeterClientForTests } =
     await import("./client");
   const app = await seedDeveloperAppWithClient({ name: "rollup-requests" });
@@ -1119,24 +1120,24 @@ dbTest("listDeveloperSignedTicketRequests finds owner-rollup tickets by payer su
     ) as never,
   );
 
-  const result = await listDeveloperSignedTicketRequests({
+  const result = await collectDeveloperSignedTicketRequestRows({
     userId: app.userId,
     managedClientIds: [app.clientId],
     memberClientIds: [],
     from: "2026-09-01T00:00:00.000Z",
     to: "2026-09-30T23:59:59.999Z",
   });
-  assert.equal(result.items.length, 1);
-  assert.equal(result.items[0]?.gatewayRequestId, "job_fd7d4bec9c3643cc");
-  assert.equal(result.items[0]?.pipeline, "fixed");
-  assert.equal(result.items[0]?.modelId, "livepeer-example/fal-flux-schnell");
+  assert.equal(result.rows.length, 1);
+  assert.equal(result.rows[0]?.gatewayRequestId, "job_fd7d4bec9c3643cc");
+  assert.equal(result.rows[0]?.pipeline, "fixed");
+  assert.equal(result.rows[0]?.modelId, "livepeer-example/fal-flux-schnell");
   assert.equal(
-    result.items[0]?.externalUserId,
+    result.rows[0]?.externalUserId,
     "eu_51fba6419832421c9a56f6bee25cc68b",
   );
 });
 
-dbTest("listEndUserSignedTicketRequests keeps the actor on owner-rollup tickets", async (t) => {
+dbTest("collectEndUserSignedTicketRequestRows keeps the actor on owner-rollup tickets", async (t) => {
   const { __testSetHostedOpenMeterClient, resetHostedOpenMeterClientForTests } =
     await import("./client");
   const app = await seedDeveloperAppWithClient({ name: "rollup-end-user" });
@@ -1173,36 +1174,80 @@ dbTest("listEndUserSignedTicketRequests keeps the actor on owner-rollup tickets"
     fakeOpenMeterClient({ [app.userId]: [keep, other] }, []) as never,
   );
 
-  const result = await listEndUserSignedTicketRequests({
+  const result = await collectEndUserSignedTicketRequestRows({
     externalUserId: "eu_keep",
     clientId: app.clientId,
     from: "2026-09-01T00:00:00.000Z",
     to: "2026-09-30T23:59:59.999Z",
   });
   assert.deepEqual(
-    result.items.map((row) => row.gatewayRequestId),
+    result.rows.map((row) => row.gatewayRequestId),
     ["req-keep"],
   );
-  assert.equal(result.items[0]?.pipeline, "fixed");
+  assert.equal(result.rows[0]?.pipeline, "fixed");
+});
 
-  const byId = await listEndUserSignedTicketRequests({
-    externalUserId: "eu_keep",
-    clientId: app.clientId,
-    gatewayRequestIds: ["req-keep"],
-    from: "2026-09-01T00:00:00.000Z",
-    to: "2026-09-30T23:59:59.999Z",
+test("the signed-ticket reader lists requests for an admin, a developer and one payer", async (t) => {
+  const { __testSetHostedOpenMeterClient, resetHostedOpenMeterClientForTests } =
+    await import("./client");
+  const { signedTicketUsageReader } = await import("@/lib/usage/readers/signed-ticket-usage-reader");
+  const tenantEvent = sampleEvent({
+    id: "evt-tenant",
+    subject: "app_abc:eu_tenant",
+    data: {
+      client_id: "app_abc",
+      external_user_id: "eu_tenant",
+      usage_subject: "eu_tenant",
+      gateway_request_id: "req-tenant",
+    },
   });
-  assert.deepEqual(
-    byId.items.map((row) => row.gatewayRequestId),
-    ["req-keep"],
+  const otherEvent = sampleEvent({
+    id: "evt-other",
+    subject: "app_abc:eu_other",
+    data: {
+      client_id: "app_abc",
+      external_user_id: "eu_other",
+      usage_subject: "eu_other",
+      gateway_request_id: "req-other",
+    },
+  });
+  __testSetHostedOpenMeterClient(
+    fakeOpenMeterClient(
+      { "app_abc:eu_tenant": [tenantEvent], "app_abc:eu_other": [otherEvent], eu_tenant: [tenantEvent] },
+      [
+        { subject: "app_abc:eu_tenant", value: 2, groupBy: { client_id: "app_abc", external_user_id: "eu_tenant" } },
+        { subject: "app_abc:eu_other", value: 1, groupBy: { client_id: "app_abc", external_user_id: "eu_other" } },
+      ],
+    ) as never,
   );
+  t.after(() => resetHostedOpenMeterClientForTests());
+  const range = { from: "2026-07-01T00:00:00.000Z", to: "2026-08-01T00:00:00.000Z" };
+  // Subject fan-out can return a request twice; the shared pager keeps it once.
+  const ids = (read: { rows: { gatewayRequestId: string }[] }) =>
+    [...new Set(read.rows.map((row) => row.gatewayRequestId))].toSorted();
 
-  const miss = await listEndUserSignedTicketRequests({
-    externalUserId: "eu_keep",
-    clientId: app.clientId,
-    gatewayRequestIds: ["req-other"],
-    from: "2026-09-01T00:00:00.000Z",
-    to: "2026-09-30T23:59:59.999Z",
-  });
-  assert.deepEqual(miss.items, []);
+  const admin = await signedTicketUsageReader.requestRows(
+    { kind: "admin", clientIds: ["app_abc"], externalUserIds: ["eu_other"] },
+    range,
+  );
+  assert.deepEqual(ids(admin), ["req-other"]);
+  assert.equal(admin.complete, true);
+
+  const developer = await signedTicketUsageReader.requestRows(
+    {
+      kind: "developer",
+      userId: "00000000-0000-0000-0000-000000000000",
+      managedClientIds: ["app_abc"],
+      memberClientIds: [],
+      externalUserIds: null,
+    },
+    range,
+  );
+  assert.deepEqual(ids(developer), ["req-other", "req-tenant"]);
+
+  const payer = await signedTicketUsageReader.requestRows(
+    { kind: "end_user", clientId: "app_abc", externalUserId: "eu_tenant" },
+    range,
+  );
+  assert.deepEqual(ids(payer), ["req-tenant"]);
 });

@@ -203,6 +203,35 @@ function rewriteKonnectEventsListParams(params: URLSearchParams): void {
   moveParamToKonnectFilter(params, "to", "filter[time][lte]");
   moveParamToKonnectFilter(params, "ingestedAtFrom", "filter[ingested_at][gte]");
   moveParamToKonnectFilter(params, "ingestedAtTo", "filter[ingested_at][lte]");
+  // SDK `events.listV2`: a JSON filter and an opaque cursor, which Konnect ignores unless rewritten.
+  rewriteKonnectEventsJsonFilter(params);
+  moveParamToKonnectFilter(params, "cursor", "page[after]");
+}
+
+/**
+ * `listV2`'s `filter={"type":{"in":[…]},"subject":{"eq":…},"time":{"gte":…}}` as Konnect's
+ * `filter[type][oeq]=a,b`, `filter[subject][eq]=…`, `filter[time][gte]=…`. Konnect names `in` `oeq`.
+ * A filter that isn't a JSON object of operators is dropped, never sent as-is.
+ */
+function rewriteKonnectEventsJsonFilter(params: URLSearchParams): void {
+  const raw = params.get("filter");
+  if (raw === null) return;
+  params.delete("filter");
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return;
+  }
+  if (!parsed || typeof parsed !== "object") return;
+  for (const [field, operators] of Object.entries(parsed as Record<string, unknown>)) {
+    if (!operators || typeof operators !== "object") continue;
+    for (const [operator, value] of Object.entries(operators as Record<string, unknown>)) {
+      const konnectOperator = operator === "in" ? "oeq" : operator;
+      const text = Array.isArray(value) ? value.map(String).join(",") : String(value);
+      params.set(`filter[${field}][${konnectOperator}]`, text);
+    }
+  }
 }
 
 function rewriteKonnectInvoiceListParams(params: URLSearchParams): void {
@@ -560,7 +589,15 @@ export function normalizeKonnectSubscriptionRecord(record: unknown): unknown {
   return item;
 }
 
-/** Konnect page responses use `data`; the OpenMeter SDK expects `items`. */
+/** Konnect's next-page cursor (`meta.page.next`), which the SDK reads as `nextCursor`. */
+function konnectNextCursor(body: Record<string, unknown>): string | undefined {
+  const meta = body.meta;
+  const page = meta && typeof meta === "object" ? (meta as Record<string, unknown>).page : undefined;
+  const next = page && typeof page === "object" ? (page as Record<string, unknown>).next : undefined;
+  return typeof next === "string" && next ? next : undefined;
+}
+
+/** Konnect page responses use `data` and `meta.page.next`; the OpenMeter SDK expects `items` and `nextCursor`. */
 export function normalizeKonnectListResponse(body: unknown): unknown {
   if (
     typeof body === "object" &&
@@ -572,7 +609,9 @@ export function normalizeKonnectListResponse(body: unknown): unknown {
     const data = ((body as Record<string, unknown>).data as unknown[]).map(
       (item) => normalizeKonnectCustomerRecord(normalizeKonnectSubscriptionRecord(item)),
     );
-    return { ...(body as Record<string, unknown>), items: data, data };
+    const record = body as Record<string, unknown>;
+    const nextCursor = "nextCursor" in record ? undefined : konnectNextCursor(record);
+    return { ...record, items: data, data, ...(nextCursor ? { nextCursor } : {}) };
   }
   return body;
 }
