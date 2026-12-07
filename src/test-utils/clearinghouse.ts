@@ -67,14 +67,11 @@ export function memoryReceiptStore(): ReceiptStore & { rows: Map<string, Prepaid
       Object.assign(row, patch, { updatedAt: now });
       return copy(row);
     },
-    async leaseDue(now, leaseUntil, limit) {
-      const due = [...rows.values()]
-        .filter(
-          (r) => ACTIVE_RECEIPT_STATES.includes(r.state) && r.nextAttemptAt && r.nextAttemptAt <= now && leaseFree(r, now),
-        )
-        .slice(0, limit);
-      for (const r of due) Object.assign(r, { leaseExpiresAt: leaseUntil, updatedAt: now });
-      return due.map((r) => ({ ...r }));
+    async listActive(limit) {
+      return [...rows.values()]
+        .filter((r) => ACTIVE_RECEIPT_STATES.includes(r.state))
+        .slice(0, limit)
+        .map((r) => ({ ...r }));
     },
   };
 }

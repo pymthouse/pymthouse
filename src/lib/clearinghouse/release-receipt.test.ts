@@ -4,7 +4,6 @@ import test from "node:test";
 import type { AppBalanceBinding } from "@/lib/clearinghouse/authority";
 import { RetryableCreditError } from "@/lib/clearinghouse/errors";
 import { creditPrepaidPayment, holdPrepaidPayment } from "@/lib/clearinghouse/prepaid-credit";
-import { reconcilePrepaidReceipts } from "@/lib/clearinghouse/reconcile";
 import {
   formatReceiptId,
   parseReceiptId,
@@ -12,6 +11,10 @@ import {
   releaseReceipt,
   type ReleaseDeps,
 } from "@/lib/clearinghouse/release-receipt";
+import type { Command } from "@/lib/events/command";
+import { receiptAdvance } from "@/lib/events/command";
+import { commandHandlerDeps, handleCommand } from "@/lib/events/handlers";
+import { CommandPublishError } from "@/lib/events/publish";
 import {
   ACTOR,
   creditDeps,
@@ -35,8 +38,16 @@ function setup(bound: AppBalanceBinding | null = binding) {
   const m4 = fakeM4(ACTOR);
   const clock = { now: new Date("2026-11-30T12:00:00Z") };
   const credit = creditDeps(store, m4.port, clock);
-  const release: ReleaseDeps = { store, loadBinding: async () => bound, now: credit.now };
-  return { store, m4, clock, credit, release };
+  const published: Command[] = [];
+  const release: ReleaseDeps = {
+    store,
+    loadBinding: async () => bound,
+    now: credit.now,
+    publish: async (commands) => {
+      published.push(...commands);
+    },
+  };
+  return { store, m4, clock, credit, release, published };
 }
 
 const who = { operator: "alice", reason: "M4 upgraded to accept expected_allocation_id" };
@@ -55,8 +66,8 @@ test("receipt ids round-trip and reject malformed input", () => {
   }
 });
 
-test("a needs_operator receipt is released to retry_due now, keeping its history, and reconcile finishes it", async () => {
-  const { store, m4, clock, credit, release } = setup();
+test("a needs_operator receipt is released to retry_due now, keeping its history, and the worker finishes it", async () => {
+  const { store, m4, clock, credit, release, published } = setup();
   const payment = endUserPayment();
   m4.next("fundAllocation", { kind: "permanent", status: 422, detail: "HTTP 422: extra field" });
   assert.equal((await creditPrepaidPayment(payment, credit)).status, "needs_operator");
@@ -69,10 +80,33 @@ test("a needs_operator receipt is released to retry_due now, keeping its history
   assert.match(released.lastError ?? "", /previous: HTTP 422: extra field$/);
   assert.ok(released.grantAppliedAt, "the applied grant leg is not repeated");
 
-  const summary = await reconcilePrepaidReceipts({}, credit);
-  assert.equal(summary.completed, 1);
+  assert.deepEqual(
+    published.map((command) => [command.type, command.subject]),
+    [["receipt.advance", receiptKey(payment)]],
+  );
+  assert.deepEqual(await handleCommand(published[0], commandHandlerDeps(credit)), { status: "done" });
   assert.equal(m4.calls.filter((c) => c.op === "fundGrant").length, 1);
   assert.equal((await store.get(receiptKey(payment)))?.state, "completed");
+});
+
+test("a release whose command is not published says how to publish it, and stays released", async () => {
+  const { store, credit, release } = setup();
+  await holdPrepaidPayment(ownerPayment(), "client_not_owned_by_owner", credit);
+  const failing: ReleaseDeps = {
+    ...release,
+    publish: async () => {
+      throw new CommandPublishError("the settlement producer answered 503");
+    },
+  };
+  await assert.rejects(
+    releaseReceipt(receiptKey(ownerPayment()), who, failing),
+    (err) =>
+      err instanceof ReceiptReleaseError &&
+      err.code === "not_published" &&
+      err.message.includes("clearinghouse-advance-receipts.ts --receipt sbx:"),
+  );
+  assert.equal((await store.get(receiptKey(ownerPayment())))?.state, "retry_due");
+  assert.equal(receiptAdvance(receiptKey(ownerPayment())).type, "receipt.advance");
 });
 
 test("a held receipt can be released", async () => {

@@ -3,6 +3,8 @@ import test from "node:test";
 
 import { InvalidPayment } from "@/lib/clearinghouse/errors";
 import type { AppBalanceBinding } from "@/lib/clearinghouse/authority";
+import type { Command } from "@/lib/events/command";
+import { CommandPublishError } from "@/lib/events/publish";
 import {
   handleClearinghousePrepaidEvent,
   type PrepaidWebhookDeps,
@@ -61,17 +63,21 @@ function harness(overrides: Partial<PrepaidWebhookDeps> = {}) {
   const store = memoryReceiptStore();
   const m4 = fakeM4(ACTOR);
   const clock = { now: new Date("2026-11-30T12:00:00Z") };
+  const published: Command[] = [];
   const deps: PrepaidWebhookDeps = {
     loadBinding: async () => binding,
     ownerDenial: async () => null,
     connectPlane: async (_app, account) => (account === "acct_merchant" ? { livemode: false } : null),
     isBuilderAccountApp: async (appId) => appId === "default_app",
     credit: creditDeps(store, m4.port, clock),
+    publish: async (commands) => {
+      published.push(...commands);
+    },
     ...overrides,
   };
   const post = (rawBody: string, secretKind: "platform" | "connect" = "connect") =>
     handleClearinghousePrepaidEvent({ rawBody, secretKind, livemode: false }, deps);
-  return { store, m4, post };
+  return { store, m4, post, published };
 }
 
 test("parser accepts only captured USD M4 payments with consistent pinned metadata", () => {
@@ -142,12 +148,36 @@ test("a permanent M4 4xx answers 200 with the receipt in needs_operator", async 
   assert.equal([...store.rows.values()][0].state, "needs_operator");
 });
 
-test("a transient M4 failure answers 500 with the receipt in retry_due", async () => {
-  const { post, m4, store } = harness();
+test("a transient M4 failure leaves the receipt in retry_due and hands it to the worker", async () => {
+  const { post, m4, store, published } = harness();
+  m4.next("fundGrant", { kind: "transient", detail: "HTTP 503" });
+  const response = await post(piEvent(endUserMeta));
+  assert.equal(response?.status, 200);
+  assert.equal(response?.body.pending, true);
+  const [receipt] = [...store.rows.values()];
+  assert.equal(receipt.state, "retry_due");
+  assert.deepEqual(
+    published.map((command) => [command.type, command.subject.paymentIntentId, command.key]),
+    [["receipt.advance", receipt.paymentIntentId, `receipt:sbx:acct_merchant:${receipt.paymentIntentId}`]],
+  );
+});
+
+test("a receipt whose command cannot be published answers 500, so Stripe redelivers", async () => {
+  const { post, m4, store } = harness({
+    publish: async () => {
+      throw new CommandPublishError("the settlement producer answered 503");
+    },
+  });
   m4.next("fundGrant", { kind: "transient", detail: "HTTP 503" });
   const response = await post(piEvent(endUserMeta));
   assert.equal(response?.status, 500);
   assert.equal([...store.rows.values()][0].state, "retry_due");
+});
+
+test("a finished payment publishes nothing", async () => {
+  const { post, published } = harness();
+  assert.equal((await post(piEvent(endUserMeta)))?.body.credited, true);
+  assert.deepEqual(published, []);
 });
 
 test("concurrent Checkout and PaymentIntent deliveries fund once", async () => {
@@ -289,6 +319,7 @@ test("an owner's live payment for the sandbox grant funds the sandbox tenant, an
     connectPlane: async () => null,
     isBuilderAccountApp: async () => false,
     credit: creditDeps(h.store, h.m4.port, { now: new Date("2026-11-30T12:00:00Z") }),
+    publish: async () => {},
   };
   const postLive = (meta: Record<string, unknown>, id: string) =>
     handleClearinghousePrepaidEvent({ rawBody: live(piEvent(meta, { id }, null)), secretKind: "platform", livemode: true }, deps);
