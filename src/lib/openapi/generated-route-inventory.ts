@@ -138,6 +138,7 @@ export const OPENAPI_ROUTE_INVENTORY: ScannedRouteOperation[] = [
   inventoryOp("post", "/api/v1/apps/{clientId}/billing/checkout", "apps/[id]/billing/checkout/route.ts"),
   inventoryOp("post", "/api/v1/apps/{clientId}/billing/collect", "apps/[id]/billing/collect/route.ts"),
   inventoryOp("post", "/api/v1/apps/{clientId}/billing/payment-methods", "apps/[id]/billing/payment-methods/route.ts"),
+  inventoryOp("post", "/api/v1/apps/{clientId}/billing/sandbox-grant/top-up", "apps/[id]/billing/sandbox-grant/top-up/route.ts", true, "not in Builder/End-user/Internal contract"),
   inventoryOp("post", "/api/v1/apps/{clientId}/billing/stripe/account-link", "apps/[id]/billing/stripe/account-link/route.ts", true, "not in Builder/End-user/Internal contract"),
   inventoryOp("post", "/api/v1/apps/{clientId}/billing/stripe/connect", "apps/[id]/billing/stripe/connect/route.ts", true, "not in Builder/End-user/Internal contract"),
   inventoryOp("post", "/api/v1/apps/{clientId}/billing/wallet/payment-methods", "apps/[id]/billing/wallet/payment-methods/route.ts"),

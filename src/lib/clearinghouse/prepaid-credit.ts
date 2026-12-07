@@ -4,6 +4,7 @@
  *
  *   end_user_prepaid         grant leg, then allocation leg (gross of fees)
  *   developer_grant_funding  grant leg only (owner/developer top-ups)
+ *   sandbox_grant_funding    grant leg only: an owner's live payment for the app's sandbox grant
  *
  * A Stripe test-mode payment funds no grant unless test payments may (test-funding.ts, staging only):
  * a sandbox user's payment then skips the grant leg and its allocation leg draws on what the owner put
@@ -25,6 +26,7 @@ import {
   APP_DELETED_HOLD,
   drizzleReceiptStore,
   fenceOf,
+  fundedLivemode,
   receiptKey,
   samePayment,
   type PrepaidPayment,
@@ -59,7 +61,7 @@ export const defaultCreditDeps: CreditDeps = {
   now: () => new Date(),
   tenancyHold: async (receipt) =>
     receipt.appId
-      ? planeTenancyHold(await loadAppBalanceBinding(receipt.appId), receipt.livemode, receipt.tenantId)
+      ? planeTenancyHold(await loadAppBalanceBinding(receipt.appId), fundedLivemode(receipt), receipt.tenantId)
       : APP_DELETED_HOLD,
   testPaymentsFundGrants: () => testPaymentsFundGrants(),
 };

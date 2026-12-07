@@ -16,6 +16,7 @@ import {
 import {
   drizzleReceiptStore,
   fenceOf,
+  fundedLivemode,
   PLATFORM_STRIPE_ACCOUNT,
   receiptKey,
   type PrepaidReceipt,
@@ -100,7 +101,7 @@ export async function releaseReceipt(
     );
   }
   const binding = await deps.loadBinding(receipt.appId);
-  const planeTenant = binding ? tenantForPlane(binding, receipt.livemode) : null;
+  const planeTenant = binding ? tenantForPlane(binding, fundedLivemode(receipt)) : null;
   if (planeTenant !== receipt.tenantId) {
     throw new ReceiptReleaseError(
       "tenant_mismatch",

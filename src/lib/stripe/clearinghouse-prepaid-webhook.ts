@@ -22,7 +22,7 @@ import {
   type CreditDeps,
   type CreditOutcome,
 } from "@/lib/clearinghouse/prepaid-credit";
-import { APP_DELETED_HOLD, type PrepaidPayment } from "@/lib/clearinghouse/receipts";
+import { APP_DELETED_HOLD, fundedLivemode, type PrepaidPayment } from "@/lib/clearinghouse/receipts";
 import { sanitizeForLog } from "@/lib/sanitize-for-log";
 import { parseM4Prepaid } from "@/lib/stripe/m4-prepaid-event";
 import { ownerTopUpTenancyDenial } from "@/lib/stripe/topup-ownership";
@@ -124,9 +124,9 @@ async function checkTenancy(
   } else {
     await assertEndUserCollector(input, parsed.account, binding.appId, deps);
   }
-  // Only this payment's plane may be funded; never fall back to the other
-  // plane's grant. The tenant was pinned at payment creation.
-  return planeTenancyHold(binding, input.livemode, parsed.payment.tenantId);
+  // Only the plane this payment funds may be funded (its own, except an owner's live payment for the
+  // sandbox grant); never fall back to the other plane's grant. The tenant was pinned at payment creation.
+  return planeTenancyHold(binding, fundedLivemode(parsed.payment), parsed.payment.tenantId);
 }
 
 /** Null when the event is not an M4 prepaid payment (legacy handlers continue). */
