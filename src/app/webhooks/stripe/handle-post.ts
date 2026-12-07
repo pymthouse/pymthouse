@@ -4,6 +4,7 @@ import {
   restoreAppUserBillingProfileAfterPaymentMethodAttached,
   restoreAppUserBillingProfileForCheckoutSession,
 } from "@/lib/openmeter/app-user-payment-method";
+import { noteLateOpenMeterCredit } from "@/lib/clearinghouse/app-user-balance-migration";
 import { UnboundOwnerWireSubjectError } from "@/lib/openmeter/billing-identity";
 import { grantAllowanceUsdMicros } from "@/lib/openmeter/grant-allowance";
 import { sanitizeForLog } from "@/lib/sanitize-for-log";
@@ -466,6 +467,11 @@ async function settleMerchantTopUp(input: {
       // otherwise re-resolve onto the owner wallet).
       billingMode: "merchant",
     });
+    await noteLateOpenMeterCredit({
+      app: input.clientId,
+      externalUserId: input.externalUserId,
+      reference: input.sessionId,
+    });
     return NextResponse.json({
       received: true,
       credited: true,
@@ -680,6 +686,7 @@ async function handleLegacyAutoTopUpPaymentIntentSucceeded(
       // end-user wallet even if billingMode flipped before this delivery.
       billingMode: "merchant",
     });
+    await noteLateOpenMeterCredit({ app: clientId, externalUserId, reference: paymentIntentId });
     return NextResponse.json({
       received: true,
       credited: true,

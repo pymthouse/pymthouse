@@ -62,4 +62,6 @@ test("a moved app's users are enrolled once each, and their rows freeze figures 
   assert.deepEqual([done.status, done.lastError], ["completed", null]);
   assert.equal((await store.finish(a!.id, "needs_operator", "late", at)).status, "completed", "a finished row stays finished");
   assert.deepEqual(await mine(null), [], "finished and parked rows are not carried on");
+  assert.deepEqual((await store.reopen(a!.id, "late_credit: pi_1", at)).status, "needs_operator", "a late credit reopens");
+  assert.equal((await store.reopen(b!.id, "late_credit: pi_2", at)).lastError, "negative_balance", "only a completed row");
 });
