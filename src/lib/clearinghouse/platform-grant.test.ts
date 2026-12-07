@@ -2,9 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import type { AppBalanceBinding } from "@/lib/clearinghouse/authority";
+import { PaymentRouteError } from "@/lib/clearinghouse/payment-routes";
 import {
   drawPlatformPromo,
   fundPlatformGrant,
+  moveIntoAppAllocation,
   moveIntoBuilderAccount,
   PlatformGrantError,
   readPlatformGrant,
@@ -228,4 +230,46 @@ test("a moved wallet's free credit is drawn from promo once per migration row", 
   assert.equal((await ledger.totals(false)).availableUsdMicros, 7_000_000n);
   const changed = await refusal(drawPlatformPromo({ kind: "migration", payerId: "builder_1", amountUsdMicros: 4_000_000n, migrationId: "mig_1" }, deps));
   assert.equal(changed.code, "key_reused");
+});
+
+test("an app user's own credit moves into their allocation in the app's tenant, on the plane it was given", async () => {
+  const seen: string[] = [];
+  const { deps, m4, routed } = arrange({
+    loadBinding: async (appId) => {
+      seen.push(appId);
+      return { ...BINDING, appId };
+    },
+    livemode: async () => assert.fail("the plane is the caller's"),
+  });
+  const move = { payerId: "user_1", amountUsdMicros: 4_000_000n, migrationId: "aum_1" };
+  await moveIntoAppAllocation({ appId: "dev_merchant", livemode: true }, move, deps);
+  assert.deepEqual(seen, ["dev_merchant"]);
+  assert.deepEqual(
+    m4.calls.map((c) => [c.op, c.ref]),
+    [
+      ["fundGrant", "migration-grant:v1:live:om:aum_1"],
+      ["fundAllocation", "migration-alloc:v1:live:om:aum_1"],
+    ],
+  );
+  assert.deepEqual(routed, ["user_1"]);
+
+  const off = arrange({ loadBinding: async () => ({ ...BINDING, authority: "openmeter" }) });
+  const no = await refusal(moveIntoAppAllocation({ appId: "dev_om", livemode: true }, { ...move, migrationId: "aum_2" }, off.deps));
+  assert.equal(no.code, "not_on_clearinghouse");
+});
+
+test("a payer whose allocation cannot be had is refused for an operator, not retried", async () => {
+  for (const [code, expected] of [
+    ["already_allotted", "refused"],
+    ["actor_revoked", "refused"],
+    ["clearinghouse_unavailable", "unavailable"],
+  ] as const) {
+    const { deps } = arrange({
+      route: async () => {
+        throw new PaymentRouteError(code, `route ${code}`);
+      },
+    });
+    const err = await refusal(moveIntoBuilderAccount({ payerId: "builder_1", amountUsdMicros: 1n, migrationId: "mig_1" }, deps));
+    assert.equal(err.code, expected, code);
+  }
 });

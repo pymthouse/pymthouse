@@ -164,7 +164,7 @@ since agents bill an owner wallet too.
 - **Apps.** An app moves on its own ("Moving an app", below), before its owner's wallet: preflight refuses a
   payer while any app they own is still on OpenMeter.
 
-## Moving an app (0064)
+## Moving an app (0064, 0065)
 
 Existing users move without operator scripts (owner decision, 2026-12-07): each app is flipped once, and
 everything after the flip is carried on by the system. This is one app's part. The platform default app
@@ -194,8 +194,34 @@ moves by the owner wallet moves above, and its flip waits on the signer cutover.
   - **Consequence.** Usage included in a plan's current period cannot be spent after the flip: the old
     signer refuses the app. Merchant free credit is dropped (owner decision), and included usage is
     treated the same way.
-- **Not in production yet.** No production app is flipped with `apply` until its users' balances move too
-  (the next step): until then a flipped app's users would hold $0 in their allocations.
+- **Users' balances (0065).** A merchant app on the live plane enrols each of its users at the flip
+  (`app_user_balance_migrations`, one row per user). Each user's OpenMeter credit for the app moves into
+  their allocation in the app's tenant (`app-user-balance-migration.ts`), with the owner move's steps:
+  - **Quiet period** from the app's `flipped_at` (15 minutes).
+  - **Snapshot, once.** The credit of every customer the user has in the app (`eu_` and legacy keys,
+    summed) is frozen, split by grant source. Paid credit moves 1:1; free credit is dropped (owner
+    decision) and only recorded. Credit still arriving waits. A negative balance goes to an operator, and
+    so does a grant from a source PymtHouse does not know: it would count as free and be dropped. A user
+    OpenMeter has no customer for completes with nothing moved.
+  - **Credit from the row**: the app's grant is funded, then the user's allocation, which the app's worker
+    makes if they have none (`migration-grant` and `migration-alloc`, scope `om`, id the row), on the
+    plane the app was on at its flip. An allocation the worker cannot have (already allotted elsewhere,
+    revoked) goes to an operator; anything else is retried.
+  - **Check.** The credit is read again; a change goes to an operator.
+  - **Sandbox and owner-billed.** A sandbox app's users are not enrolled: their balances start at $0 (owner
+    decision). Users of an app billed to its owner hold no balance of their own.
+  - **Preview.** A user's dry run reads their credit before the app is flipped too.
+- **Nobody runs it.** After an admin flips an app, the system carries everything on:
+  - every five minutes, `/api/internal/clearinghouse/migrations` (`CRON_SECRET`, from the clearinghouse
+    workflow) carries on flipped apps, then users, page after page within a time budget;
+  - after each request a user of a moved app pays for, their own move is carried on (`onPaidBy`, after
+    the response). A token minted inside the quiet period is issued at once; its credit follows.
+
+  An operator sees only `needs_operator` rows: the run reports how many wait, and the workflow warns.
+- **Before a production app is flipped.** A payment created before the flip that lands after the user's
+  move completed still credits OpenMeter, where it cannot be spent. Production needs a signal for it in the
+  Stripe webhook's OpenMeter grant paths first. The live path has unit tests only: staging's apps are on
+  the sandbox plane.
 - **Owners stop paying into a moving wallet.** Once an owner's wallet move has started, an Owner Paid
   upgrade or resume and an owner's OpenMeter top-up are refused with 409 `wallet_moved`: the wallet's
   figures are frozen, so new money there would be stranded.
@@ -204,6 +230,8 @@ moves by the owner wallet moves above, and its flip waits on the signer cutover.
     or `{"apply": true}`.
   - `POST /api/v1/admin/billing/apps/migrate`: carries on with a page of 10 flipped apps with a step left,
     paged by `?after=`. One app's failure is that app's `retry`, never the page's.
+  - `POST /api/v1/admin/billing/apps/{appId}/users/{externalUserId}/balance-move`: one user's move, a dry
+    run (also before the flip) or `{"apply": true}`.
 
 ## Migration (0058)
 

@@ -8,25 +8,22 @@
  * customer lookup reports failures instead of answering "no such customer".
  */
 import { calendarMonthBoundsUtc } from "@/lib/billing-utils";
-import { getHostedAdminClient, isHostedAdminClientAvailable } from "@/lib/openmeter/admin-client";
-import { getHostedOpenMeterUrl } from "@/lib/openmeter/constants";
-import { findKonnectCustomerId } from "@/lib/openmeter/konnect-customer-lookup";
+import { getHostedAdminClient } from "@/lib/openmeter/admin-client";
 import { buildOwnerCustomerKey, buildOwnerMeterSubjects } from "@/lib/openmeter/customer-key";
-import {
-  decimalDollarsToUsdMicros,
-  listKonnectCreditGrants,
-  readKonnectUsdCreditBalance,
-  type KonnectCreditGrantRow,
-} from "@/lib/openmeter/konnect-credits";
 import { findOpenMeterPlanByKey, readUsageDiscountUsdMicrosFromPlanBody } from "@/lib/openmeter/owner-allowance-plan";
 import { isOwnerPaidPlanKey } from "@/lib/openmeter/owner-paid-key";
 import { isOwnerStarterPlanKey } from "@/lib/openmeter/owner-starter-key";
-import { shouldUseKonnectRoutes } from "@/lib/openmeter/route-mode";
 import { querySubjectsUsedUsdMicrosStrict } from "@/lib/openmeter/spendable-allowance";
 import {
   listOpenMeterSubscriptionsForCustomer,
   type OpenMeterSubscriptionView,
 } from "@/lib/openmeter/subscription-read";
+import {
+  konnectWalletCreditSource,
+  readWalletCredit,
+  type WalletCredit,
+  type WalletCreditSource,
+} from "@/lib/openmeter/wallet-credit-reading";
 import { parseIncludedUsdMicros } from "@/lib/starter-default-plan-display";
 
 export type OwnerWalletPlan = "starter" | "paid" | "none";
@@ -34,23 +31,12 @@ export type OwnerWalletPlan = "starter" | "paid" | "none";
 export type OwnerWalletReading =
   /** OpenMeter has no wallet for the payer. */
   | { kind: "none" }
-  | {
+  | (WalletCredit & {
       kind: "read";
-      /** Credit spendable now (Konnect `live`); negative when the wallet owes. */
-      balanceUsdMicros: bigint;
-      /**
-       * The part of a positive balance that was paid for, and the rest, which was granted free. Konnect keeps
-       * no remainder per grant, so free credit is taken as spent first: paid is the balance up to what the
-       * payer paid in. Both are zero when the balance is not positive.
-       */
-      paidUsdMicros: bigint;
-      freeUsdMicros: bigint;
-      /** Credit booked but not yet spendable (Konnect `pending`), such as a payment still arriving. */
-      pendingUsdMicros: bigint;
       /** The Starter plan's included usage left in this cycle; zero on any other plan. */
       trialUsdMicros: bigint;
       plan: OwnerWalletPlan;
-    }
+    })
   | { kind: "unreadable"; detail: string };
 
 export type OwnerWalletReader = (input: {
@@ -60,42 +46,13 @@ export type OwnerWalletReader = (input: {
 }) => Promise<OwnerWalletReading>;
 
 /** Where a wallet is read from. Every read throws on failure; none creates anything. */
-export type OwnerWalletSource = {
-  /** Whether hosted OpenMeter is configured on Konnect routes. */
-  configured: () => boolean;
-  findCustomerId: (customerKey: string) => Promise<string | null>;
-  /** Decimal dollar strings, as Konnect answers them; null when the balance cannot be read. */
-  creditBalance: (customerId: string) => Promise<{ live: string; pending: string } | null>;
-  /** The wallet's credit grants, every page. */
-  grants: (customerId: string) => Promise<KonnectCreditGrantRow[]>;
+export type OwnerWalletSource = WalletCreditSource & {
   subscriptions: (customerId: string) => Promise<OpenMeterSubscriptionView[]>;
   /** The plan's included usage per cycle, zero when it has none. */
   includedUsdMicros: (subscription: OpenMeterSubscriptionView) => Promise<bigint>;
   usedUsdMicros: (subjects: string[], start: string, end: string) => Promise<bigint>;
   now: () => Date;
 };
-
-/** Grant sources that were paid for (grant-allowance.ts names a grant `pymthouse <source>`). */
-const PAID_GRANT_NAMES = new Set(["pymthouse topup", "pymthouse onramp"]);
-
-/** What the payer paid into the wallet: active USD grants from a paid source. Unknown sources count as free. */
-function paidInUsdMicros(grants: KonnectCreditGrantRow[]): bigint {
-  let total = 0n;
-  for (const grant of grants) {
-    if (grant.status && grant.status !== "active") continue;
-    if (grant.currency && grant.currency.toUpperCase() !== "USD") continue;
-    if (!PAID_GRANT_NAMES.has(grant.name?.trim() ?? "")) continue;
-    total += decimalDollarsToUsdMicros(grant.amount ?? "0");
-  }
-  return total;
-}
-
-/** Free credit is taken as spent first: a positive balance is paid up to what was paid in, the rest free. */
-function splitBalance(balanceUsdMicros: bigint, paidInUsdMicros: bigint): { paidUsdMicros: bigint; freeUsdMicros: bigint } {
-  if (balanceUsdMicros <= 0n) return { paidUsdMicros: 0n, freeUsdMicros: 0n };
-  if (balanceUsdMicros <= paidInUsdMicros) return { paidUsdMicros: balanceUsdMicros, freeUsdMicros: 0n };
-  return { paidUsdMicros: paidInUsdMicros, freeUsdMicros: balanceUsdMicros - paidInUsdMicros };
-}
 
 function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -118,8 +75,9 @@ export function ownerWalletReader(source: OwnerWalletSource): OwnerWalletReader 
     try {
       const customerId = await source.findCustomerId(buildOwnerCustomerKey(payerId));
       if (!customerId) return { kind: "none" };
-      const balance = await source.creditBalance(customerId);
-      if (!balance) return { kind: "unreadable", detail: "The credit balance could not be read" };
+      // Unknown grant sources count as free, which the owner move draws from promo: nothing is dropped.
+      const read = await readWalletCredit(source, customerId);
+      if (!read) return { kind: "unreadable", detail: "The credit balance could not be read" };
       const active = (await source.subscriptions(customerId)).filter((subscription) => subscription.status === "active");
       const starter = active.find((subscription) => isOwnerStarterPlanKey(subscription.planKey));
       let plan: OwnerWalletPlan = "none";
@@ -130,17 +88,7 @@ export function ownerWalletReader(source: OwnerWalletSource): OwnerWalletReader 
         plan = "starter";
         trialUsdMicros = await trialLeft(source, starter, buildOwnerMeterSubjects(payerId, meterClientIds));
       }
-      const balanceUsdMicros = decimalDollarsToUsdMicros(balance.live);
-      const { paidUsdMicros, freeUsdMicros } = splitBalance(balanceUsdMicros, paidInUsdMicros(await source.grants(customerId)));
-      return {
-        kind: "read",
-        balanceUsdMicros,
-        paidUsdMicros,
-        freeUsdMicros,
-        pendingUsdMicros: decimalDollarsToUsdMicros(balance.pending),
-        trialUsdMicros,
-        plan,
-      };
+      return { kind: "read", ...read.credit, trialUsdMicros, plan };
     } catch (err) {
       return { kind: "unreadable", detail: errorText(err) };
     }
@@ -148,12 +96,7 @@ export function ownerWalletReader(source: OwnerWalletSource): OwnerWalletReader 
 }
 
 const konnectOwnerWalletSource: OwnerWalletSource = {
-  configured: () =>
-    isHostedAdminClientAvailable() &&
-    shouldUseKonnectRoutes(getHostedOpenMeterUrl(), process.env.OPENMETER_API_KEY?.trim()),
-  findCustomerId: findKonnectCustomerId,
-  creditBalance: (customerId) => readKonnectUsdCreditBalance({ customerId }),
-  grants: (customerId) => listKonnectCreditGrants({ customerId }),
+  ...konnectWalletCreditSource,
   subscriptions: (customerId) => listOpenMeterSubscriptionsForCustomer(getHostedAdminClient(), customerId),
   includedUsdMicros: async (subscription) => {
     const client = getHostedAdminClient();

@@ -66,6 +66,7 @@ function arrange(app: MovableApp | null = merchantApp(), over: Partial<AppMigrat
   const store = memoryStore();
   const flips: string[] = [];
   const ended: string[] = [];
+  const enrolled: string[] = [];
   let current = app;
   const deps: AppMigrationDeps = {
     now: () => T0,
@@ -73,6 +74,10 @@ function arrange(app: MovableApp | null = merchantApp(), over: Partial<AppMigrat
     flip: async (appId) => {
       flips.push(appId);
       if (current) current = { ...current, onClearinghouse: true };
+    },
+    enrolUsers: async (appId) => {
+      enrolled.push(appId);
+      return 2;
     },
     customers: async () => ["cus_paid", "cus_starter"],
     endPlans: async (_app, customerId) => {
@@ -82,7 +87,7 @@ function arrange(app: MovableApp | null = merchantApp(), over: Partial<AppMigrat
     store,
     ...over,
   };
-  return { deps, store, flips, ended };
+  return { deps, store, flips, ended, enrolled };
 }
 
 const APPLY = { apply: true, adminId: "admin_1" };
@@ -96,9 +101,10 @@ test("a dry run says what the move would look at and writes nothing", async () =
 });
 
 test("a merchant app flips, records the flip, and ended its users' paid plans at period end", async () => {
-  const { deps, store, flips, ended } = arrange();
+  const { deps, store, flips, ended, enrolled } = arrange();
   const result = await migrateApp("app_1", APPLY, deps);
   assert.equal(result.status, "completed");
+  assert.deepEqual(enrolled, ["app_1"], "its users are enrolled for their balances to move");
   assert.equal(result.status === "completed" && result.plansEnded, 1);
   assert.deepEqual(flips, ["app_1"]);
   assert.deepEqual(ended, ["cus_paid", "cus_starter"]);
@@ -112,9 +118,9 @@ test("a merchant app flips, records the flip, and ended its users' paid plans at
 
 test("apps whose users are billed to the owner flip without looking at any plan", async () => {
   for (const billingMode of ["owner_rollup", null] as const) {
-    const { deps, ended, flips } = arrange(merchantApp({ billingMode, livemode: null }));
+    const { deps, ended, flips, enrolled } = arrange(merchantApp({ billingMode, livemode: null }));
     assert.equal((await migrateApp("app_1", APPLY, deps)).status, "completed");
-    assert.deepEqual([flips.length, ended.length], [1, 0]);
+    assert.deepEqual([flips.length, ended.length, enrolled.length], [1, 0, 0]);
   }
 });
 
@@ -177,5 +183,23 @@ test("customers that cannot be listed leave the step for the next run", async ()
   assert.equal(result.status, "retry");
   assert.match(result.status === "retry" ? result.detail : "", /customers not listed: konnect 503/);
   assert.equal(store.rows.get("app_1")?.subscriptionsCancelledAt, null);
+  assert.equal(ended.length, 0);
+});
+
+test("a sandbox merchant app enrols no one: its users' balances start at $0", async () => {
+  const { deps, enrolled, ended } = arrange(merchantApp({ livemode: false }));
+  assert.equal((await migrateApp("app_1", APPLY, deps)).status, "completed");
+  assert.deepEqual([enrolled.length, ended.length], [0, 2], "its plans still end");
+});
+
+test("users that cannot be enrolled leave the move for the next run", async () => {
+  const { deps, store, ended } = arrange(merchantApp(), {
+    enrolUsers: async () => {
+      throw new Error("db blip");
+    },
+  });
+  const result = await migrateApp("app_1", APPLY, deps);
+  assert.equal(result.status, "retry");
+  assert.match(store.rows.get("app_1")?.lastError ?? "", /users not enrolled: db blip/);
   assert.equal(ended.length, 0);
 });
