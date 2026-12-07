@@ -186,14 +186,18 @@ export function fakeM4(actor: M4Allocation, options: { allowance?: M4Allowance |
   };
 }
 
-/** `tenancyHold` defaults to the plane still bound to the pinned tenant. */
+/**
+ * `tenancyHold` defaults to the plane still bound to the pinned tenant, and test payments fund grants
+ * (staging's setting) unless `testPaymentsFundGrants` is false.
+ */
 export function creditDeps(
   store: ReceiptStore,
   m4: M4Port,
   clock: { now: Date },
   tenancyHold: CreditDeps["tenancyHold"] = async () => null,
+  testPaymentsFundGrants = true,
 ): CreditDeps {
-  return { store, m4, now: () => new Date(clock.now), tenancyHold };
+  return { store, m4, now: () => new Date(clock.now), tenancyHold, testPaymentsFundGrants: () => testPaymentsFundGrants };
 }
 
 export const ACTOR: M4Allocation = {

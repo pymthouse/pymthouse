@@ -76,6 +76,10 @@ type Arranged = ReturnType<typeof deps>;
  * `made_<app>_<plane>` and bound; a user's allocation is allotted as ACTOR's ids in the
  * plane's tenant. Both are recorded.
  */
+/** The sandbox grant's unallocated balance and staging's setting, as `checkoutOf` reads them. */
+let unallocated: bigint | null = 0n;
+let testPaymentsFund = true;
+
 function checkoutOf(a: Arranged, made: string[] = [], allotted: string[] = []): CheckoutRouteDeps {
   const appTenant = async (app: TenantApp, livemode: boolean) => {
     const plane = livemode ? "live" : "sandbox";
@@ -100,6 +104,8 @@ function checkoutOf(a: Arranged, made: string[] = [], allotted: string[] = []): 
     repository: a.d.repository,
     appTenant: async (app, livemode) => ({ tenantId: await appTenant(app, livemode) }),
     endUserRoute: (binding, externalUserId, livemode) => ensureEndUserRoute(binding, externalUserId, livemode, routeDeps),
+    unallocated: async () => unallocated,
+    testPaymentsFundGrants: () => testPaymentsFund,
   };
 }
 
@@ -184,7 +190,7 @@ test("checkout allots an M4 end user without a route once, then pins the registe
     m4_allocation_id: ACTOR.allocationId,
   };
   const pay = () =>
-    prepaidPaymentMetadata({ app: "app_public", payer: { externalUserId: "user_1" }, livemode: true }, checkout);
+    prepaidPaymentMetadata({ app: "app_public", payer: { externalUserId: "user_1" }, livemode: true, amountUsdMicros: 5_000_000n }, checkout);
   assert.deepEqual(await pay(), pinned);
   // Verified at M4 and stamped on OpenMeter, as a registration is
   assert.deepEqual(arranged.m4.calls, [{ op: "getActor", tenantId: ACTOR.tenantId }]);
@@ -199,7 +205,7 @@ test("a route registered under a tenant the owner was rebound from is allotted a
   arranged.state.binding!.m4Tenants.live = "tenant_rebound";
   const allotted: string[] = [];
   const meta = await prepaidPaymentMetadata(
-    { app: "app_public", payer: { externalUserId: "user_1" }, livemode: true },
+    { app: "app_public", payer: { externalUserId: "user_1" }, livemode: true, amountUsdMicros: 5_000_000n },
     checkoutOf(arranged, [], allotted),
   );
   assert.equal(meta.m4_tenant_id, "tenant_rebound");
@@ -219,7 +225,7 @@ test("a router that cannot allot refuses the end user's checkout as unavailable 
       }),
   };
   const err = await prepaidPaymentMetadata(
-    { app: "app_public", payer: { externalUserId: "user_1" }, livemode: true },
+    { app: "app_public", payer: { externalUserId: "user_1" }, livemode: true, amountUsdMicros: 5_000_000n },
     checkout,
   ).catch((e) => e);
   assert.ok(err instanceof PaymentRouteError && err.code === "clearinghouse_unavailable" && err.status === 503);
@@ -235,7 +241,7 @@ test("owner checkout pins a grant-only route; OpenMeter apps pin the legacy auth
   const { repository } = arranged;
   const checkout = checkoutOf(arranged);
   assert.deepEqual(
-    await prepaidPaymentMetadata({ app: "app_public", payer: { ownerUserId: "owner_1" }, livemode: true }, checkout),
+    await prepaidPaymentMetadata({ app: "app_public", payer: { ownerUserId: "owner_1" }, livemode: true, amountUsdMicros: 5_000_000n }, checkout),
     {
       pymthouse_credit_authority: "m4",
       m4_purpose: "developer_grant_funding",
@@ -246,7 +252,7 @@ test("owner checkout pins a grant-only route; OpenMeter apps pin the legacy auth
   assert.equal([...repository.rows.values()][0].actorId, null);
   const legacy = { ...checkout, loadBinding: async () => ({ ...m4App, authority: "openmeter" as const }) };
   assert.deepEqual(
-    await prepaidPaymentMetadata({ app: "app_public", payer: { externalUserId: "u" }, livemode: true }, legacy),
+    await prepaidPaymentMetadata({ app: "app_public", payer: { externalUserId: "u" }, livemode: true, amountUsdMicros: 5_000_000n }, legacy),
     { pymthouse_credit_authority: "openmeter" },
   );
 });
@@ -261,17 +267,17 @@ test("registration and checkout select the tenant by the payment's plane, never 
   assert.equal(m4.calls[0].tenantId, SANDBOX_TENANT);
   const checkout = checkoutOf(arranged);
   const sandboxMeta = await prepaidPaymentMetadata(
-    { app: "app_public", payer: { externalUserId: "user_1" }, livemode: false },
+    { app: "app_public", payer: { externalUserId: "user_1" }, livemode: false, amountUsdMicros: 5_000_000n },
     checkout,
   );
   assert.equal(sandboxMeta.m4_tenant_id, SANDBOX_TENANT);
   const ownerSandbox = await prepaidPaymentMetadata(
-    { app: "app_public", payer: { ownerUserId: "owner_1" }, livemode: false },
+    { app: "app_public", payer: { ownerUserId: "owner_1" }, livemode: false, amountUsdMicros: 5_000_000n },
     checkout,
   );
   assert.equal(ownerSandbox.m4_tenant_id, SANDBOX_TENANT);
   const ownerLive = await prepaidPaymentMetadata(
-    { app: "app_public", payer: { ownerUserId: "owner_1" }, livemode: true },
+    { app: "app_public", payer: { ownerUserId: "owner_1" }, livemode: true, amountUsdMicros: 5_000_000n },
     checkout,
   );
   assert.equal(ownerLive.m4_tenant_id, ACTOR.tenantId);
@@ -284,18 +290,18 @@ test("registration on a plane with no tenant is refused (409); checkout on it ma
   const made: string[] = [];
   const checkout = checkoutOf(liveOnly, made);
   const owner = await prepaidPaymentMetadata(
-    { app: "app_public", payer: { ownerUserId: "owner_1" }, livemode: false },
+    { app: "app_public", payer: { ownerUserId: "owner_1" }, livemode: false, amountUsdMicros: 5_000_000n },
     checkout,
   );
   // The app's tenant, from the binding and never from the payer's input
   assert.equal(owner.m4_tenant_id, "made_dev_app_1_sandbox");
   const user = await prepaidPaymentMetadata(
-    { app: "app_public", payer: { externalUserId: "user_1" }, livemode: false },
+    { app: "app_public", payer: { externalUserId: "user_1" }, livemode: false, amountUsdMicros: 5_000_000n },
     checkout,
   );
   assert.equal(user.m4_tenant_id, "made_dev_app_1_sandbox");
   // A bound plane is used as it is.
-  const live = await prepaidPaymentMetadata({ app: "app_public", payer: { ownerUserId: "owner_1" }, livemode: true }, checkout);
+  const live = await prepaidPaymentMetadata({ app: "app_public", payer: { ownerUserId: "owner_1" }, livemode: true, amountUsdMicros: 5_000_000n }, checkout);
   assert.equal(live.m4_tenant_id, ACTOR.tenantId);
   assert.deepEqual(made, ["made_dev_app_1_sandbox"]);
 });
@@ -309,7 +315,7 @@ test("an app tenant the clearinghouse cannot make refuses the top-up as unavaila
     },
   };
   const err = await prepaidPaymentMetadata(
-    { app: "app_public", payer: { ownerUserId: "owner_1" }, livemode: true },
+    { app: "app_public", payer: { ownerUserId: "owner_1" }, livemode: true, amountUsdMicros: 5_000_000n },
     checkout,
   ).catch((e) => e);
   assert.ok(err instanceof PaymentRouteError && err.code === "clearinghouse_unavailable" && err.status === 503);
@@ -334,7 +340,7 @@ test("a route the backend registers while a user is being allotted wins, and che
       }),
   };
   const meta = await prepaidPaymentMetadata(
-    { app: "app_public", payer: { externalUserId: "user_1" }, livemode: true },
+    { app: "app_public", payer: { externalUserId: "user_1" }, livemode: true, amountUsdMicros: 5_000_000n },
     racing,
   );
   assert.equal(meta.m4_allocation_id, "alloc_backend");
@@ -370,7 +376,7 @@ test("a rebind while the automatic route is verified does not overwrite the back
       }),
   };
   const meta = await prepaidPaymentMetadata(
-    { app: "app_public", payer: { externalUserId: "user_1" }, livemode: true },
+    { app: "app_public", payer: { externalUserId: "user_1" }, livemode: true, amountUsdMicros: 5_000_000n },
     racing,
   );
   // Checkout starts again under the new binding and pins the backend's route.
@@ -388,7 +394,7 @@ function checkoutAllotting(arranged: Arranged, allot: EndUserRouteDeps["allot"])
   };
 }
 
-const userCheckout = { app: "app_public", payer: { externalUserId: "user_1" }, livemode: true };
+const userCheckout = { app: "app_public", payer: { externalUserId: "user_1" }, livemode: true, amountUsdMicros: 5_000_000n };
 
 test("a rebind between allotment and registration allots again in the new tenant", async () => {
   const arranged = deps();
@@ -432,4 +438,33 @@ test("an allotted route is not adopted once the plane is rebound off its tenant"
   await rejectsWith(adoptAllottedRoute(m4App.appId, "user_1", true, allocation, arranged.d), "tenant_rebound");
   assert.equal(arranged.repository.rows.size, 0);
   assert.deepEqual(arranged.m4.calls, []);
+});
+
+test("where test payments fund no grant, a sandbox checkout needs the owner's funds and an owner's test top-up is refused", async (t) => {
+  t.after(() => {
+    unallocated = 0n;
+    testPaymentsFund = true;
+  });
+  testPaymentsFund = false;
+  const arranged = deps();
+  arranged.m4.next("getActor", { kind: "applied", value: { ...ACTOR, tenantId: SANDBOX_TENANT } });
+  await registerEndUserRoute({ ...request, livemode: false }, arranged.d);
+  const checkout = checkoutOf(arranged);
+  const sandbox = (amountUsdMicros: bigint) =>
+    prepaidPaymentMetadata({ app: "app_public", payer: { externalUserId: "user_1" }, livemode: false, amountUsdMicros }, checkout);
+
+  unallocated = 4_000_000n;
+  await rejectsWith(sandbox(5_000_000n), "sandbox_funds_short");
+  assert.equal((await sandbox(4_000_000n)).m4_tenant_id, SANDBOX_TENANT, "covered by the owner's funds");
+  unallocated = null;
+  await rejectsWith(sandbox(1_000_000n), "clearinghouse_unavailable");
+  await rejectsWith(
+    prepaidPaymentMetadata({ app: "app_public", payer: { ownerUserId: "owner_1" }, livemode: false, amountUsdMicros: 1n }, checkout),
+    "test_payment_funds_no_grant",
+  );
+  assert.equal(
+    (await prepaidPaymentMetadata({ ...userCheckout, amountUsdMicros: 50_000_000n }, checkout)).m4_tenant_id,
+    ACTOR.tenantId,
+    "a live payment needs no owner funds",
+  );
 });

@@ -49,7 +49,7 @@ test("a builder's top-up is collected by PymtHouse, on the platform key's plane,
   const { deps, routed, checkouts } = arrange();
   const result = await createBuilderTopUpCheckout({ userId: " builder_1 ", amountUsdMicros: 25_000_000n }, deps);
   assert.equal(result.checkoutUrl, "https://checkout.stripe.test/s");
-  assert.deepEqual(routed, [{ app: "app_default", payer: { externalUserId: "builder_1" }, livemode: true }]);
+  assert.deepEqual(routed, [{ app: "app_default", payer: { externalUserId: "builder_1" }, livemode: true, amountUsdMicros: 25_000_000n }]);
   assert.equal(checkouts.length, 1);
   const [checkout] = checkouts;
   assert.equal(checkout.apiKey, "sk_live_x");

@@ -72,6 +72,7 @@ export async function createMerchantEndUserTopUpCheckoutSession(input: {
     app: publicClientId,
     payer: { externalUserId },
     livemode,
+    amountUsdMicros: input.amountUsdMicros,
   });
 
   let openmeterCustomerId: string | undefined;

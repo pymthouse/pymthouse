@@ -261,6 +261,7 @@ export async function createOwnerTopUpCheckoutSession(input: {
     app: publicClientId,
     payer: { ownerUserId },
     livemode: platform.livemode,
+    amountUsdMicros: input.amountUsdMicros,
   });
 
   const client = getHostedAdminClient();

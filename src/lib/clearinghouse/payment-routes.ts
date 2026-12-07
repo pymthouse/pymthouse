@@ -26,6 +26,7 @@ import {
 } from "@/lib/clearinghouse/authority";
 import { isRetiredOwnerActor } from "@/lib/clearinghouse/actors";
 import { m4Client, type M4Port } from "@/lib/clearinghouse/m4-client";
+import { testPaymentsFundGrants } from "@/lib/clearinghouse/test-funding";
 import { allotEndUser, type EndUserAllocation } from "@/lib/clearinghouse/end-user-allocations";
 import { AppTenantError, ensureAppTenant, type TenantApp } from "@/lib/clearinghouse/app-tenants";
 import {
@@ -55,7 +56,9 @@ export type PaymentRouteErrorCode =
   | "actor_revoked"
   | "allocation_in_use"
   | "tenant_rebound"
-  | "clearinghouse_unavailable";
+  | "clearinghouse_unavailable"
+  | "sandbox_funds_short"
+  | "test_payment_funds_no_grant";
 
 const STATUS: Record<PaymentRouteErrorCode, number> = {
   app_not_found: 404,
@@ -66,6 +69,8 @@ const STATUS: Record<PaymentRouteErrorCode, number> = {
   allocation_in_use: 409,
   tenant_rebound: 409,
   clearinghouse_unavailable: 503,
+  sandbox_funds_short: 409,
+  test_payment_funds_no_grant: 409,
 };
 
 export class PaymentRouteError extends Error {
@@ -445,6 +450,10 @@ export type CheckoutRouteDeps = {
   appTenant: (app: TenantApp, livemode: boolean) => Promise<{ tenantId: string }>;
   /** The end user's route on a plane, allotted the first time it is needed. */
   endUserRoute: (binding: AppBalanceBinding, externalUserId: string, livemode: boolean) => Promise<PaymentRoute>;
+  /** The grant's unallocated balance, or null when the clearinghouse cannot be read. */
+  unallocated: (tenantId: string) => Promise<bigint | null>;
+  /** Whether a test-mode payment may fund a grant (staging only). */
+  testPaymentsFundGrants: () => boolean;
 };
 
 const defaultCheckoutDeps: CheckoutRouteDeps = {
@@ -452,7 +461,39 @@ const defaultCheckoutDeps: CheckoutRouteDeps = {
   repository: drizzlePaymentRoutes,
   appTenant: ensureAppTenant,
   endUserRoute: ensureEndUserRoute,
+  unallocated: async (tenantId) => {
+    const grant = await m4Client.getGrant(tenantId);
+    return grant.kind === "applied" ? grant.value.unallocatedUsdMicros : null;
+  },
+  testPaymentsFundGrants: () => testPaymentsFundGrants(),
 };
+
+/**
+ * Where test payments fund no grant, a sandbox user's payment moves the owner's funds from the app's sandbox
+ * grant into their allocation: refused before any charge when those are short. An owner's test payment
+ * would fund nothing, so it is refused too.
+ */
+async function assertSandboxFunded(
+  pinned: PinnedRoute,
+  amountUsdMicros: bigint,
+  livemode: boolean,
+  deps: CheckoutRouteDeps,
+): Promise<void> {
+  if (livemode || deps.testPaymentsFundGrants()) return;
+  if (pinned.purpose === "developer_grant_funding") {
+    throw new PaymentRouteError("test_payment_funds_no_grant", "A test payment cannot fund the app's grant");
+  }
+  const unallocated = await deps.unallocated(pinned.tenantId);
+  if (unallocated === null) {
+    throw new PaymentRouteError("clearinghouse_unavailable", "The app's sandbox grant cannot be read now");
+  }
+  if (unallocated < amountUsdMicros) {
+    throw new PaymentRouteError(
+      "sandbox_funds_short",
+      "The app's owner has not put enough in its sandbox grant to cover this test top-up",
+    );
+  }
+}
 
 async function appTenantOf(binding: AppBalanceBinding, livemode: boolean, deps: CheckoutRouteDeps): Promise<string> {
   const bound = tenantForPlane(binding, livemode);
@@ -490,10 +531,16 @@ async function ensureOwnerRoute(
  * Stripe metadata that pins where a new prepaid payment will be credited.
  * OpenMeter apps get the legacy authority. M4 apps get the route's ids; an end
  * user without one is allotted one first, and refused before any charge (503)
- * while the router cannot allot.
+ * while the router cannot allot. A test payment is refused before any charge
+ * where it could not be credited (assertSandboxFunded).
  */
 export async function prepaidPaymentMetadata(
-  input: { app: string; payer: { ownerUserId: string } | { externalUserId: string }; livemode: boolean },
+  input: {
+    app: string;
+    payer: { ownerUserId: string } | { externalUserId: string };
+    livemode: boolean;
+    amountUsdMicros: bigint;
+  },
   deps: CheckoutRouteDeps = defaultCheckoutDeps,
 ): Promise<Record<string, string>> {
   const binding = await deps.loadBinding(input.app);
@@ -508,5 +555,6 @@ export async function prepaidPaymentMetadata(
     const route = await deps.endUserRoute(binding, input.payer.externalUserId.trim(), input.livemode);
     pinned = { purpose: "end_user_prepaid", ...route };
   }
+  await assertSandboxFunded(pinned, input.amountUsdMicros, input.livemode, deps);
   return m4PrepaidMetadata(pinned);
 }

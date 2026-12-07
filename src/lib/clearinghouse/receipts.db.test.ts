@@ -172,6 +172,7 @@ test("saga on Postgres: crash after the grant leg, then reconcile completes with
     m4: m4.port,
     now: () => new Date(clock.now),
     tenancyHold: defaultCreditDeps.tenancyHold,
+    testPaymentsFundGrants: () => true,
   };
   m4.next("fundAllocation", () => {
     throw new Error("process died");
