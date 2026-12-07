@@ -260,8 +260,6 @@ The response counts what the run did: `leased`, `completed`, `retryDue`, `inProg
 
 A run warns when receipts were parked for an operator and fails when a receipt could not be processed. It uses GitHub Actions rather than Vercel Schedules because staging is a Preview deployment that moves between branches, and Vercel keeps schedules per branch with Preview schedules disabled.
 
-The same run then calls `GET` or `POST /api/internal/clearinghouse/migrations` (same bearer), which carries on every move off OpenMeter with a step left: flipped apps, then their users' balances (`docs/adr-app-tenants.md`, "Moving an app"). It answers counts by status per kind, `needsOperator` (every user balance move waiting for a person, whenever it was parked) and `finished` (false when its time budget ran out before the last page). The step warns on `needsOperator` and skips a deployment that does not serve the route yet.
-
 ## Troubleshooting
 
 - `Signer is not running` / DMZ **401** on `/api/signer/*`: Apache `iss` must match `getIssuer()` (your **`NEXTAUTH_URL`** + `/api/v1/oidc`). The compose stack passes **`NEXTAUTH_URL`** into the container so the entrypoint can set `OIDC_ISSUER` / `JWKS_URI`; keep it identical to the URL you use for the Next app (`localhost` vs `127.0.0.1` vs a LAN hostname must match). After changing `docker-compose.yml` or `entrypoint.sh`, rebuild: `docker compose up -d --build`.

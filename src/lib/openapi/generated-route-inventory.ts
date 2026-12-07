@@ -127,7 +127,6 @@ export const OPENAPI_ROUTE_INVENTORY: ScannedRouteOperation[] = [
   inventoryOp("post", "/api/v1/admin/billing/apps/{appId}/migrate", "admin/billing/apps/[appId]/migrate/route.ts", true, "excluded prefix: admin/"),
   inventoryOp("post", "/api/v1/admin/billing/apps/{appId}/users/{externalUserId}/balance-move", "admin/billing/apps/[appId]/users/[externalUserId]/balance-move/route.ts", true, "excluded prefix: admin/"),
   inventoryOp("post", "/api/v1/admin/billing/apps/{appId}/users/{externalUserId}/grants", "admin/billing/apps/[appId]/users/[externalUserId]/grants/route.ts", true, "excluded prefix: admin/"),
-  inventoryOp("post", "/api/v1/admin/billing/apps/migrate", "admin/billing/apps/migrate/route.ts", true, "excluded prefix: admin/"),
   inventoryOp("post", "/api/v1/admin/billing/owner-tiers", "admin/billing/owner-tiers/route.ts", true, "excluded prefix: admin/"),
   inventoryOp("post", "/api/v1/admin/billing/owners/{userId}/grants", "admin/billing/owners/[userId]/grants/route.ts", true, "excluded prefix: admin/"),
   inventoryOp("post", "/api/v1/admin/billing/platform/grant/fund", "admin/billing/platform/grant/fund/route.ts", true, "excluded prefix: admin/"),

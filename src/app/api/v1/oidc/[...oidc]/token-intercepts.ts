@@ -30,7 +30,6 @@ import { rotateProgrammaticRefreshToken } from "@/lib/oidc/programmatic-tokens";
 import { assertSignJobNotMixedWithAdmin, SignJobScopeExclusivityError } from "@/lib/oidc/scopes";
 import { handleSignerJwtTokenExchange, isSignerJwtTokenExchangeRequest } from "@/lib/oidc/signer-jwt-token-exchange";
 import { handleTokenExchange, isTokenExchangeGrant, TokenExchangeError } from "@/lib/oidc/token-exchange";
-import { moveAppUserBalanceOnUse } from "@/lib/clearinghouse/app-user-balance-migration";
 import { grantStarterCreditOnUse } from "@/lib/clearinghouse/starter-credit";
 import {
   defaultRouterTokenDeps,
@@ -110,9 +109,8 @@ async function routerTokenResponse(request: RouterTokenRequest): Promise<NextRes
     return noStore(
       await handleRouterTokenRequest(request, {
         ...defaultRouterTokenDeps,
-        // After the response: a builder's first paid use earns their starter credit, and a user of a moved
-        // app has their OpenMeter balance carried into their allocation. Neither throws.
-        onPaidBy: (payer) => after(() => Promise.all([grantStarterCreditOnUse(payer), moveAppUserBalanceOnUse(payer)])),
+        // A builder's first paid use earns their starter credit, granted after the response.
+        onPaidBy: (payer) => after(() => grantStarterCreditOnUse(payer)),
       }),
     );
   } catch (err) {

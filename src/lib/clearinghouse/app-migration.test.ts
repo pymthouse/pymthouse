@@ -3,7 +3,6 @@ import test from "node:test";
 
 import {
   migrateApp,
-  migrateUnfinishedApps,
   type AppMigration,
   type AppMigrationDeps,
   type AppMigrationStore,
@@ -41,11 +40,6 @@ function memoryStore(): AppMigrationStore & { rows: Map<string, AppMigration> } 
     noteError: async (appId, lastError) => {
       rows.set(appId, { ...get(appId), lastError });
     },
-    unfinished: async (limit, after) =>
-      [...rows.values()]
-        .filter((row) => row.status === "flipped" && (after === null || row.appId > after))
-        .sort((a, b) => a.appId.localeCompare(b.appId))
-        .slice(0, limit),
   };
 }
 
@@ -148,8 +142,7 @@ test("a plan that cannot be cancelled leaves the step for the next run, which re
   assert.match(store.rows.get("app_1")?.lastError ?? "", /konnect 502/);
 
   failing = false;
-  const batch = await migrateUnfinishedApps({ limit: 10, after: null, adminId: null }, deps);
-  assert.deepEqual(batch.results.map((r) => [r.appId, r.result.status]), [["app_1", "completed"]]);
+  assert.equal((await migrateApp("app_1", APPLY, deps)).status, "completed");
   assert.equal(flips.length, 1, "flipped once");
   assert.equal(store.rows.get("app_1")?.flippedAt, T0, "the quiet period keeps its start");
 });
@@ -159,18 +152,6 @@ test("the platform default app and unknown apps are not moved here", async () =>
   const platform = arrange(merchantApp({ isPlatformDefault: true }));
   assert.deepEqual(await migrateApp("app_1", APPLY, platform.deps), { status: "blocked", reason: "platform_default" });
   assert.equal(platform.flips.length, 0);
-});
-
-test("one app's failure does not stop a batch", async () => {
-  const { deps, store } = arrange();
-  for (const appId of ["app_a", "app_b"]) await store.open({ appId, flippedAt: T0, livemode: true, createdBy: null });
-  deps.loadApp = async (appId) => {
-    if (appId === "app_a") throw new Error("db blip");
-    return merchantApp({ appId, publicClientId: appId, onClearinghouse: true });
-  };
-  const batch = await migrateUnfinishedApps({ limit: 2, after: null, adminId: null }, deps);
-  assert.deepEqual(batch.results.map((r) => [r.appId, r.result.status]), [["app_a", "retry"], ["app_b", "completed"]]);
-  assert.equal(batch.next, "app_b");
 });
 
 test("customers that cannot be listed leave the step for the next run", async () => {

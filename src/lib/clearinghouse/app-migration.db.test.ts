@@ -14,13 +14,9 @@ import { findStarterPlanIdentity } from "@/lib/openmeter/end-app-user-plans";
 import { test } from "@/test-utils/db-guard";
 import { cleanupTestApp, createAppUser, seedDeveloperAppWithClient } from "@/test-utils/fixtures";
 
-test("the app move store records the flip once, keeps its start, and pages unfinished apps", async (t) => {
+test("the app move store records the flip once, keeps its start, and completes once", async (t) => {
   const first = await seedDeveloperAppWithClient();
-  const second = await seedDeveloperAppWithClient();
-  t.after(async () => {
-    await cleanupTestApp(first);
-    await cleanupTestApp(second);
-  });
+  t.after(() => cleanupTestApp(first));
   const t0 = new Date("2026-12-07T03:00:00Z");
   const opened = await store.open({ appId: first.clientId, flippedAt: t0, livemode: true, createdBy: null });
   assert.deepEqual([opened.status, opened.flippedAt, opened.livemode], ["flipped", t0, true]);
@@ -33,13 +29,7 @@ test("the app move store records the flip once, keeps its start, and pages unfin
   const cancelled = await store.subscriptionsCancelled(first.clientId, t1);
   assert.deepEqual([cancelled.subscriptionsCancelledAt, cancelled.lastError], [t1, null]);
 
-  await store.open({ appId: second.clientId, flippedAt: t0, livemode: null, createdBy: null });
-  const mine = (rows: { appId: string }[]) =>
-    rows.map((row) => row.appId).filter((id) => id === first.clientId || id === second.clientId);
-  assert.deepEqual(mine(await store.unfinished(1000, null)), [first.clientId, second.clientId].sort());
-
   assert.equal((await store.complete(first.clientId, t1)).status, "completed");
-  assert.deepEqual(mine(await store.unfinished(1000, null)), [second.clientId]);
   await store.noteError(first.clientId, "late");
   assert.equal((await store.complete(first.clientId, t1)).status, "completed", "a completed move stays completed");
 });

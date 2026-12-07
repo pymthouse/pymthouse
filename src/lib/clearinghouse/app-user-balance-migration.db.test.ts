@@ -11,7 +11,7 @@ import {
 import { test } from "@/test-utils/db-guard";
 import { cleanupTestApp, createAppUser, seedDeveloperAppWithClient } from "@/test-utils/fixtures";
 
-test("a moved app's users are enrolled once each, and their rows freeze figures once and page by id", async (t) => {
+test("a moved app's users are enrolled once each, and their rows freeze figures once and finish once", async (t) => {
   const app = await seedDeveloperAppWithClient();
   t.after(() => cleanupTestApp(app));
   const flippedAt = new Date("2026-12-07T03:00:00Z");
@@ -50,18 +50,12 @@ test("a moved app's users are enrolled once each, and their rows freeze figures 
 
   await store.noteError(a!.id, "clearinghouse 503");
   assert.equal((await store.find(app.clientId, "ext-a"))?.lastError, "clearinghouse 503");
-  const mine = async (after: string | null) =>
-    (await store.unfinished(1000, after)).filter((row) => row.appId === app.clientId).map((row) => row.externalUserId);
-  assert.deepEqual((await mine(null)).sort(), ["ext-a", "ext-b"]);
+  assert.deepEqual(await store.usersOf(app.clientId), ["ext-a", "ext-b"], "each user once, by external id");
 
-  const parkedBefore = await store.countNeedingOperator();
   const b = await store.find(app.clientId, "ext-b");
-  await store.finish(b!.id, "needs_operator", "negative_balance", at);
-  assert.equal(await store.countNeedingOperator(), parkedBefore + 1);
+  const parked = await store.finish(b!.id, "needs_operator", "negative_balance", at);
+  assert.deepEqual([parked.status, parked.lastError], ["needs_operator", "negative_balance"]);
   const done = await store.finish(a!.id, "completed", null, at);
   assert.deepEqual([done.status, done.lastError], ["completed", null]);
   assert.equal((await store.finish(a!.id, "needs_operator", "late", at)).status, "completed", "a finished row stays finished");
-  assert.deepEqual(await mine(null), [], "finished and parked rows are not carried on");
-  assert.deepEqual((await store.reopen(a!.id, "late_credit: pi_1", at)).status, "needs_operator", "a late credit reopens");
-  assert.equal((await store.reopen(b!.id, "late_credit: pi_2", at)).lastError, "negative_balance", "only a completed row");
 });

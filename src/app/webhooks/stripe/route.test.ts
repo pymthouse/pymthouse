@@ -199,7 +199,6 @@ test("POST checkout.session.completed credits via grantAllowanceUsdMicros", asyn
     return {
       externalUserId: input.externalUserId,
       source: input.source,
-      created: true,
       grantedUsdMicros: input.amountUsdMicros.toString(),
       featureKey: "usd_credits",
       balance: null,
@@ -236,7 +235,6 @@ test("POST checkout.session.async_payment_succeeded credits via grantAllowanceUs
     return {
       externalUserId: "owner:user_route_1",
       source: "topup",
-      created: true,
       grantedUsdMicros: "25000000",
       featureKey: "usd_credits",
       balance: null,
@@ -263,7 +261,6 @@ test("POST ignores owner top-up when only Connect secret verifies", async (t) =>
     return {
       externalUserId: "owner:user_route_1",
       source: "topup",
-      created: true,
       grantedUsdMicros: "25000000",
       featureKey: "usd_credits",
       balance: null,
@@ -288,7 +285,6 @@ test("POST ignores owner top-up with Connect account field even when platform-si
     return {
       externalUserId: "owner:user_route_1",
       source: "topup",
-      created: true,
       grantedUsdMicros: "25000000",
       featureKey: "usd_credits",
       balance: null,
@@ -314,7 +310,6 @@ test("POST ignores top-up when clientId is not owned by ownerUserId", async (t) 
     return {
       externalUserId: "owner:user_route_1",
       source: "topup",
-      created: true,
       grantedUsdMicros: "25000000",
       featureKey: "usd_credits",
       balance: null,
@@ -341,7 +336,6 @@ test("POST merchant Connect top-up credits bare externalUserId", async (t) => {
     return {
       externalUserId: input.externalUserId,
       source: input.source,
-      created: true,
       grantedUsdMicros: input.amountUsdMicros.toString(),
       featureKey: "usd_credits",
       balance: null,
@@ -379,7 +373,6 @@ test("POST merchant top-up accepts platform-signed event with account", async (t
     return {
       externalUserId: "eu_route_1",
       source: "topup",
-      created: true,
       grantedUsdMicros: "25000000",
       featureKey: "usd_credits",
       balance: null,
@@ -408,7 +401,6 @@ test("POST merchant top-up ignores missing account field", async (t) => {
     return {
       externalUserId: "eu_route_1",
       source: "topup",
-      created: true,
       grantedUsdMicros: "25000000",
       featureKey: "usd_credits",
       balance: null,
@@ -435,7 +427,6 @@ test("POST merchant top-up ignores account mismatch", async (t) => {
     return {
       externalUserId: "eu_route_1",
       source: "topup",
-      created: true,
       grantedUsdMicros: "25000000",
       featureKey: "usd_credits",
       balance: null,
@@ -480,7 +471,6 @@ test("POST auto-topup credits when Connect account matches", async (t) => {
     return {
       externalUserId: input.externalUserId,
       source: input.source,
-      created: true,
       grantedUsdMicros: input.amountUsdMicros.toString(),
       featureKey: "usd_credits",
       balance: null,
@@ -519,7 +509,6 @@ test("POST auto-topup ignores Connect account mismatch", async (t) => {
     return {
       externalUserId: "eu_route_1",
       source: "topup",
-      created: true,
       grantedUsdMicros: "10000000",
       featureKey: "usd_credits",
       balance: null,
@@ -547,7 +536,6 @@ test("POST auto-topup ignores currency mismatch vs app defaultCurrency", async (
     return {
       externalUserId: "eu_route_1",
       source: "topup",
-      created: true,
       grantedUsdMicros: "10000000",
       featureKey: "usd_credits",
       balance: null,
@@ -577,7 +565,6 @@ test("POST auto-topup ignores missing currency", async (t) => {
     return {
       externalUserId: "eu_route_1",
       source: "topup",
-      created: true,
       grantedUsdMicros: "10000000",
       featureKey: "usd_credits",
       balance: null,
@@ -606,7 +593,6 @@ test("POST auto-topup platform event requires platform secret", async (t) => {
     return {
       externalUserId: "owner:user_route_1",
       source: "topup",
-      created: true,
       grantedUsdMicros: "10000000",
       featureKey: "usd_credits",
       balance: null,
@@ -632,7 +618,6 @@ test("POST auto-topup platform-signed owner event credits when client owned", as
     return {
       externalUserId: "owner:user_route_1",
       source: "topup",
-      created: true,
       grantedUsdMicros: "10000000",
       featureKey: "usd_credits",
       balance: null,
@@ -657,7 +642,6 @@ test("POST auto-topup platform event ignores bare external_user_id", async (t) =
     return {
       externalUserId: "eu_route_1",
       source: "topup",
-      created: true,
       grantedUsdMicros: "10000000",
       featureKey: "usd_credits",
       balance: null,
@@ -681,7 +665,6 @@ test("POST auto-topup platform event ignores client not owned by owner", async (
     return {
       externalUserId: "owner:user_route_1",
       source: "topup",
-      created: true,
       grantedUsdMicros: "10000000",
       featureKey: "usd_credits",
       balance: null,
@@ -831,7 +814,6 @@ test("POST sandbox owner top-up does not grant production credits", async (t) =>
     return {
       externalUserId: "owner:user_route_1",
       source: "topup",
-      created: true,
       grantedUsdMicros: "25000000",
       featureKey: "usd_credits",
       balance: null,
@@ -856,7 +838,6 @@ test("POST sandbox merchant Connect top-up grants sandbox-plane credits", async 
     return {
       externalUserId: input.externalUserId,
       source: input.source,
-      created: true,
       grantedUsdMicros: input.amountUsdMicros.toString(),
       featureKey: "usd_credits",
       balance: null,
@@ -887,7 +868,6 @@ test("POST sandbox merchant Connect top-up ignores live app livemode mismatch", 
     return {
       externalUserId: "eu_route_1",
       source: "topup",
-      created: true,
       grantedUsdMicros: "25000000",
       featureKey: "usd_credits",
       balance: null,
@@ -914,7 +894,6 @@ test("POST sandbox platform auto-topup does not grant owner credits", async (t) 
     return {
       externalUserId: "owner:user_route_1",
       source: "topup",
-      created: true,
       grantedUsdMicros: "10000000",
       featureKey: "usd_credits",
       balance: null,
@@ -941,7 +920,6 @@ test("POST sandbox Connect auto-topup grants sandbox-plane credits", async (t) =
     return {
       externalUserId: "eu_route_1",
       source: "topup",
-      created: true,
       grantedUsdMicros: "10000000",
       featureKey: "usd_credits",
       balance: null,
