@@ -1,8 +1,8 @@
 import { NextResponse } from "next/server";
 
 import { withAdminGuardParams } from "@/lib/api-guards";
-import { createCorrelationId, writeAuditLog } from "@/lib/audit";
-import { walletMigrationResponse, walletMigrationResultJson } from "@/lib/billing/wallet-migration-http";
+import { auditOwnerWalletMove } from "@/lib/billing/app-migration-audit";
+import { walletMigrationResponse } from "@/lib/billing/wallet-migration-http";
 import { migrateOwnerWallet } from "@/lib/clearinghouse/wallet-migration";
 
 /**
@@ -26,15 +26,6 @@ export const POST = withAdminGuardParams<{ payerId: string }>(async (request, { 
   }
   const apply = body.apply === true;
   const result = await migrateOwnerWallet(payerId, { apply, adminId: context.admin.id });
-  if (apply) {
-    await writeAuditLog({
-      clientId: null,
-      actorUserId: context.admin.id,
-      action: "admin_owner_wallet_migrate",
-      status: result.status === "blocked" ? "error" : "success",
-      correlationId: createCorrelationId(),
-      metadata: { payerId, result: walletMigrationResultJson(result) },
-    });
-  }
+  if (apply) await auditOwnerWalletMove(context.admin.id, payerId, result);
   return walletMigrationResponse(result);
 });

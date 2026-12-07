@@ -23,7 +23,7 @@ const APP_ATTEMPTS = 3;
 /** How many passes over users still `waiting` or `retry`, before the run reports them as they are. */
 const USER_PASSES = 8;
 /** The pause before a `retry`, or a wait that names no time. */
-const RECHECK_MS = 60_000;
+export const RECHECK_MS = 60_000;
 
 export type AppMovesRunDeps = {
   now: () => Date;
@@ -73,6 +73,15 @@ async function moveAppApplied(appId: string, adminId: string, deps: AppMovesRunD
   if (preview.status === "preview" && preview.app.billingMode !== "merchant") {
     return { status: "skipped", reason: "billed_to_owner" };
   }
+  return applyAppMove(appId, adminId, deps);
+}
+
+/** Apply the app's move, trying again a minute later while it answers `retry`. */
+export async function applyAppMove(
+  appId: string,
+  adminId: string,
+  deps: Pick<AppMovesRunDeps, "moveApp" | "sleep">,
+): Promise<AppMigrationResult> {
   let result = await deps.moveApp(appId, true, adminId);
   for (let attempt = 1; attempt < APP_ATTEMPTS && result.status === "retry"; attempt += 1) {
     await deps.sleep(RECHECK_MS);
