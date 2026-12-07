@@ -3,10 +3,10 @@
 import { useCallback, useEffect, useState } from "react";
 
 import { RequestTable } from "@/components/SignedTicketRequestHistory";
-import type { SignedTicketRequestRow } from "@/lib/openmeter/signed-ticket-events";
+import type { UsageRequestRow } from "@/lib/usage/request-log/request-row";
 
 type RequestsResponse = {
-  items: SignedTicketRequestRow[];
+  items: UsageRequestRow[];
   nextCursor: string | null;
   openMeterConfigured: boolean;
   error?: string;
@@ -28,7 +28,7 @@ export default function IdentityRequestLog({
   from?: string | null;
   to?: string | null;
 }>) {
-  const [items, setItems] = useState<SignedTicketRequestRow[]>([]);
+  const [items, setItems] = useState<UsageRequestRow[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [openMeterConfigured, setOpenMeterConfigured] = useState(true);
   const [loading, setLoading] = useState(true);

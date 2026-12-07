@@ -15,6 +15,7 @@ function readerAnswering(read: AppUsageRead) {
     },
     identityTotals: async () => [],
     dashboardUsage: async () => null,
+    requestRows: async () => ({ rows: [], configured: true }),
   };
   return { readerFor: async () => reader, asked };
 }
