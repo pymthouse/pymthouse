@@ -111,8 +111,11 @@ export type WalletMigrationResult =
       reason: "not_on_clearinghouse" | "no_plane" | "apps_on_openmeter" | "moving_on_other_plane";
       apps?: string[];
     }
-  /** A dry run: what would move now. Nothing was written. */
-  | { status: "preview"; wallet: OwnerWalletReading; starterUsdMicros: bigint | null }
+  /**
+   * A dry run: what would move now. Nothing was written. `appsOnOpenMeter` lists the payer's apps that must
+   * move first; an applied move is blocked until it is empty.
+   */
+  | { status: "preview"; wallet: OwnerWalletReading; starterUsdMicros: bigint | null; appsOnOpenMeter: string[] }
   | { status: "waiting"; reason: "quiet_period" | "credit_pending"; until: Date | null }
   /** OpenMeter has no wallet for the payer: nothing moved, and their row is gone. */
   | { status: "no_wallet" }
@@ -121,7 +124,7 @@ export type WalletMigrationResult =
   | { status: "needs_operator"; migration: WalletMigration }
   | { status: "completed"; migration: WalletMigration };
 
-type Context = { app: BuilderAccountApp; livemode: boolean; meterClientIds: string[] };
+type Context = { app: BuilderAccountApp; livemode: boolean; meterClientIds: string[]; appsOnOpenMeter: string[] };
 
 async function preflight(payerId: string, deps: WalletMigrationDeps): Promise<Context | WalletMigrationResult> {
   const app = await deps.builderApp();
@@ -129,9 +132,12 @@ async function preflight(payerId: string, deps: WalletMigrationDeps): Promise<Co
   const livemode = await deps.livemode(app.developerAppId);
   if (livemode === null) return { status: "blocked", reason: "no_plane" };
   const owned = await deps.ownedApps(payerId, app);
-  const onOpenMeter = owned.filter((o) => o.onOpenMeter).map((o) => o.publicClientId);
-  if (onOpenMeter.length > 0) return { status: "blocked", reason: "apps_on_openmeter", apps: onOpenMeter };
-  return { app, livemode, meterClientIds: [app.publicClientId, ...owned.map((o) => o.publicClientId)] };
+  return {
+    app,
+    livemode,
+    meterClientIds: [app.publicClientId, ...owned.map((o) => o.publicClientId)],
+    appsOnOpenMeter: owned.filter((o) => o.onOpenMeter).map((o) => o.publicClientId),
+  };
 }
 
 /** Why a read wallet must not be moved automatically, or null when it may. */
@@ -236,8 +242,9 @@ export async function migrateOwnerWallet(
   if (!options.apply) {
     const wallet = await deps.readWallet({ payerId, meterClientIds: ctx.meterClientIds });
     const starterUsdMicros = wallet.kind === "read" ? await deps.starterCredit(payerId, wallet.trialUsdMicros) : null;
-    return { status: "preview", wallet, starterUsdMicros };
+    return { status: "preview", wallet, starterUsdMicros, appsOnOpenMeter: ctx.appsOnOpenMeter };
   }
+  if (ctx.appsOnOpenMeter.length > 0) return { status: "blocked", reason: "apps_on_openmeter", apps: ctx.appsOnOpenMeter };
 
   let row = existing ?? (await deps.store.open({ id: deps.newId(), payerId, livemode: ctx.livemode, createdBy: options.adminId }));
   if (!row.quiescedAt) row = await deps.store.markQuiesced(row.id, deps.now());

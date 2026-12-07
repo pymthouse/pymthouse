@@ -12,7 +12,8 @@ import { migrateOwnerWallet } from "@/lib/clearinghouse/wallet-migration";
  * it, a dry run that reads the wallet and answers what would move, writing nothing. `payerId` is the
  * payer's external user id in the platform default app: a PymtHouse user id, or an agent's id.
  *
- * Blocked (409) until the default app and every app the payer owns are on the clearinghouse. The first
+ * A dry run also lists the payer's apps still on OpenMeter (`appsOnOpenMeter`); an applied move is blocked
+ * (409) until the default app and every app the payer owns are on the clearinghouse. The first
  * applied call starts a quiet period and answers `waiting` with its end; call again then. `retry` and
  * `waiting` are safe to repeat: the figures are frozen once read, and every credit is idempotent.
  */

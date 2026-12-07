@@ -146,12 +146,15 @@ test("preflight blocks until the default app and every app the payer owns are on
     apps: ["app_rollup"],
   });
   assert.equal(withApps.store.rows.size, 0, "a blocked payer is not touched");
+  const preview = await migrateOwnerWallet("builder_1", { apply: false, adminId: null }, withApps.deps);
+  assert.equal(preview.status, "preview", "a dry run still reads what would move once the apps move");
+  assert.deepEqual((preview as { appsOnOpenMeter: string[] }).appsOnOpenMeter, ["app_rollup"]);
 });
 
 test("a dry run reads the wallet and writes nothing", async () => {
   const { deps, store, moves, starters } = arrange();
   const result = await migrateOwnerWallet("builder_1", { apply: false, adminId: null }, deps);
-  assert.deepEqual(result, { status: "preview", wallet: starterWallet(), starterUsdMicros: 2_000_000n });
+  assert.deepEqual(result, { status: "preview", wallet: starterWallet(), starterUsdMicros: 2_000_000n, appsOnOpenMeter: [] });
   assert.equal(store.rows.size, 0);
   assert.equal(moves.length + starters.length, 0);
 });

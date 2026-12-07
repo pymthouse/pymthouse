@@ -42,7 +42,12 @@ export function walletMigrationResultJson(result: WalletMigrationResult) {
     case "no_wallet":
       return result;
     case "preview":
-      return { status: result.status, wallet: walletJson(result.wallet), starterUsdMicros: micros(result.starterUsdMicros) };
+      return {
+        status: result.status,
+        wallet: walletJson(result.wallet),
+        starterUsdMicros: micros(result.starterUsdMicros),
+        appsOnOpenMeter: result.appsOnOpenMeter,
+      };
     case "waiting":
       return { status: result.status, reason: result.reason, until: result.until?.toISOString() ?? null };
     case "needs_operator":
