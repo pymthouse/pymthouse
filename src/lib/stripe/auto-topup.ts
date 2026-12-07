@@ -383,13 +383,12 @@ async function executeEnabledAutoTopUp(input: {
       billingMode: "merchant",
     });
     // Routed to OpenMeter when the charge began: the app may have moved since.
-    if (grant.created) {
-      await runtime.noteLateOpenMeterCredit({
-        app: input.publicClientId,
-        externalUserId: input.externalUserId,
-        reference: pi.id,
-      });
-    }
+    await runtime.noteLateOpenMeterCredit({
+      app: input.publicClientId,
+      externalUserId: input.externalUserId,
+      reference: pi.id,
+      created: grant.created,
+    });
   } catch (err) {
     console.warn(
       "[auto-topup] grant failed after charge; webhook will retry",

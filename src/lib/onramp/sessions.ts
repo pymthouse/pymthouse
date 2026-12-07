@@ -224,9 +224,12 @@ export async function settleOnRampSession(input: {
     source: "onramp",
     idempotencyKey: session.id,
   });
-  if (grant.created) {
-    await noteLateOpenMeterCredit({ app: clientId, externalUserId: session.externalUserId, reference: session.id });
-  }
+  await noteLateOpenMeterCredit({
+    app: clientId,
+    externalUserId: session.externalUserId,
+    reference: session.id,
+    created: grant.created,
+  });
 
   await db
     .update(onrampSessions)

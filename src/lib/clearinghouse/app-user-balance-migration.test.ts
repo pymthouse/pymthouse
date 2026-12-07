@@ -252,7 +252,7 @@ test("OpenMeter credit landing after a user's move completed hands the move to a
   t.mock.method(console, "warn", () => undefined);
   const { deps, store } = arrange();
   await migrateAppUserBalance("app_1", "user_1", APPLY, deps);
-  const late = { app: "app_1", externalUserId: "user_1", reference: "cs_late" };
+  const late = { app: "app_1", externalUserId: "user_1", reference: "cs_late", created: true };
   await noteLateOpenMeterCredit(late, deps);
   const row = store.rows.get("app_1|user_1");
   assert.equal(row?.status, "needs_operator");
@@ -261,9 +261,9 @@ test("OpenMeter credit landing after a user's move completed hands the move to a
 
 test("late credit for a user with no move yet enrols them; an open move is left to its snapshot and check", async () => {
   const { deps, store } = arrange();
-  await noteLateOpenMeterCredit({ app: "app_1", externalUserId: "user_new", reference: "pi_1" }, deps);
+  await noteLateOpenMeterCredit({ app: "app_1", externalUserId: "user_new", reference: "pi_1", created: true }, deps);
   assert.equal(store.rows.get("app_1|user_new")?.status, "enrolled");
-  await noteLateOpenMeterCredit({ app: "app_1", externalUserId: "user_new", reference: "pi_2" }, deps);
+  await noteLateOpenMeterCredit({ app: "app_1", externalUserId: "user_new", reference: "pi_2", created: true }, deps);
   assert.equal(store.rows.get("app_1|user_new")?.status, "enrolled");
 });
 
@@ -274,7 +274,7 @@ test("late credit is ignored for apps whose users do not move, and never throws"
     { ...LIVE_APP, flip: { flippedAt: FLIPPED, livemode: false } },
   ]) {
     const { deps, store } = arrange({}, app);
-    await noteLateOpenMeterCredit({ app: "app_1", externalUserId: "user_1", reference: "pi_1" }, deps);
+    await noteLateOpenMeterCredit({ app: "app_1", externalUserId: "user_1", reference: "pi_1", created: true }, deps);
     assert.equal(store.rows.size, 0);
   }
   t.mock.method(console, "error", () => undefined);
@@ -283,5 +283,14 @@ test("late credit is ignored for apps whose users do not move, and never throws"
       throw new Error("db down");
     },
   });
-  await noteLateOpenMeterCredit({ app: "app_1", externalUserId: "user_1", reference: "pi_1" }, broken.deps);
+  await noteLateOpenMeterCredit({ app: "app_1", externalUserId: "user_1", reference: "pi_1", created: true }, broken.deps);
+});
+
+test("a repeated grant credited nothing, so it notes no late credit", async () => {
+  const { deps, store } = arrange();
+  await migrateAppUserBalance("app_1", "user_1", APPLY, deps);
+  await noteLateOpenMeterCredit({ app: "app_1", externalUserId: "user_1", reference: "cs_again", created: false }, deps);
+  assert.equal(store.rows.get("app_1|user_1")?.status, "completed");
+  await noteLateOpenMeterCredit({ app: "app_1", externalUserId: "user_new", reference: "pi_9", created: false }, deps);
+  assert.equal(store.rows.has("app_1|user_new"), false);
 });

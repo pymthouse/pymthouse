@@ -467,13 +467,12 @@ async function settleMerchantTopUp(input: {
       // otherwise re-resolve onto the owner wallet).
       billingMode: "merchant",
     });
-    if (grant.created) {
-      await noteLateOpenMeterCredit({
-        app: input.clientId,
-        externalUserId: input.externalUserId,
-        reference: input.sessionId,
-      });
-    }
+    await noteLateOpenMeterCredit({
+      app: input.clientId,
+      externalUserId: input.externalUserId,
+      reference: input.sessionId,
+      created: grant.created,
+    });
     return NextResponse.json({
       received: true,
       credited: true,
@@ -688,7 +687,7 @@ async function handleLegacyAutoTopUpPaymentIntentSucceeded(
       // end-user wallet even if billingMode flipped before this delivery.
       billingMode: "merchant",
     });
-    if (grant.created) await noteLateOpenMeterCredit({ app: clientId, externalUserId, reference: paymentIntentId });
+    await noteLateOpenMeterCredit({ app: clientId, externalUserId, reference: paymentIntentId, created: grant.created });
     return NextResponse.json({
       received: true,
       credited: true,
