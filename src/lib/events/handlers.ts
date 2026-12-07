@@ -12,7 +12,7 @@ import {
   type CreditOutcome,
 } from "@/lib/clearinghouse/prepaid-credit";
 import type { PrepaidReceipt, ReceiptKey } from "@/lib/clearinghouse/receipts";
-import type { Command, ReceiptAdvance } from "@/lib/events/command";
+import type { Command } from "@/lib/events/command";
 
 export type CommandOutcome =
   /** Nothing left for this command. */
@@ -50,7 +50,7 @@ function waitFor(receipt: PrepaidReceipt, now: Date): Date | null {
  * Advance the receipt one step. A scheduled retry waits for its time, one leased by another delivery for its
  * lease, and one that ends `in_progress` is looked at again a minute later.
  */
-async function handleReceipt(command: ReceiptAdvance, deps: CommandHandlerDeps): Promise<CommandOutcome> {
+async function handleReceipt(command: Command, deps: CommandHandlerDeps): Promise<CommandOutcome> {
   const now = deps.now();
   const receipt = await deps.receipts.get(command.subject);
   if (!receipt || SETTLED_RECEIPT.has(receipt.state)) return DONE;

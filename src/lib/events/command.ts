@@ -11,14 +11,13 @@ import { randomUUID } from "node:crypto";
 
 import type { ReceiptKey } from "@/lib/clearinghouse/receipts";
 
-export type ReceiptAdvance = {
+/** The one command so far: carry a prepaid receipt on. Its subject is the receipt's key. */
+export type Command = {
   id: string;
   type: "receipt.advance";
   key: string;
   subject: ReceiptKey;
 };
-
-export type Command = ReceiptAdvance;
 
 export class InvalidCommand extends Error {
   constructor(message: string) {
@@ -32,7 +31,7 @@ function receiptLane(key: ReceiptKey): string {
   return `receipt:${key.livemode ? "live" : "sbx"}:${key.stripeAccountId}:${key.paymentIntentId}`;
 }
 
-export function receiptAdvance(key: ReceiptKey): ReceiptAdvance {
+export function receiptAdvance(key: ReceiptKey): Command {
   const subject = { livemode: key.livemode, stripeAccountId: key.stripeAccountId, paymentIntentId: key.paymentIntentId };
   return { id: randomUUID(), type: "receipt.advance", key: receiptLane(subject), subject };
 }
