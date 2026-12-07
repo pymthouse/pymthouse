@@ -22,16 +22,16 @@ import {
   buildRequestsCsvFilename,
   sumRequestFeeUsdMicros,
 } from "@/lib/usage/requests-csv";
-import type {
-  SignedTicketRequestRow,
-  SignedTicketSessionRow,
-} from "@/lib/openmeter/signed-ticket-events";
+import type { SignedTicketSessionRow } from "@/lib/openmeter/signed-ticket-events";
+import type { UsageRequestRow } from "@/lib/usage/request-log/request-row";
 import { formatModelAttributionLabel } from "@/lib/openmeter/signed-ticket-attribution";
 
 type RequestsResponse = {
-  items: SignedTicketRequestRow[];
+  items: UsageRequestRow[];
   nextCursor: string | null;
   openMeterConfigured: boolean;
+  /** False when the oldest requests in the range are missing. */
+  complete?: boolean;
   error?: string;
 };
 
@@ -132,7 +132,19 @@ function pipelineModelLabel(pipeline: string, modelId: string): string {
   return formatModelAttributionLabel(pipeline, modelId);
 }
 
-function requestFeeLabel(row: SignedTicketRequestRow): string {
+/** What a job used, or the engine's last word on one never delivered; null for a signed ticket. */
+function jobDetailLabel(row: UsageRequestRow): string | null {
+  if (row.jobState) return row.jobState;
+  const usage = row.jobUsage;
+  if (!usage) return null;
+  const parts: string[] = [];
+  if (usage.inputTokens != null) parts.push(`${usage.inputTokens.toLocaleString("en-US")} in`);
+  if (usage.outputTokens != null) parts.push(`${usage.outputTokens.toLocaleString("en-US")} out`);
+  if (usage.durationMs != null) parts.push(`${(usage.durationMs / 1000).toFixed(1)} s`);
+  return parts.length > 0 ? parts.join(" · ") : null;
+}
+
+function requestFeeLabel(row: UsageRequestRow): string {
   const fromWei = formatUsdFromWei(row.feeWei, row.ethUsdPrice);
   if (fromWei) return fromWei;
   // Exact ingest may store fractional micros (e.g. "0.932"); the integer-only
@@ -140,7 +152,7 @@ function requestFeeLabel(row: SignedTicketRequestRow): string {
   return formatExactUsdMicrosString(row.networkFeeUsdMicros) ?? "$0";
 }
 
-function requestFeeTitle(row: SignedTicketRequestRow): string {
+function requestFeeTitle(row: UsageRequestRow): string {
   const parts = [requestFeeLabel(row)];
   if (row.feeWei) parts.push(`fee_wei=${row.feeWei}`);
   if (row.ethUsdPrice) parts.push(`eth_usd=${row.ethUsdPrice}`);
@@ -153,12 +165,13 @@ function RequestRow({
   compact,
   showIdentity,
 }: Readonly<{
-  row: SignedTicketRequestRow;
+  row: UsageRequestRow;
   compact?: boolean;
   showIdentity?: boolean;
 }>) {
   const feeLabel = requestFeeLabel(row);
   const pipelineLabel = pipelineModelLabel(row.pipeline, row.modelId);
+  const jobDetail = jobDetailLabel(row);
   return (
     <tr className="border-b border-zinc-800/60 last:border-0">
       <td className="px-2 py-3 text-zinc-300 whitespace-nowrap align-top">
@@ -194,6 +207,13 @@ function RequestRow({
         title={pipelineLabel}
       >
         {pipelineLabel}
+        {jobDetail ? (
+          <div
+            className={`mt-0.5 font-mono text-[11px] ${row.jobState ? "text-amber-300/80" : "text-zinc-500"}`}
+          >
+            {jobDetail}
+          </div>
+        ) : null}
       </td>
       <td
         className="px-2 py-3 text-right font-mono text-emerald-400/90 align-top whitespace-nowrap"
@@ -218,17 +238,25 @@ export function RequestTable({
   onLoadMore,
   compact,
   showIdentity,
+  incomplete,
 }: Readonly<{
-  items: SignedTicketRequestRow[];
+  items: UsageRequestRow[];
   nextCursor: string | null;
   loadingMore: boolean;
   onLoadMore: () => void;
   compact?: boolean;
   /** Render the identity column (hidden when every row is one known identity). */
   showIdentity?: boolean;
+  /** The log stopped short, so the oldest requests in the range are missing. */
+  incomplete?: boolean;
 }>) {
   return (
     <>
+      {incomplete ? (
+        <p className="mb-2 text-xs text-amber-300/80">
+          Only the newest requests in this period are listed. Narrow the dates to see older ones.
+        </p>
+      ) : null}
       <div className="overflow-x-auto -mx-1">
         <table className="w-full min-w-[640px] text-left text-sm">
           <thead>
@@ -303,7 +331,7 @@ function SessionDetail({
   historyScope: HistoryScope;
   resolvedClientIds: string[];
 }>) {
-  const [items, setItems] = useState<SignedTicketRequestRow[]>([]);
+  const [items, setItems] = useState<UsageRequestRow[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -557,8 +585,10 @@ function SessionTable({
 
 type HistoryPageResult = {
   openMeterConfigured: boolean;
+  /** False when the oldest requests in the range are missing. */
+  complete: boolean;
   nextCursor: string | null;
-  items: SignedTicketSessionRow[] | SignedTicketRequestRow[];
+  items: SignedTicketSessionRow[] | UsageRequestRow[];
   mode: ViewMode;
 };
 
@@ -566,22 +596,24 @@ function applyHistoryPage(
   page: HistoryPageResult,
   append: boolean,
   setOpenMeterConfigured: (value: boolean) => void,
+  setComplete: (value: boolean) => void,
   setNextCursor: (value: string | null) => void,
   setSessions: Dispatch<SetStateAction<SignedTicketSessionRow[]>>,
-  setRequests: Dispatch<SetStateAction<SignedTicketRequestRow[]>>,
+  setRequests: Dispatch<SetStateAction<UsageRequestRow[]>>,
 ): void {
   setOpenMeterConfigured(page.openMeterConfigured);
+  setComplete(page.complete);
   setNextCursor(page.nextCursor);
   if (page.mode === "session") {
     const rows = page.items as SignedTicketSessionRow[];
     setSessions((prev) => (append ? [...prev, ...rows] : rows));
     return;
   }
-  const rows = page.items as SignedTicketRequestRow[];
+  const rows = page.items as UsageRequestRow[];
   setRequests((prev) => (append ? [...prev, ...rows] : rows));
 }
 
-function downloadRequestsCsv(requests: SignedTicketRequestRow[]): void {
+function downloadRequestsCsv(requests: UsageRequestRow[]): void {
   const csv = buildRequestsCsv(requests);
   const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
   const url = URL.createObjectURL(blob);
@@ -614,7 +646,7 @@ function HistoryToolbar({
   rangeActive: boolean;
   identityFilterActive: boolean;
   viewMode: ViewMode;
-  requests: SignedTicketRequestRow[];
+  requests: UsageRequestRow[];
   onFromDateChange: (value: string) => void;
   onToDateChange: (value: string) => void;
   onClearRange: () => void;
@@ -729,6 +761,7 @@ function HistoryBody({
   viewMode,
   sessions,
   requests,
+  requestsComplete,
   nextCursor,
   loadingMore,
   onLoadMore,
@@ -742,7 +775,8 @@ function HistoryBody({
   emptyCopy: string;
   viewMode: ViewMode;
   sessions: SignedTicketSessionRow[];
-  requests: SignedTicketRequestRow[];
+  requests: UsageRequestRow[];
+  requestsComplete: boolean;
   nextCursor: string | null;
   loadingMore: boolean;
   onLoadMore: () => void;
@@ -790,6 +824,7 @@ function HistoryBody({
       loadingMore={loadingMore}
       onLoadMore={onLoadMore}
       showIdentity
+      incomplete={!requestsComplete}
     />
   );
 }
@@ -822,11 +857,13 @@ export default function SignedTicketRequestHistory({
 }>) {
   const cycleFromKey = from?.slice(0, 10) ?? "";
   const cycleToKey = to?.slice(0, 10) ?? "";
-  const [viewMode, setViewMode] = useState<ViewMode>("session");
+  // Requests first: every app has them, while only signed-ticket apps have sessions.
+  const [viewMode, setViewMode] = useState<ViewMode>("request");
   const [sessions, setSessions] = useState<SignedTicketSessionRow[]>([]);
-  const [requests, setRequests] = useState<SignedTicketRequestRow[]>([]);
+  const [requests, setRequests] = useState<UsageRequestRow[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [openMeterConfigured, setOpenMeterConfigured] = useState(true);
+  const [complete, setComplete] = useState(true);
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -906,6 +943,7 @@ export default function SignedTicketRequestHistory({
 
       return {
         openMeterConfigured: body.openMeterConfigured !== false,
+        complete: body.complete !== false,
         nextCursor: body.nextCursor,
         items: body.items,
         mode,
@@ -929,6 +967,7 @@ export default function SignedTicketRequestHistory({
           page,
           false,
           setOpenMeterConfigured,
+          setComplete,
           setNextCursor,
           setSessions,
           setRequests,
@@ -970,6 +1009,7 @@ export default function SignedTicketRequestHistory({
         page,
         true,
         setOpenMeterConfigured,
+        setComplete,
         setNextCursor,
         setSessions,
         setRequests,
@@ -1016,6 +1056,7 @@ export default function SignedTicketRequestHistory({
         viewMode={viewMode}
         sessions={sessions}
         requests={requests}
+        requestsComplete={complete}
         nextCursor={nextCursor}
         loadingMore={loadingMore}
         onLoadMore={() => void onLoadMore()}

@@ -3,12 +3,14 @@
 import { useCallback, useEffect, useState } from "react";
 
 import { RequestTable } from "@/components/SignedTicketRequestHistory";
-import type { SignedTicketRequestRow } from "@/lib/openmeter/signed-ticket-events";
+import type { UsageRequestRow } from "@/lib/usage/request-log/request-row";
 
 type RequestsResponse = {
-  items: SignedTicketRequestRow[];
+  items: UsageRequestRow[];
   nextCursor: string | null;
   openMeterConfigured: boolean;
+  /** False when the oldest requests in the range are missing. */
+  complete?: boolean;
   error?: string;
 };
 
@@ -28,9 +30,10 @@ export default function IdentityRequestLog({
   from?: string | null;
   to?: string | null;
 }>) {
-  const [items, setItems] = useState<SignedTicketRequestRow[]>([]);
+  const [items, setItems] = useState<UsageRequestRow[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [openMeterConfigured, setOpenMeterConfigured] = useState(true);
+  const [complete, setComplete] = useState(true);
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -72,6 +75,7 @@ export default function IdentityRequestLog({
         setItems(page.items);
         setNextCursor(page.nextCursor);
         setOpenMeterConfigured(page.openMeterConfigured);
+        setComplete(page.complete !== false);
       } catch (err) {
         if (!cancelled) {
           setError(err instanceof Error ? err.message : "Failed to load requests");
@@ -94,6 +98,7 @@ export default function IdentityRequestLog({
       const page = await fetchPage(nextCursor);
       setItems((prev) => [...prev, ...page.items]);
       setNextCursor(page.nextCursor);
+      setComplete(page.complete !== false);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load more");
     } finally {
@@ -136,6 +141,7 @@ export default function IdentityRequestLog({
             loadingMore={loadingMore}
             onLoadMore={() => void onLoadMore()}
             compact
+            incomplete={!complete}
           />
         ) : null}
       </div>
