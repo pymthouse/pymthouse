@@ -89,6 +89,13 @@ function paidInUsdMicros(grants: KonnectCreditGrantRow[]): bigint {
   return total;
 }
 
+/** Free credit is taken as spent first: a positive balance is paid up to what was paid in, the rest free. */
+function splitBalance(balanceUsdMicros: bigint, paidInUsdMicros: bigint): { paidUsdMicros: bigint; freeUsdMicros: bigint } {
+  if (balanceUsdMicros <= 0n) return { paidUsdMicros: 0n, freeUsdMicros: 0n };
+  if (balanceUsdMicros <= paidInUsdMicros) return { paidUsdMicros: balanceUsdMicros, freeUsdMicros: 0n };
+  return { paidUsdMicros: paidInUsdMicros, freeUsdMicros: balanceUsdMicros - paidInUsdMicros };
+}
+
 function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
@@ -123,14 +130,12 @@ export function ownerWalletReader(source: OwnerWalletSource): OwnerWalletReader 
         trialUsdMicros = await trialLeft(source, starter, buildOwnerMeterSubjects(payerId, meterClientIds));
       }
       const balanceUsdMicros = decimalDollarsToUsdMicros(balance.live);
-      const positive = balanceUsdMicros > 0n ? balanceUsdMicros : 0n;
-      const paidIn = paidInUsdMicros(await source.grants(customerId));
-      const paidUsdMicros = positive < paidIn ? positive : paidIn;
+      const { paidUsdMicros, freeUsdMicros } = splitBalance(balanceUsdMicros, paidInUsdMicros(await source.grants(customerId)));
       return {
         kind: "read",
         balanceUsdMicros,
         paidUsdMicros,
-        freeUsdMicros: positive - paidUsdMicros,
+        freeUsdMicros,
         pendingUsdMicros: decimalDollarsToUsdMicros(balance.pending),
         trialUsdMicros,
         plan,
