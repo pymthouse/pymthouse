@@ -537,6 +537,33 @@ export async function enforceMintSpendable(input: {
  * positive OpenMeter balance would stay spendable after the app moved.
  * Fails closed (503) so an unreadable authority never reaches a mint.
  */
+/**
+ * The wallet a token would spend has started moving into its payer's builder account
+ * (clearinghouse/wallet-move-state.ts): refuse, whatever app the token is for.
+ * Only owner wallets move; a merchant end-user pays from their own customer.
+ */
+export async function refuseMovedWallet(
+  identity: Pick<Awaited<ReturnType<typeof resolveOpenMeterBillingIdentity>>, "payerKind" | "payerPlatformUserId">,
+): Promise<void> {
+  const payerId = identity.payerKind === "platform_user" ? identity.payerPlatformUserId?.trim() : undefined;
+  if (!payerId) return;
+  const { walletMoveStarted } = await import("@/lib/clearinghouse/wallet-move-state");
+  let moving: boolean;
+  try {
+    moving = await walletMoveStarted(payerId);
+  } catch (err) {
+    throw new MintUserSignerTokenError(
+      "billing_unavailable",
+      `Wallet state could not be read: ${err instanceof Error ? err.message : String(err)}`,
+      503,
+      "billing_unavailable",
+    );
+  }
+  if (moving) {
+    throw new MintUserSignerTokenError("signing_moved", BILLING_REASON_MESSAGE.signing_moved, 409, "signing_moved");
+  }
+}
+
 export async function refuseMovedSigning(publicClientId: string): Promise<void> {
   const { isM4BalanceApp } = await import("@/lib/clearinghouse/authority");
   let m4App: boolean;
@@ -578,6 +605,7 @@ export async function mintSignerJwtForExternalUser(input: {
     clientId: input.publicClientId,
     externalUserId,
   });
+  await refuseMovedWallet(identity);
   // Wire JWT/sub stays the actor id. Cost-rail wallet is owner:{users.id}
   // via identity / cost_owner_user_id (owner_rollup end-users).
   const provisionExternalUserId = identity.isOwner

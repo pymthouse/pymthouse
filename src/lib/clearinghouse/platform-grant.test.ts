@@ -5,6 +5,7 @@ import type { AppBalanceBinding } from "@/lib/clearinghouse/authority";
 import {
   drawPlatformPromo,
   fundPlatformGrant,
+  moveIntoBuilderAccount,
   PlatformGrantError,
   readPlatformGrant,
   retryPendingPromo,
@@ -183,4 +184,34 @@ test("reading the platform grant shows the clearinghouse's figures beside the pr
   assert.deepEqual(view.promo, { fundedUsdMicros: 9_000_000n, drawnUsdMicros: 0n, availableUsdMicros: 9_000_000n, pendingCount: 0 });
   m4.next("getGrant", { kind: "transient", detail: "HTTP 503" });
   assert.equal((await readPlatformGrant(deps)).grant, null);
+});
+
+test("a payer's own wallet moves into their allocation: the grant, then the allocation, under refs from the migration", async () => {
+  const { deps, m4, ledger, routed } = arrange();
+  const move = () => moveIntoBuilderAccount({ payerId: "builder_1", amountUsdMicros: 12_000_000n, migrationId: "mig_1" }, deps);
+  await move();
+  assert.deepEqual(
+    m4.calls.map((c) => [c.op, c.ref]),
+    [
+      ["fundGrant", "migration-grant:v1:sbx:om:mig_1"],
+      ["fundAllocation", "migration-alloc:v1:sbx:om:mig_1"],
+    ],
+  );
+  assert.deepEqual(routed, ["builder_1"]);
+  assert.equal(ledger.rows.length, 0, "not promo: the platform already holds the payer's money");
+  await move();
+  assert.equal(m4.applied.length, 2, "a retry repeats the same operations, applied once");
+});
+
+test("moving a wallet reports a transient failure for a retry and a refusal for an operator", async () => {
+  const transient = arrange();
+  transient.m4.next("fundGrant", { kind: "transient", detail: "503" });
+  const retry = await refusal(moveIntoBuilderAccount({ payerId: "builder_1", amountUsdMicros: 1n, migrationId: "mig_1" }, transient.deps));
+  assert.equal(retry.code, "unavailable");
+  assert.equal(transient.routed.length, 0, "the allocation waits for the grant");
+
+  const refused = arrange();
+  refused.m4.next("fundAllocation", { kind: "permanent", status: 422, detail: "closed" });
+  const no = await refusal(moveIntoBuilderAccount({ payerId: "builder_1", amountUsdMicros: 1n, migrationId: "mig_1" }, refused.deps));
+  assert.equal(no.code, "refused");
 });

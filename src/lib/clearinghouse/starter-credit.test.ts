@@ -7,6 +7,7 @@ import {
   grantMissingStarterCredits,
   grantStarterCredit,
   grantStarterCreditOnUse,
+  migrationStarterCredit,
   type StarterCreditDeps,
 } from "@/lib/clearinghouse/starter-credit";
 
@@ -25,7 +26,7 @@ function arrange(over: Partial<StarterCreditDeps> & { failWith?: Map<string, Pla
       if (failure) throw failure;
       return { id: `e_${draw.payerId}`, status: "applied" } as PromoEntry;
     },
-    alreadyGranted: async (_app, userId) => userId === "builder_done",
+    settled: async (_app, userId) => userId === "builder_done" || userId === "builder_migrating",
     ungranted: async () => [],
     ...over,
   };
@@ -88,4 +89,25 @@ test("the batch grants builders oldest first and stops at the first the promo ca
   assert.deepEqual(draws.map((d) => d.payerId), ["builder_1", "builder_3"]);
   const offPlatform = arrange({ builderApp: async () => null });
   assert.deepEqual(await grantMissingStarterCredits(10, offPlatform.deps), { granted: 0, skipped: 0, stoppedBy: "unavailable" });
+});
+
+test("a settled builder is never granted again, whoever asks", async () => {
+  const { deps, draws } = arrange();
+  assert.equal(await grantStarterCredit("builder_done", deps), "settled", "already applied");
+  assert.equal(await grantStarterCredit("builder_migrating", deps), "settled", "left to their wallet's migration");
+  await grantStarterCreditOnUse({ developerAppId: "dev_default", externalUserId: "builder_migrating" }, deps);
+  assert.equal(draws.length, 0);
+  const batch = arrange({ ungranted: async () => ["builder_migrating", "builder_1"] });
+  assert.deepEqual(await grantMissingStarterCredits(10, batch.deps), { granted: 1, skipped: 1, stoppedBy: null });
+});
+
+test("on migration, the starter credit is the trial left, up to the starter amount", async () => {
+  const { deps } = arrange();
+  assert.equal(await migrationStarterCredit("builder_1", 2_000_000n, deps), 2_000_000n);
+  assert.equal(await migrationStarterCredit("builder_1", 9_000_000n, deps), 5_000_000n);
+  assert.equal(await migrationStarterCredit("builder_1", 0n, deps), 0n, "trial used up");
+  assert.equal(await migrationStarterCredit("builder_vip", 9_000_000n, deps), 9_000_000n, "their override caps it");
+  assert.equal(await migrationStarterCredit("agent_0xabc", 5_000_000n, deps), 0n);
+  const off = arrange({ platformAmount: async () => 0n });
+  assert.equal(await migrationStarterCredit("builder_1", 5_000_000n, off.deps), 0n);
 });

@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { __setBalanceAuthorityForTests } from "@/lib/clearinghouse/authority";
+import { __setWalletMoveStartedForTests } from "@/lib/clearinghouse/wallet-move-state";
 import { __setTryAutoTopUpIfEnabledForTests } from "@/lib/stripe/auto-topup";
 
 import {
@@ -12,6 +13,7 @@ import {
   mintSignerJwtForExternalUser,
   MintUserSignerTokenError,
   refuseMovedSigning,
+  refuseMovedWallet,
 } from "./mint-user-signer-token";
 
 function params(entries: Record<string, string>): URLSearchParams {
@@ -306,3 +308,25 @@ test("mintSignerJwtForExternalUser refuses an M4 app before anything is provisio
   assert.equal(topUpCalls, 0);
 });
 
+
+test("refuseMovedWallet refuses any token an owner wallet that started moving would pay for", async (t) => {
+  t.after(() => __setWalletMoveStartedForTests(null));
+  __setWalletMoveStartedForTests(async (payerId) => payerId === "owner_moving");
+  await assert.rejects(
+    refuseMovedWallet({ payerKind: "platform_user", payerPlatformUserId: "owner_moving" }),
+    (err: unknown) => err instanceof MintUserSignerTokenError && err.status === 409 && err.code === "signing_moved",
+  );
+  await refuseMovedWallet({ payerKind: "platform_user", payerPlatformUserId: "owner_staying" });
+  await refuseMovedWallet({ payerKind: "end_user", payerPlatformUserId: undefined });
+});
+
+test("refuseMovedWallet fails closed when the wallet state cannot be read", async (t) => {
+  t.after(() => __setWalletMoveStartedForTests(null));
+  __setWalletMoveStartedForTests(async () => {
+    throw new Error("db down");
+  });
+  await assert.rejects(
+    refuseMovedWallet({ payerKind: "platform_user", payerPlatformUserId: "owner_1" }),
+    (err: unknown) => err instanceof MintUserSignerTokenError && err.status === 503,
+  );
+});

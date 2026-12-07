@@ -7,11 +7,15 @@
  * It is granted on first use, after the request that used the account (a router token paid by their
  * account, a top-up), and to builders already using the platform by an admin batch. Only PymtHouse users
  * get it: agents of the platform default app are not builders.
+ *
+ * A payer whose OpenMeter wallet is being moved (an owner_wallet_migrations row on the plane) is settled
+ * here: the migration decides their starter credit (migrationStarterCredit), capped by the trial they had
+ * left, so moving never gives a builder more than they held.
  */
 import { and, eq, sql } from "drizzle-orm";
 
 import { db } from "@/db/index";
-import { appBillingConfig, appUsers, platformPromoLedger, users } from "@/db/schema";
+import { appBillingConfig, appUsers, ownerWalletMigrations, platformPromoLedger, users } from "@/db/schema";
 import { getOwnerBillingOverrides } from "@/lib/billing/owner-billing-config";
 import { resolveBuilderStarterCredit } from "@/lib/billing/platform-owner-starter-default";
 import { loadAppLivemode } from "@/lib/clearinghouse/authority";
@@ -19,7 +23,14 @@ import { clearinghouseBuilderAccountApp, type BuilderAccountApp } from "@/lib/cl
 import { drawPlatformPromo, PlatformGrantError } from "@/lib/clearinghouse/platform-grant";
 import { sanitizeForLog } from "@/lib/sanitize-for-log";
 
-export type StarterCreditOutcome = "granted" | "off" | "not_builder" | "insufficient" | "unavailable" | "refused";
+export type StarterCreditOutcome =
+  | "granted"
+  | "settled"
+  | "off"
+  | "not_builder"
+  | "insufficient"
+  | "unavailable"
+  | "refused";
 
 export type StarterCreditDeps = {
   /** The platform default app while builders' accounts are on the clearinghouse, else null. */
@@ -28,9 +39,12 @@ export type StarterCreditDeps = {
   ownerOverride: (userId: string) => Promise<bigint | null>;
   platformAmount: () => Promise<bigint>;
   draw: typeof drawPlatformPromo;
-  /** Whether the builder's starter credit on the app's plane is already applied: one query, for every use. */
-  alreadyGranted: (app: BuilderAccountApp, userId: string) => Promise<boolean>;
-  /** Builders using the default app (active members who are PymtHouse users) with no starter credit on its plane. */
+  /**
+   * Whether the builder's starter credit on the app's plane is decided: applied, or left to the migration of
+   * their OpenMeter wallet. One query, for every use.
+   */
+  settled: (app: BuilderAccountApp, userId: string) => Promise<boolean>;
+  /** Builders using the default app (active members who are PymtHouse users) not settled on its plane. */
   ungranted: (app: BuilderAccountApp, limit: number) => Promise<string[]>;
 };
 
@@ -46,6 +60,7 @@ async function ungrantedBuilders(app: BuilderAccountApp, limit: number): Promise
         eq(appUsers.clientId, app.developerAppId),
         eq(appUsers.status, "active"),
         sql`not exists (select 1 from ${platformPromoLedger} where ${platformPromoLedger.kind} = 'starter' and ${platformPromoLedger.payerId} = ${appUsers.externalUserId} and ${platformPromoLedger.livemode} = ${livemode})`,
+        sql`not exists (select 1 from ${ownerWalletMigrations} where ${ownerWalletMigrations.payerId} = ${appUsers.externalUserId} and ${ownerWalletMigrations.livemode} = ${livemode})`,
       ),
     )
     .orderBy(appUsers.createdAt)
@@ -53,26 +68,21 @@ async function ungrantedBuilders(app: BuilderAccountApp, limit: number): Promise
   return rows.map((row) => row.userId);
 }
 
-async function starterApplied(app: BuilderAccountApp, userId: string): Promise<boolean> {
-  const rows = await db
-    .select({ id: platformPromoLedger.id })
-    .from(platformPromoLedger)
-    .innerJoin(appBillingConfig, eq(appBillingConfig.stripeLivemode, platformPromoLedger.livemode))
-    .where(
-      and(
-        eq(appBillingConfig.clientId, app.developerAppId),
-        eq(platformPromoLedger.kind, "starter"),
-        eq(platformPromoLedger.payerId, userId),
-        eq(platformPromoLedger.status, "applied"),
-      ),
-    )
+async function starterSettled(app: BuilderAccountApp, userId: string): Promise<boolean> {
+  const [row] = await db
+    .select({
+      settled: sql<boolean>`exists (select 1 from ${platformPromoLedger} where ${platformPromoLedger.kind} = 'starter' and ${platformPromoLedger.payerId} = ${userId} and ${platformPromoLedger.livemode} = ${appBillingConfig.stripeLivemode} and ${platformPromoLedger.status} = 'applied')
+        or exists (select 1 from ${ownerWalletMigrations} where ${ownerWalletMigrations.payerId} = ${userId} and ${ownerWalletMigrations.livemode} = ${appBillingConfig.stripeLivemode})`,
+    })
+    .from(appBillingConfig)
+    .where(eq(appBillingConfig.clientId, app.developerAppId))
     .limit(1);
-  return rows.length > 0;
+  return row?.settled === true;
 }
 
 export const defaultStarterCreditDeps: StarterCreditDeps = {
   builderApp: clearinghouseBuilderAccountApp,
-  alreadyGranted: starterApplied,
+  settled: starterSettled,
   isBuilder: async (userId) =>
     (await db.select({ id: users.id }).from(users).where(eq(users.id, userId)).limit(1)).length > 0,
   ownerOverride: async (userId) => {
@@ -89,13 +99,44 @@ const OUTCOME_OF: Partial<Record<PlatformGrantError["code"], StarterCreditOutcom
   refused: "refused",
 };
 
-/** Grant the builder's starter credit unless they have it on the platform grant's plane. */
+/** The builder's starter amount: their owner override if set, else the platform's setting. */
+export async function starterAmountFor(
+  userId: string,
+  deps: Pick<StarterCreditDeps, "ownerOverride" | "platformAmount"> = defaultStarterCreditDeps,
+): Promise<bigint> {
+  return (await deps.ownerOverride(userId)) ?? (await deps.platformAmount());
+}
+
+/**
+ * The starter credit a payer gets when their OpenMeter wallet moves into their builder account: the
+ * Starter trial they had left, up to the starter amount, so no one gains credit by moving. An agent gets
+ * none.
+ */
+export async function migrationStarterCredit(
+  payerId: string,
+  trialUsdMicros: bigint,
+  deps: Pick<StarterCreditDeps, "isBuilder" | "ownerOverride" | "platformAmount"> = defaultStarterCreditDeps,
+): Promise<bigint> {
+  if (!(await deps.isBuilder(payerId))) return 0n;
+  const amount = await starterAmountFor(payerId, deps);
+  if (amount <= 0n) return 0n;
+  return trialUsdMicros < amount ? trialUsdMicros : amount;
+}
+
+/** Grant the builder's starter credit unless it is settled on the platform grant's plane. */
 export async function grantStarterCredit(
   userId: string,
   deps: StarterCreditDeps = defaultStarterCreditDeps,
 ): Promise<StarterCreditOutcome> {
+  const app = await deps.builderApp();
+  if (!app) return "unavailable";
+  return grantTo(app, userId, deps);
+}
+
+async function grantTo(app: BuilderAccountApp, userId: string, deps: StarterCreditDeps): Promise<StarterCreditOutcome> {
+  if (await deps.settled(app, userId)) return "settled";
   if (!(await deps.isBuilder(userId))) return "not_builder";
-  const amountUsdMicros = (await deps.ownerOverride(userId)) ?? (await deps.platformAmount());
+  const amountUsdMicros = await starterAmountFor(userId, deps);
   if (amountUsdMicros <= 0n) return "off";
   try {
     await deps.draw({ kind: "starter", payerId: userId, amountUsdMicros });
@@ -117,8 +158,7 @@ export async function grantStarterCreditOnUse(
   try {
     const app = await deps.builderApp();
     if (app?.developerAppId !== payer.developerAppId) return;
-    if (await deps.alreadyGranted(app, payer.externalUserId)) return;
-    const outcome = await grantStarterCredit(payer.externalUserId, deps);
+    const outcome = await grantTo(app, payer.externalUserId, deps);
     if (outcome === "insufficient" || outcome === "refused") {
       console.warn("starter-credit: not granted on use:", outcome);
     }
@@ -141,9 +181,11 @@ export async function grantMissingStarterCredits(
   if (!app) return { granted: 0, skipped: 0, stoppedBy: "unavailable" };
   const batch: StarterCreditBatch = { granted: 0, skipped: 0, stoppedBy: null };
   for (const userId of await deps.ungranted(app, limit)) {
-    const outcome = await grantStarterCredit(userId, deps);
+    const outcome = await grantTo(app, userId, deps);
     if (outcome === "granted") batch.granted += 1;
-    else if (outcome === "off" || outcome === "not_builder" || outcome === "refused") batch.skipped += 1;
+    else if (outcome === "settled" || outcome === "off" || outcome === "not_builder" || outcome === "refused") {
+      batch.skipped += 1;
+    }
     else {
       batch.stoppedBy = outcome;
       break;

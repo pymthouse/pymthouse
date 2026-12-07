@@ -99,6 +99,53 @@ a user's allocation in one of them.
   unspent, once. Usage billed in arrears needs credit beyond the prepaid balance (unified plan PR 8).
 - **Margin is per app.** Each app sets its own; there is no owner-wide margin.
 
+## Moving an owner (0061)
+
+An owner moves to M4 with all their apps (owner decision, 2026-12-06). Their OpenMeter owner wallet moves into
+their builder account. A payer is the default-app user the wallet belongs to: a PymtHouse user, or an agent,
+since agents bill an owner wallet too.
+
+- **The old rail closes first.** The old signer and its token mint refuse an M4 app at every OpenMeter balance
+  (`signing_moved`). An app's work then runs only through the worker, which signs at the new signer with the
+  allocation's Batteries key. So once the default app and every app the payer owns are on M4, nothing can
+  spend the wallet. From the moment a payer's move starts, the mint also refuses every token their wallet
+  would pay for, whatever the app, so an app they create later (it starts on OpenMeter) cannot spend the
+  wallet a second time. A signer token lives five minutes, well inside the quiet period.
+- **One wallet, one move.** A payer whose move started on one plane is refused on the other: the default
+  app's plane changes at production cutover.
+- **One row per payer and plane** (`owner_wallet_migrations`). Its states are `enrolled`, `snapshotted`,
+  `completed` and `needs_operator`.
+  - **Quiet period.** The first applied call records when the payer's last spend path closed. The wallet is
+    read only 15 minutes later, because authorities are cached, signer authorizations last a while and
+    metering lags.
+  - **Snapshot, once.** The reading is frozen in the row: prepaid credit (Konnect `live`) and the Starter
+    trial left in the cycle. It comes from a reader that creates nothing in OpenMeter, which matters
+    because the Konnect org is shared with production. Anything unreadable is retried, never counted as
+    zero.
+  - **Waits and refusals.** Credit still arriving (Konnect `pending`) waits. Owner Paid and a negative
+    balance go to an operator.
+  - **Credit from the row.** Prepaid credit moves 1:1: the platform grant is funded, then the allocation,
+    under `migration-grant` and `migration-alloc` refs derived from the row. Then the starter credit is
+    drawn from promo.
+  - **Check.** The wallet is read again. If its credit changed after the snapshot (a payment pinned to
+    OpenMeter that landed late), an operator decides.
+  - **Voiding.** The Konnect credit grants are not voided: the API for that is not confirmed, and the old
+    rail already refuses the payer's apps.
+- **Starter credit is decided by the migration.** A payer with a row is settled for starter credit: the
+  on-use grant, the top-up and the batch all skip them. The migration gives min(the trial they had left,
+  the starter amount); an agent gets none. A payer OpenMeter has no wallet for has nothing to move: their
+  row is removed, and they get starter credit on first use like any new builder, so no promo is drawn for
+  dormant accounts. The trial renews each calendar month, so the cap depends on when a payer moves.
+  Enrolling everyone at the default app's flip
+  (`POST /api/v1/admin/billing/platform/wallets/enrol`) stops builders who used up their trial getting the
+  full amount on their next token.
+- **Routes.**
+  - `POST …/platform/wallets/{payerId}/migrate`: a dry run, or `{"apply": true}`.
+  - `POST …/platform/wallets/migrate`: a batch of 20, paged by `?after=`. One payer's failure is that
+    payer's `retry`, never the page's.
+- **Apps.** An app moves on its own (4c), before its owner's wallet: preflight refuses a payer while any app
+  they own is still on OpenMeter.
+
 ## Migration (0058)
 
 Additive, and fails closed: the migrator applies pending migrations in one transaction, so a refusal changes

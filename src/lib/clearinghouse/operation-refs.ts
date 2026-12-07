@@ -3,12 +3,15 @@
  *
  *   <kind>:v1:<plane>:<scope>:<id>
  *   kind  ∈ prepaid-grant | prepaid-alloc | owner-grant | invoice-grant | promo-grant | promo-alloc
+ *           | migration-grant | migration-alloc
  *   plane ∈ live | sbx
  *   prepaid-*, owner-grant: scope = Stripe connected account id (acct_…) or
  *                           "platform"; id = PaymentIntent id (pi_…)
  *   invoice-grant:          scope = "om"; id = OpenMeter invoice id
  *   promo-grant:            scope = "platform"; id = the platform promo ledger entry's key
  *   promo-alloc:            scope = "starter" (id = the builder) or "credit" (id = the entry's key)
+ *   migration-*:            scope = "om"; id = the owner wallet migration's row id (PymtHouse only:
+ *                           settlement never builds these)
  *   If the ref exceeds 200 UTF-8 bytes:
  *     <kind>:v1:h:<base64url-no-padding(sha256(utf8(full unhashed ref)))>
  *
@@ -27,6 +30,8 @@ export const OPERATION_REF_KINDS = [
   "invoice-grant",
   "promo-grant",
   "promo-alloc",
+  "migration-grant",
+  "migration-alloc",
 ] as const;
 export type OperationRefKind = (typeof OPERATION_REF_KINDS)[number];
 export type OperationRefPlane = "live" | "sbx";

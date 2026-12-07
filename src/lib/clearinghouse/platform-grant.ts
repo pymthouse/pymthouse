@@ -13,7 +13,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { loadAppBalanceBinding, loadAppLivemode, type AppBalanceBinding } from "@/lib/clearinghouse/authority";
 import { builderAccountApp, type BuilderAccountApp } from "@/lib/clearinghouse/builder-account";
 import { ensureAppTenant, AppTenantError } from "@/lib/clearinghouse/app-tenants";
-import type { M4Failure, M4Grant, M4Port } from "@/lib/clearinghouse/m4-client";
+import type { M4Failure, M4Grant, M4Port, M4Result } from "@/lib/clearinghouse/m4-client";
 import { m4Client } from "@/lib/clearinghouse/m4-client";
 import { buildOperationRef, operationRefPlane } from "@/lib/clearinghouse/operation-refs";
 import { ensureEndUserRoute, PaymentRouteError, type PaymentRoute } from "@/lib/clearinghouse/payment-routes";
@@ -133,11 +133,13 @@ async function applyFund(entry: PromoEntry, grant: PlatformGrant, deps: Platform
   return settle(entry, result.kind === "applied" ? null : result, deps);
 }
 
-async function applyDraw(entry: PromoEntry, grant: PlatformGrant, deps: PlatformGrantDeps): Promise<PromoEntry> {
-  if (!entry.payerId) throw new Error("A promo draw names its payer");
+type Allocation = { tenantId: string; actorId: string; allocationId: string };
+
+/** The payer's allocation in the platform grant, allotted on first need. */
+async function allocationOf(grant: PlatformGrant, payerId: string, deps: PlatformGrantDeps): Promise<Allocation> {
   let route: PaymentRoute;
   try {
-    route = await deps.route(grant.binding, entry.payerId, grant.livemode);
+    route = await deps.route(grant.binding, payerId, grant.livemode);
   } catch (err) {
     if (err instanceof PaymentRouteError && err.code === "clearinghouse_unavailable") {
       throw new PlatformGrantError("unavailable", err.message);
@@ -145,14 +147,56 @@ async function applyDraw(entry: PromoEntry, grant: PlatformGrant, deps: Platform
     throw err;
   }
   if (!route.actorId || !route.allocationId) throw new PlatformGrantError("unavailable", "The payer has no allocation yet");
+  return { tenantId: route.tenantId, actorId: route.actorId, allocationId: route.allocationId };
+}
+
+async function applyDraw(entry: PromoEntry, grant: PlatformGrant, deps: PlatformGrantDeps): Promise<PromoEntry> {
+  if (!entry.payerId) throw new Error("A promo draw names its payer");
+  const allocation = await allocationOf(grant, entry.payerId, deps);
   const result = await deps.m4.fundAllocation(
-    route.tenantId,
-    route.actorId,
-    route.allocationId,
+    allocation.tenantId,
+    allocation.actorId,
+    allocation.allocationId,
     entry.amountUsdMicros,
     entry.operationRef,
   );
   return settle(entry, result.kind === "applied" ? null : result, deps);
+}
+
+/** Throw the clearinghouse's refusal or transient failure as a PlatformGrantError. */
+function assertApplied<T>(result: M4Result<T>, what: string): void {
+  if (result.kind === "applied") return;
+  if (result.kind === "transient") {
+    throw new PlatformGrantError("unavailable", `The clearinghouse did not confirm ${what}; it will be retried: ${result.detail}`);
+  }
+  throw new PlatformGrantError("refused", `The clearinghouse refused ${what}: ${result.detail}`);
+}
+
+/**
+ * Move a payer's own money from their OpenMeter wallet into their builder account: fund the platform
+ * grant with it, then their allocation. Not promo: the platform already holds this money, paid by the
+ * payer. Both legs are idempotent by refs derived from the migration's row, so a retry repeats them.
+ */
+export async function moveIntoBuilderAccount(
+  input: { payerId: string; amountUsdMicros: bigint; migrationId: string },
+  deps: PlatformGrantDeps = defaultPlatformGrantDeps,
+): Promise<void> {
+  const grant = await platformGrant(deps);
+  const plane = operationRefPlane(grant.livemode);
+  const ref = (kind: "migration-grant" | "migration-alloc") =>
+    buildOperationRef({ kind, plane, scope: "om", id: input.migrationId });
+  assertApplied(await deps.m4.fundGrant(await tenantOf(grant, deps), input.amountUsdMicros, ref("migration-grant")), "the grant");
+  const allocation = await allocationOf(grant, input.payerId, deps);
+  assertApplied(
+    await deps.m4.fundAllocation(
+      allocation.tenantId,
+      allocation.actorId,
+      allocation.allocationId,
+      input.amountUsdMicros,
+      ref("migration-alloc"),
+    ),
+    "the allocation",
+  );
 }
 
 /** Fund the platform grant from the platform's own money. `key` makes a repeat the same fund. */
