@@ -14,6 +14,7 @@ import { resolveAppUserExternalIdFromCustomerKey } from "@/lib/billing/end-users
 import { formatUsdMicrosForDisplay } from "@/lib/billing/pay-per-use-threshold";
 import { listAppUserPaymentMethods } from "@/lib/openmeter/app-user-payment-method";
 import { getAppBillingConfig } from "@/lib/openmeter/billing-profiles";
+import { noteLateOpenMeterCredit } from "@/lib/clearinghouse/app-user-balance-migration";
 import { grantAllowanceUsdMicros } from "@/lib/openmeter/grant-allowance";
 import { getProviderApp } from "@/lib/provider-apps";
 import {
@@ -97,6 +98,8 @@ export type AutoTopUpRuntime = {
   grantAllowanceUsdMicros: (
     input: Parameters<typeof grantAllowanceUsdMicros>[0],
   ) => ReturnType<typeof grantAllowanceUsdMicros>;
+  /** Hands a moved user's completed balance move to an operator when this credit lands after it. */
+  noteLateOpenMeterCredit: typeof noteLateOpenMeterCredit;
   resolveAppUserExternalId: (input: {
     developerAppId: string;
     externalUserId: string;
@@ -143,6 +146,7 @@ function autoTopUpRuntime(): AutoTopUpRuntime {
     getAppUserStripeCustomer,
     createConnectedOffSessionPaymentIntent,
     grantAllowanceUsdMicros,
+    noteLateOpenMeterCredit,
     resolveAppUserExternalId: ({ externalUserId }) =>
       resolveAppUserExternalIdFromCustomerKey(externalUserId),
     prepaidPaymentMetadata,
@@ -368,7 +372,7 @@ async function executeEnabledAutoTopUp(input: {
   }
 
   try {
-    await runtime.grantAllowanceUsdMicros({
+    const grant = await runtime.grantAllowanceUsdMicros({
       clientId: input.publicClientId,
       externalUserId: input.externalUserId,
       amountUsdMicros: input.amountUsdMicros,
@@ -378,6 +382,14 @@ async function executeEnabledAutoTopUp(input: {
       // to owner_rollup between PaymentIntent success and this grant.
       billingMode: "merchant",
     });
+    // Routed to OpenMeter when the charge began: the app may have moved since.
+    if (grant.created) {
+      await runtime.noteLateOpenMeterCredit({
+        app: input.publicClientId,
+        externalUserId: input.externalUserId,
+        reference: pi.id,
+      });
+    }
   } catch (err) {
     console.warn(
       "[auto-topup] grant failed after charge; webhook will retry",

@@ -453,7 +453,7 @@ async function settleMerchantTopUp(input: {
   }
 
   try {
-    await grantAllowanceUsdMicros({
+    const grant = await grantAllowanceUsdMicros({
       clientId: input.clientId,
       externalUserId: input.externalUserId,
       amountUsdMicros: input.amountUsdMicros,
@@ -467,11 +467,13 @@ async function settleMerchantTopUp(input: {
       // otherwise re-resolve onto the owner wallet).
       billingMode: "merchant",
     });
-    await noteLateOpenMeterCredit({
-      app: input.clientId,
-      externalUserId: input.externalUserId,
-      reference: input.sessionId,
-    });
+    if (grant.created) {
+      await noteLateOpenMeterCredit({
+        app: input.clientId,
+        externalUserId: input.externalUserId,
+        reference: input.sessionId,
+      });
+    }
     return NextResponse.json({
       received: true,
       credited: true,
@@ -674,7 +676,7 @@ async function handleLegacyAutoTopUpPaymentIntentSucceeded(
   const amountUsdMicros = BigInt(amountCents) * 10_000n;
   try {
     // Idempotent with the sync grant path (same key).
-    await grantAllowanceUsdMicros({
+    const grant = await grantAllowanceUsdMicros({
       clientId,
       externalUserId,
       amountUsdMicros,
@@ -686,7 +688,7 @@ async function handleLegacyAutoTopUpPaymentIntentSucceeded(
       // end-user wallet even if billingMode flipped before this delivery.
       billingMode: "merchant",
     });
-    await noteLateOpenMeterCredit({ app: clientId, externalUserId, reference: paymentIntentId });
+    if (grant.created) await noteLateOpenMeterCredit({ app: clientId, externalUserId, reference: paymentIntentId });
     return NextResponse.json({
       received: true,
       credited: true,
