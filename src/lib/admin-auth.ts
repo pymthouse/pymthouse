@@ -42,34 +42,24 @@ async function dashboardAdminSession() {
   }
 }
 
+/** The user with this id when they are a PymtHouse admin, else null. */
+export async function findAdminUser(userId: string) {
+  const [user] = await db.select().from(users).where(eq(users.id, userId)).limit(1);
+  return user?.role === "admin" ? user : null;
+}
+
 export async function getAdminUser(request: NextRequest) {
   const oauthSession = await dashboardAdminSession();
   if (oauthSession?.user) {
     const sessionUser = oauthSession.user as Record<string, unknown>;
     if (typeof sessionUser.id === "string") {
-      const rows = await db
-        .select()
-        .from(users)
-        .where(eq(users.id, sessionUser.id))
-        .limit(1);
-      const user = rows[0];
-      if (user?.role === "admin") {
-        return user;
-      }
+      const user = await findAdminUser(sessionUser.id);
+      if (user) return user;
     }
   }
 
   const auth = await authenticateRequestAsync(request);
-  if (auth && isAllowedAdminBearer(auth) && auth.userId) {
-    const rows = await db
-      .select()
-      .from(users)
-      .where(eq(users.id, auth.userId))
-      .limit(1);
-    const user = rows[0];
-    if (user?.role !== "admin") return null;
-    return user;
-  }
+  if (auth && isAllowedAdminBearer(auth) && auth.userId) return findAdminUser(auth.userId);
 
   return null;
 }
