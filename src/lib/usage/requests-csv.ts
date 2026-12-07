@@ -1,4 +1,4 @@
-import type { SignedTicketRequestRow } from "@/lib/openmeter/signed-ticket-events";
+import type { UsageRequestRow } from "@/lib/usage/request-log/request-row";
 
 /**
  * CSV export for the requests table.
@@ -15,6 +15,10 @@ const COLUMNS = [
   "network_fee_usd_micros",
   "fee_wei",
   "manifest_id",
+  "input_tokens",
+  "output_tokens",
+  "duration_ms",
+  "job_state",
 ] as const;
 
 /**
@@ -40,7 +44,7 @@ export function escapeCsvField(value: string | number | null | undefined): strin
 }
 
 /** One CSV row per request, with a header line. */
-export function buildRequestsCsv(rows: SignedTicketRequestRow[]): string {
+export function buildRequestsCsv(rows: UsageRequestRow[]): string {
   const lines = [COLUMNS.join(",")];
   for (const row of rows) {
     lines.push(
@@ -54,6 +58,10 @@ export function buildRequestsCsv(rows: SignedTicketRequestRow[]): string {
         row.networkFeeUsdMicros,
         row.feeWei ?? "",
         row.manifestId ?? "",
+        row.jobUsage?.inputTokens,
+        row.jobUsage?.outputTokens,
+        row.jobUsage?.durationMs,
+        row.jobState,
       ]
         .map(escapeCsvField)
         .join(","),
@@ -69,7 +77,7 @@ export function buildRequestsCsvFilename(now: Date = new Date()): string {
 }
 
 /** Sum the network fee across loaded rows (USD micros, exact). */
-export function sumRequestFeeUsdMicros(rows: SignedTicketRequestRow[]): string {
+export function sumRequestFeeUsdMicros(rows: UsageRequestRow[]): string {
   let total = 0n;
   for (const row of rows) {
     const raw = row.networkFeeUsdMicros?.trim();

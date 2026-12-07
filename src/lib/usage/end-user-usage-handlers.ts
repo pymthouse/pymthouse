@@ -5,10 +5,8 @@ import {
   endUserSubjectOverrideError,
 } from "@/lib/auth/end-user";
 import { parseUsageRequestDateRange } from "@/lib/billing-utils";
-import {
-  listEndUserSignedTicketRequests,
-  listEndUserSignedTicketSessions,
-} from "@/lib/openmeter/signed-ticket-events";
+import { listEndUserSignedTicketSessions } from "@/lib/openmeter/signed-ticket-events";
+import { listUsageRequests } from "@/lib/usage/request-log/list-usage-requests";
 import {
   handleAppUsageBalanceGet,
   handleAppUsageGet,
@@ -153,22 +151,23 @@ export async function handleEndUserMeUsageRequestsGet(
       });
     }
 
-    const result = await listEndUserSignedTicketRequests({
-      externalUserId: auth.externalUserId,
-      clientId: auth.publicClientId,
-      manifestId,
-      gatewayRequestIds:
-        gatewayRequestIds.length > 0 ? gatewayRequestIds : undefined,
-      cursor,
-      limit: Number.isFinite(limit) ? limit : undefined,
-      from: dateRange.from,
-      to: dateRange.to,
-    });
+    const result = await listUsageRequests(
+      { kind: "end_user", clientId: auth.publicClientId, externalUserId: auth.externalUserId },
+      {
+        manifestId,
+        gatewayRequestIds: gatewayRequestIds.length > 0 ? gatewayRequestIds : undefined,
+        cursor,
+        limit: Number.isFinite(limit) ? limit : undefined,
+        from: dateRange.from,
+        to: dateRange.to,
+      },
+    );
 
     return NextResponse.json({
       items: result.items,
       nextCursor: result.nextCursor,
       openMeterConfigured: result.openMeterConfigured,
+      complete: result.complete,
       clientId: auth.publicClientId,
       externalUserId: auth.externalUserId,
       groupBy: "request",

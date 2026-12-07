@@ -96,6 +96,11 @@ against `builderCore.ref` by `.github/workflows/engine-parts.yml`
 `POST /v1/chat/completions` and `POST /v1/completions`, each request a paid job on the app its model names.
 Replies stream as they arrive and keep tool calls. Unset, those routes do not exist (404).
 
+For Qwen4 in Cursor, add `Qwen4-35B-A3B-low`, `Qwen4-35B-A3B-high`, `Qwen4-35B-A3B-xhigh`, and
+`Qwen4-35B-A3B-off` as custom models. The worker lists these IDs when the base Qwen4 model has an available runner.
+Each suffix fixes the chat reasoning profile for the entire tool exchange. The unsuffixed model defaults to
+High and accepts an explicit effort. All profiles enable thinking except the explicit Off alias.
+
 | Variable | Value |
 |---|---|
 | `LPB_OPENAI_MODELS` | `model=app` pairs separated by commas, the model being the name the runner serves: `Qwen4-35B-A3B=blueclaw/chat/qwen4-35b-a3b` in both environments. Not a secret. `LPB_OPENAI_APP` (one app for every model) is the alternative; set one, not both |
