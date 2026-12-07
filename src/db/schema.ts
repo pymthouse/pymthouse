@@ -872,7 +872,7 @@ export const platformPromoLedger = pgTable(
   {
     id: text("id").primaryKey(),
     livemode: boolean("livemode").notNull(),
-    kind: text("kind").$type<"fund" | "starter" | "credit">().notNull(),
+    kind: text("kind").$type<"fund" | "starter" | "credit" | "migration">().notNull(),
     payerId: text("payer_id"),
     amountUsdMicros: bigint("amount_usd_micros", { mode: "bigint" }).notNull(),
     operationRef: text("operation_ref").notNull().unique(),
@@ -903,6 +903,7 @@ export const ownerWalletMigrations = pgTable(
     status: text("status").$type<"enrolled" | "snapshotted" | "completed" | "needs_operator">().notNull(),
     quiescedAt: timestamp("quiesced_at", { withTimezone: true }),
     paidUsdMicros: bigint("paid_usd_micros", { mode: "bigint" }),
+    freeUsdMicros: bigint("free_usd_micros", { mode: "bigint" }),
     trialUsdMicros: bigint("trial_usd_micros", { mode: "bigint" }),
     starterUsdMicros: bigint("starter_usd_micros", { mode: "bigint" }),
     snapshottedAt: timestamp("snapshotted_at", { withTimezone: true }),
