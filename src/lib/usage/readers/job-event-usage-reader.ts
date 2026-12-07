@@ -1,7 +1,8 @@
 /**
  * Usage of an M4 app, from the job-event meters its work engine writes (`job-usage-cells.ts`):
  * requests are delivered jobs, spend is wholesale USD, and rows also carry tokens and run time.
- * Jobs have no manifest, so `groupBy=manifest` is refused.
+ * Jobs have no manifest, so `groupBy=manifest` is refused. Its request log is one row per job
+ * (`job-request-rows.ts`).
  */
 import { assembleAppUsageResponse } from "@/lib/usage/build-app-usage-response";
 import {
@@ -11,10 +12,18 @@ import {
   jobUsageByDayAppModel,
   jobUsageByUser,
 } from "@/lib/usage/job-events/job-usage-cells";
+import {
+  collectJobRequestRows,
+  defaultJobRequestDeps,
+  type JobRequestDeps,
+} from "@/lib/usage/job-events/job-request-rows";
 import { defaultJobUsageDeps, queryJobUsageCells, type JobUsageDeps } from "@/lib/usage/job-events/query-job-usage";
 import type { UsageReader } from "@/lib/usage/readers/usage-reader";
 
-export function jobEventUsageReader(deps: JobUsageDeps = defaultJobUsageDeps): UsageReader {
+export function jobEventUsageReader(
+  deps: JobUsageDeps = defaultJobUsageDeps,
+  requestDeps: JobRequestDeps = defaultJobRequestDeps,
+): UsageReader {
   return {
     async appUsage(query) {
       if (query.groupBy === "manifest") return { kind: "unsupported_group_by", groupBy: query.groupBy };
@@ -38,5 +47,6 @@ export function jobEventUsageReader(deps: JobUsageDeps = defaultJobUsageDeps): U
       const cells = await queryJobUsageCells(range, deps);
       return cells === null ? null : jobDashboardUsage(cells);
     },
+    requestRows: (scope, range) => collectJobRequestRows(scope, range, requestDeps),
   };
 }
