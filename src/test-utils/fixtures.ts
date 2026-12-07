@@ -58,6 +58,9 @@ export async function deleteTestUser(id: string): Promise<void> {
   await db.execute(
     sql`UPDATE subscriptions SET user_id = NULL WHERE user_id = ${id}`,
   );
+  // Enrolment (wallet-migration) enrols every user: drop the user's own rows and any they created.
+  await db.execute(sql`DELETE FROM owner_wallet_migrations WHERE payer_id = ${id}`);
+  await db.execute(sql`UPDATE owner_wallet_migrations SET created_by = NULL WHERE created_by = ${id}`);
   await deleteFromOptionalTable("oidc_auth_codes", "user_id", id);
   await deleteFromOptionalTable("oidc_device_codes", "user_id", id);
   await deleteFromOptionalTable("oidc_refresh_tokens", "user_id", id);

@@ -43,6 +43,39 @@ export function includedDiscountUsdMicrosForPlan(
   return null;
 }
 
+/**
+ * Network fees metered for the subjects between `start` and `end`. Throws when
+ * the meter cannot be read: a caller that must not mistake that for no usage
+ * (moving a wallet) uses this one.
+ */
+export async function querySubjectsUsedUsdMicrosStrict(
+  subjects: string[],
+  start: string,
+  end: string,
+): Promise<bigint> {
+  if (!isHostedAdminClientAvailable()) {
+    throw new Error("OpenMeter is not configured");
+  }
+  const unique = [...new Set(subjects.map((s) => s.trim()).filter(Boolean))];
+  if (unique.length === 0) {
+    return 0n;
+  }
+  const result = await getHostedAdminClient().meters.query(NETWORK_FEE_USD_MICROS_METER, {
+    windowSize: "MONTH",
+    from: new Date(start),
+    to: new Date(end),
+    subject: unique,
+  });
+  let usedExact = 0;
+  for (const row of result.data || []) {
+    usedExact += meterRowValueToNumber(row.value);
+  }
+  // Ceil once at the spendable-allowance boundary so fractional sub-micro
+  // usage still burns at least 1 micro when any positive dust remains.
+  return ceilExactUsdMicrosSum(usedExact);
+}
+
+/** The gate's reading: an unreadable meter counts as no usage. */
 async function querySubjectsUsedUsdMicros(
   subjects: string[],
   start: string,
@@ -51,25 +84,8 @@ async function querySubjectsUsedUsdMicros(
   if (!isHostedAdminClientAvailable()) {
     return 0n;
   }
-  const unique = [...new Set(subjects.map((s) => s.trim()).filter(Boolean))];
-  if (unique.length === 0) {
-    return 0n;
-  }
-  const client = getHostedAdminClient();
   try {
-    const result = await client.meters.query(NETWORK_FEE_USD_MICROS_METER, {
-      windowSize: "MONTH",
-      from: new Date(start),
-      to: new Date(end),
-      subject: unique,
-    });
-    let usedExact = 0;
-    for (const row of result.data || []) {
-      usedExact += meterRowValueToNumber(row.value);
-    }
-    // Ceil once at the spendable-allowance boundary so fractional sub-micro
-    // usage still burns at least 1 micro when any positive dust remains.
-    return ceilExactUsdMicrosSum(usedExact);
+    return await querySubjectsUsedUsdMicrosStrict(subjects, start, end);
   } catch {
     return 0n;
   }

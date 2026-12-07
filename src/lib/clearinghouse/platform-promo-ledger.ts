@@ -11,7 +11,7 @@ import { and, asc, eq, sql } from "drizzle-orm";
 import { db } from "@/db/index";
 import { platformPromoLedger } from "@/db/schema";
 
-export type PromoKind = "fund" | "starter" | "credit";
+export type PromoKind = "fund" | "starter" | "credit" | "migration";
 export type PromoStatus = "pending" | "applied" | "failed";
 
 export type PromoEntry = {
