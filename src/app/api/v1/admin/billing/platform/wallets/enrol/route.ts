@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 
 import { withAdminGuard } from "@/lib/api-guards";
-import { createCorrelationId, writeAuditLog } from "@/lib/audit";
+import { auditOwnerWalletEnrol } from "@/lib/billing/app-migration-audit";
 import { enrolOwnerWallets } from "@/lib/clearinghouse/wallet-migration";
 
 /**
@@ -14,13 +14,6 @@ import { enrolOwnerWallets } from "@/lib/clearinghouse/wallet-migration";
  */
 export const POST = withAdminGuard(async (_request, context) => {
   const result = await enrolOwnerWallets(context.admin.id);
-  await writeAuditLog({
-    clientId: null,
-    actorUserId: context.admin.id,
-    action: "admin_owner_wallet_enrol",
-    status: result.status === "enrolled" ? "success" : "error",
-    correlationId: createCorrelationId(),
-    metadata: result,
-  });
+  await auditOwnerWalletEnrol(context.admin.id, result);
   return NextResponse.json(result, { status: result.status === "enrolled" ? 200 : 409 });
 });
