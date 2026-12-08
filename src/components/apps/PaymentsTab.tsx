@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import SandboxGrantCheckout from "./SandboxGrantCheckout";
 import { useCallback, useEffect, useState, type Dispatch, type SetStateAction } from "react";
 import { previewOverageCeiling } from "@/lib/billing/billing-state";
 import {
@@ -1145,6 +1146,8 @@ function PaymentsTabLoaded(props: Readonly<{
             setters={{ setBusy, setError, setStatus }}
           />
         )}
+
+        {canManageBilling && status?.stripeLivemode === false && <SandboxGrantCheckout appId={appId} />}
 
         {canManageBilling && (
           <PaymentsConnectActions
