@@ -53,7 +53,7 @@
   },
   "builderCore": {
     "repo": "pymthouse/livepeer-builder-core",
-    "ref": "b04d10e125829472183e6776792bc08546506f6b",
+    "ref": "510435a1f3876d5caa1fab01e84e90764594afbf",
     "note": "feat/token-gateway with fork PR #2: router tokens and served tenants for the work role (D89, migrations 0017-0019), token-priced payments, and the OpenAI routes (GET /v1/models, POST /v1/chat/completions, POST /v1/completions) streamed as the reply arrives, with tool calls, mounted on the worker when LPB_OPENAI_MODELS is set. No new migrations since 22866131. With fork PR #3: a token-priced job's payments are held to its own limits, not the orchestrator's meter (D88 (11)): the input bound from its body, an output cap of 32,768, and output no more than 4,096 tokens ahead of what was delivered; a long prompt's input shortfall is paid in one payment. The releases/m4 integration adds migrations 0020 through 0023 for failure reasons, connection outcomes, sessions and relay. One ref for clearinghouse and worker."
   },
   "builderDeployOrder": [
