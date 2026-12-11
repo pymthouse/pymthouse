@@ -2,11 +2,15 @@
  * Stripe webhook dispatch for M4-pinned prepaid payments.
  *
  * Parses the signed event, binds it to its app and Stripe account, then hands
- * it to the prepaid credit saga. Returns an HTTP status and body; the route
- * only wraps them. Status policy:
+ * it to the prepaid credit saga. A receipt the saga could not finish now (in
+ * progress, or retry_due after a transient failure) is handed to the worker as
+ * a `receipt.advance` command (docs/adr-money-events.md). Returns an HTTP
+ * status and body; the route only wraps them. Status policy:
  *   400  the object can never fund M4 as sent (Stripe retries, then gives up)
- *   500  transient; the receipt is durable in retry_due and Stripe redelivers
- *   200  everything else: completed, in progress, needs_operator, held
+ *   500  the receipt is not durable, or its command was not published: Stripe
+ *        redelivers, and every step before is idempotent
+ *   200  everything else: completed, needs_operator, held, or carried on by the
+ *        worker
  */
 import {
   loadAppBalanceBinding,
@@ -22,7 +26,9 @@ import {
   type CreditDeps,
   type CreditOutcome,
 } from "@/lib/clearinghouse/prepaid-credit";
-import { APP_DELETED_HOLD, fundedLivemode, type PrepaidPayment } from "@/lib/clearinghouse/receipts";
+import { APP_DELETED_HOLD, fundedLivemode, receiptKey, type PrepaidPayment, type ReceiptKey } from "@/lib/clearinghouse/receipts";
+import { receiptAdvance } from "@/lib/events/command";
+import { publishCommands, type CommandPublisher } from "@/lib/events/publish";
 import { sanitizeForLog } from "@/lib/sanitize-for-log";
 import { parseM4Prepaid } from "@/lib/stripe/m4-prepaid-event";
 import { ownerTopUpTenancyDenial } from "@/lib/stripe/topup-ownership";
@@ -38,6 +44,8 @@ export type PrepaidWebhookDeps = {
   /** Whether the app's users are builders, who pay PymtHouse itself (the platform default app). */
   isBuilderAccountApp: (appId: string) => Promise<boolean>;
   credit: CreditDeps;
+  /** Hands a receipt the saga could not finish to the worker. Throws unless the command is durable. */
+  publish: CommandPublisher;
 };
 
 async function resolveConnectPlane(appId: string, account: string) {
@@ -55,9 +63,14 @@ export const defaultPrepaidWebhookDeps: PrepaidWebhookDeps = {
   connectPlane: resolveConnectPlane,
   isBuilderAccountApp: isPlatformDefault,
   credit: defaultCreditDeps,
+  publish: publishCommands,
 };
 
 export type PrepaidWebhookResponse = { status: number; body: Record<string, unknown> };
+
+function pending(paymentIntentId: string): PrepaidWebhookResponse {
+  return { status: 200, body: { received: true, credited: false, pending: true, paymentIntentId } };
+}
 
 function settled(outcome: CreditOutcome): PrepaidWebhookResponse {
   const paymentIntentId = outcome.receipt.paymentIntentId;
@@ -72,8 +85,14 @@ function settled(outcome: CreditOutcome): PrepaidWebhookResponse {
         body: { received: true, credited: false, held: true, reason: outcome.receipt.lastError, paymentIntentId },
       };
     default:
-      return { status: 200, body: { received: true, credited: false, pending: true, paymentIntentId } };
+      return pending(paymentIntentId);
   }
+}
+
+/** Hand the receipt to the worker; its retries replace Stripe's redelivery. */
+async function carryOn(key: ReceiptKey, deps: PrepaidWebhookDeps): Promise<PrepaidWebhookResponse> {
+  await deps.publish([receiptAdvance(key)]);
+  return pending(key.paymentIntentId);
 }
 
 function invalid(err: InvalidPayment): PrepaidWebhookResponse {
@@ -134,27 +153,39 @@ export async function handleClearinghousePrepaidEvent(
   input: { rawBody: string; secretKind: StripeWebhookSecretKind; livemode: boolean },
   deps: PrepaidWebhookDeps = defaultPrepaidWebhookDeps,
 ): Promise<PrepaidWebhookResponse | null> {
+  let key: ReceiptKey | null = null;
   try {
     const parsed = parseM4Prepaid(input.rawBody, input.livemode);
     if (!parsed) return null;
-    const binding = await deps.loadBinding(parsed.payment.clientId);
-    if (!binding) {
-      // The app was deleted after this payment was created. The money is
-      // captured, so record it for an operator instead of dropping it.
-      return settled(await holdPrepaidPayment({ ...parsed.payment, appId: null }, APP_DELETED_HOLD, deps.credit));
-    }
-    const payment: PrepaidPayment = { ...parsed.payment, appId: binding.appId };
-    const holdReason = await checkTenancy(input, parsed, binding, deps);
-    const outcome = holdReason
-      ? await holdPrepaidPayment(payment, holdReason, deps.credit)
-      : await creditPrepaidPayment(payment, deps.credit);
-    return settled(outcome);
+    key = receiptKey(parsed.payment);
+    const outcome = await recordPayment(input, parsed, deps);
+    return outcome.status === "in_progress" ? await carryOn(key, deps) : settled(outcome);
   } catch (err) {
     if (err instanceof InvalidPayment) return invalid(err);
-    const message = err instanceof Error ? err.message : String(err);
-    if (!(err instanceof RetryableCreditError)) {
-      console.error(TAG, "clearinghouse prepaid payment failed:", sanitizeForLog(message));
-    }
-    return { status: 500, body: { error: "handler_failed" } };
+    // retry_due is persisted with its backoff: the worker carries it on from there.
+    if (err instanceof RetryableCreditError && key) return carryOn(key, deps).catch(failed);
+    return failed(err);
   }
+}
+
+function failed(err: unknown): PrepaidWebhookResponse {
+  console.error(TAG, "clearinghouse prepaid payment failed:", sanitizeForLog(err instanceof Error ? err.message : String(err)));
+  return { status: 500, body: { error: "handler_failed" } };
+}
+
+/** Record the payment and advance it as far as it goes now, or hold it. */
+async function recordPayment(
+  input: { secretKind: StripeWebhookSecretKind; livemode: boolean },
+  parsed: NonNullable<ReturnType<typeof parseM4Prepaid>>,
+  deps: PrepaidWebhookDeps,
+): Promise<CreditOutcome> {
+  const binding = await deps.loadBinding(parsed.payment.clientId);
+  if (!binding) {
+    // The app was deleted after this payment was created. The money is
+    // captured, so record it for an operator instead of dropping it.
+    return holdPrepaidPayment({ ...parsed.payment, appId: null }, APP_DELETED_HOLD, deps.credit);
+  }
+  const payment: PrepaidPayment = { ...parsed.payment, appId: binding.appId };
+  const holdReason = await checkTenancy(input, parsed, binding, deps);
+  return holdReason ? holdPrepaidPayment(payment, holdReason, deps.credit) : creditPrepaidPayment(payment, deps.credit);
 }

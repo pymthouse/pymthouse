@@ -208,13 +208,13 @@ States: `received → grant_applied → completed` (grant-only goes straight to 
 | Outcome | Receipt | Webhook |
 | --- | --- | --- |
 | M4 applied | `completed` | 200 |
-| M4 5xx / 408 / 429 / 409 in progress / network / missing config | `retry_due` (backoff 1m doubling to 6h) | 500, Stripe redelivers |
+| M4 5xx / 408 / 429 / 409 in progress / network / missing config | `retry_due` (backoff 1m doubling to 6h), and its `receipt.advance` command published to the worker | 200 `pending: true` (500 if the command could not be published, and Stripe redelivers) |
 | M4 other 4xx, 409 conflict, or a different allocation confirmed | `needs_operator` (logged at error) | 200 |
 | Owner tenancy denied, the payment's plane has no tenant, or it is pinned to a tenant the plane is no longer bound to | `held` | 200 `held: true` |
 | The app was deleted after the payment was created (a late Checkout, an off-session auto-top-up, a redelivery) | `held`, reason `app_deleted`, no app | 200 `held: true` |
 | Object that can never fund M4 (wrong plane/account, amount mismatch, carries `openmeter_invoice_id`, changed replay) | none | 400 |
 
-`needs_operator` and `held` receipts are never retried automatically. Once the cause is fixed, release one back to `retry_due` (due immediately; the next reconcile run replays it with the same refs): `npx tsx scripts/clearinghouse-release-receipt.ts --receipt <live|sbx>:<acct_…|platform>:<pi_…> --operator <who> --reason "<why>" --apply` (or `--pi/--plane/--account`). The operator and reason are prepended to `last_error`, which keeps the earlier error, and logged. Completed and in-flight receipts are refused, and so is a receipt pinned to a tenant its Stripe plane is no longer bound to, or one whose app was deleted (`app_deleted`). Otherwise refund the payment in Stripe.
+`needs_operator` and `held` receipts are never retried automatically. Once the cause is fixed, release one back to `retry_due` (due immediately; the release publishes its command and the worker replays it with the same refs): `npx tsx scripts/clearinghouse-release-receipt.ts --receipt <live|sbx>:<acct_…|platform>:<pi_…> --operator <who> --reason "<why>" --apply` (or `--pi/--plane/--account`). The operator and reason are prepended to `last_error`, which keeps the earlier error, and logged. Completed and in-flight receipts are refused, and so is a receipt pinned to a tenant its Stripe plane is no longer bound to, or one whose app was deleted (`app_deleted`). Otherwise refund the payment in Stripe.
 
 Deleting an app removes its payment routes and keeps its receipts as payment history, with `app_id` cleared. It is refused with 409 `unsettled_prepaid_payments` while any of the app's receipts has not completed, and with 409 `clearinghouse_tenant_held` while the app holds an M4 tenant: an operator settles its grant first, then unbinds it with `npx tsx scripts/clearinghouse-bind-app-tenant.ts --app <app_…> --live-tenant none --sandbox-tenant none --apply`.
 
@@ -241,24 +241,11 @@ If the ref exceeds 200 UTF-8 bytes: <kind>:v1:h:<base64url-no-padding(sha256(utf
 
 Components may not contain `:` or control characters. M4's ledger keys commands by (caller tenant, caller actor, operation_ref), and every leg runs as the one admin caller, so each leg has its own kind. Refs come only from the receipt key, so every replay sends the same ref.
 
-### Reconcile
+### The worker
 
-`GET` or `POST /api/internal/clearinghouse/reconcile[?limit=25]` (identical behaviour) with `Authorization: Bearer $CRON_SECRET` leases due receipts (`received`, `grant_applied` or `retry_due` whose `next_attempt_at` has passed; fresh steps get a five-minute grace so the webhook is not raced) with `FOR UPDATE SKIP LOCKED`, replays the saga and returns counts. Schedule it every few minutes from any scheduler, for example:
+A receipt the webhook could not finish (in progress, or `retry_due`) is carried on by the PymtHouse worker, not by a sweep ([docs/adr-money-events.md](docs/adr-money-events.md)). The webhook posts a `receipt.advance` command to the settlement producer (`SETTLEMENT_COMMAND_URL`, its `POST /requests/pymthouse`, with `SETTLEMENT_COMMAND_SECRET`), which answers once Kafka has it; if the post fails the webhook answers 500 and Stripe redelivers. The worker (`npm run worker`, `src/worker/`, built by `deploy/worker/`) consumes `pymthouse.commands.v1` and its delay topics as group `pymthouse-worker`, claims the receipt and advances it. A `retry_due` receipt waits for its `next_attempt_at`, one another delivery holds waits for its lease, and a handler that keeps failing goes to `pymthouse.commands.dlq.v1` after eight attempts. It needs `DATABASE_URL`, the M4 variables above, and `PYMTHOUSE_KAFKA_BROKERS` (plus `PYMTHOUSE_KAFKA_SASL_*` and `PYMTHOUSE_KAFKA_TLS` when the broker asks).
 
-```bash
-curl -fsS -H "Authorization: Bearer $CRON_SECRET" https://<host>/api/internal/clearinghouse/reconcile
-```
-
-The response counts what the run did: `leased`, `completed`, `retryDue`, `inProgress`, `failed`, and the two parked outcomes a person has to resolve, `needsOperator` and `held`.
-
-[`clearinghouse-reconcile.yml`](.github/workflows/clearinghouse-reconcile.yml) asks to call it every five minutes on staging and production (GitHub has run it every six to eight hours), and can be run by hand for one target. Each target runs only once it is turned on:
-
-| Target | Repository variable | Repository secret (equals that deployment's `CRON_SECRET`) | Base URL |
-|---|---|---|---|
-| staging | `CLEARINGHOUSE_RECONCILE_STAGING=true` | `CLEARINGHOUSE_CRON_SECRET_STAGING` | `VERCEL_PREVIEW_URL` |
-| production | `CLEARINGHOUSE_RECONCILE_PRODUCTION=true` | `CLEARINGHOUSE_CRON_SECRET_PRODUCTION` | `VERCEL_PRODUCTION_URL` (default `https://pymthouse.com`) |
-
-A run warns when receipts were parked for an operator and fails when a receipt could not be processed. It uses GitHub Actions rather than Vercel Schedules because staging is a Preview deployment that moves between branches, and Vercel keeps schedules per branch with Preview schedules disabled.
+Receipts written before the worker ran on an environment, or whose command was lost, are published again by an operator: `npx tsx scripts/clearinghouse-advance-receipts.ts --all` lists the receipts not settled, and `--apply` publishes a command for each (or `--receipt <id>` for one). A repeated command does no harm.
 
 ## Troubleshooting
 

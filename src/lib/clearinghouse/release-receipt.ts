@@ -2,8 +2,8 @@
  * Operator release of a parked prepaid receipt.
  *
  * Moves a `needs_operator` or `held` receipt back to `retry_due` with
- * `next_attempt_at = now`, so the next reconcile run replays it with the same
- * operation refs. Who released it and why is prepended to `last_error` (the
+ * `next_attempt_at = now`, and publishes its `receipt.advance` command, so the
+ * worker replays it with the same operation refs. Who released it and why is prepended to `last_error` (the
  * previous error is kept) and logged. Completed and in-flight receipts are
  * refused, and so is a receipt whose pinned tenant is not the one its Stripe
  * plane is bound to now: release never funds another plane's grant.
@@ -23,6 +23,8 @@ import {
   type ReceiptKey,
   type ReceiptStore,
 } from "@/lib/clearinghouse/receipts";
+import { receiptAdvance } from "@/lib/events/command";
+import { publishCommands, type CommandPublisher } from "@/lib/events/publish";
 import { sanitizeForLog } from "@/lib/sanitize-for-log";
 
 const RELEASABLE = new Set(["needs_operator", "held"]);
@@ -36,6 +38,7 @@ export type ReceiptReleaseErrorCode =
   | "tenant_mismatch"
   | "app_deleted"
   | "concurrent_change"
+  | "not_published"
   | "invalid_request";
 
 export class ReceiptReleaseError extends Error {
@@ -51,12 +54,14 @@ export type ReleaseDeps = {
   store: ReceiptStore;
   loadBinding: (appId: string) => Promise<AppBalanceBinding | null>;
   now: () => Date;
+  publish: CommandPublisher;
 };
 
 const defaultReleaseDeps: ReleaseDeps = {
   store: drizzleReceiptStore,
   loadBinding: loadAppBalanceBinding,
   now: () => new Date(),
+  publish: publishCommands,
 };
 
 /** A receipt id is `<live|sbx>:<acct_…|platform>:<pi_…>`. */
@@ -127,5 +132,14 @@ export async function releaseReceipt(
     throw new ReceiptReleaseError("concurrent_change", `Receipt ${id} changed while releasing; read it again`);
   }
   console.info("[clearinghouse-release]", sanitizeForLog(id), sanitizeForLog(note));
+  try {
+    await deps.publish([receiptAdvance(key)]);
+  } catch (err) {
+    throw new ReceiptReleaseError(
+      "not_published",
+      `Receipt ${id} is released to retry_due, but its command was not published (${err instanceof Error ? err.message : String(err)}); ` +
+        `publish it with scripts/clearinghouse-advance-receipts.ts --receipt ${id} --apply`,
+    );
+  }
   return released;
 }
