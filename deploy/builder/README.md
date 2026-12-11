@@ -10,7 +10,7 @@ copies of the `deploy/railway` stack in the builder-core deployments repository.
 | Railway service | Built from | Role | Public address (production; preview uses the `-test` names) |
 |---|---|---|---|
 | `batteries` | `batteries/` (clearinghouse-batteries v0.0.3) | Grants, allocations, the signer's authorize webhook and its Kafka | none |
-| `signer` | `signer/` (livepeer/node's token-pricing fork, `eliteprox/node` `41227c4` on v1.0.10) | Remote signer. Its key comes from the Turnkey wallet. | `signer.pymthouse.com` (port 8937) |
+| `signer` | `signer/` (livepeer/node's token-pricing fork, `eliteprox/node` `b6f58f0` on v1.0.12) | Remote signer. Its key comes from the Turnkey wallet. | `signer.pymthouse.com` (port 8937) |
 | `discovery` | `discovery/` | On-chain orchestrator discovery for the clearinghouse | none |
 | `clearinghouse` | builder-core, `LPB_ROLE=clearinghouse` | M4 clearinghouse: tenants, grants, allocations. Public listener on 8080, private admin listener on 8081. | `clearing.pymthouse.com` (8080), `clearing-admin.pymthouse.com` (8081, admin key required) |
 | `worker` (project builder-worker) | builder-core, `LPB_ROLE=work` | The platform worker: job execution for every owner's tenant (served tenants, D89) | `router.pymthouse.com`, `router-test.pymthouse.com` in preview (8080) |
