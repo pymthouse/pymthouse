@@ -75,7 +75,9 @@ class ExchangeSettings:
         allowed = ("https", "http") if engine.jwt_allow_http else ("https",)
         if url.scheme not in allowed or not url.hostname or url.username or url.password:
             raise ValueError("PYMTHOUSE_TOKEN_URL must be an https URL without credentials")
-        return cls(token_url=token_url, resource=engine.jwt_audience, cache_s=_cache_s(env))
+        audiences = engine.jwt_audience
+        resource = audiences if isinstance(audiences, str) else audiences[0]
+        return cls(token_url=token_url, resource=resource, cache_s=_cache_s(env))
 
 
 def _cache_s(env: Mapping[str, str]) -> float:

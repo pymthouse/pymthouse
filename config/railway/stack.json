@@ -53,8 +53,8 @@
   },
   "builderCore": {
     "repo": "pymthouse/livepeer-builder-core",
-    "ref": "27f4455a39489914b474cb9873d0280321094d66",
-    "note": "feat/token-gateway with fork PR #2: router tokens and served tenants for the work role (D89, migrations 0017-0019), token-priced payments, and the OpenAI routes (GET /v1/models, POST /v1/chat/completions, POST /v1/completions) streamed as the reply arrives, with tool calls, mounted on the worker when LPB_OPENAI_MODELS is set. No new migrations since 22866131. With fork PR #3: a token-priced job's payments are held to its own limits, not the orchestrator's meter (D88 (11)): the input bound from its body, an output cap of 32,768, and output no more than 4,096 tokens ahead of what was delivered; a long prompt's input shortfall is paid in one payment. No new migrations. One ref for clearinghouse and worker."
+    "ref": "7e16ba1fbeb66fceb5aef0e75ee620c7558623b5",
+    "note": "feat/token-gateway with fork PR #2: router tokens and served tenants for the work role (D89, migrations 0017-0019), token-priced payments, and the OpenAI routes (GET /v1/models, POST /v1/chat/completions, POST /v1/completions) streamed as the reply arrives, with tool calls, mounted on the worker when LPB_OPENAI_MODELS is set. No new migrations since 22866131. With fork PR #3: a token-priced job's payments are held to its own limits, not the orchestrator's meter (D88 (11)): the input bound from its body, an output cap of 32,768, and output no more than 4,096 tokens ahead of what was delivered; a long prompt's input shortfall is paid in one payment. The releases/m4 integration adds migrations 0020 through 0023 for failure reasons, connection outcomes, sessions and relay. Upstream releases/m4 at 012a5e6 adds released-session reconciliation as fork migration 0024. One ref for clearinghouse and worker."
   },
   "builderDeployOrder": [
     "batteries",

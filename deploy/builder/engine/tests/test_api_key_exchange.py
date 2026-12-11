@@ -338,6 +338,9 @@ def test_no_token_url_means_no_api_keys_and_the_engines_defaults() -> None:
 
 def test_the_settings_come_from_the_environment_and_the_engines_audience() -> None:
     env = {"PYMTHOUSE_TOKEN_URL": TOKEN_URL, "PYMTHOUSE_KEY_CACHE_S": "120"}
+    assert ExchangeSettings.from_env(env, engine(jwt_audience=(AUDIENCE,))) == ExchangeSettings(
+        TOKEN_URL, AUDIENCE, 120.0
+    )
     assert ExchangeSettings.from_env(env, engine()) == ExchangeSettings(TOKEN_URL, AUDIENCE, 120.0)
     assert ExchangeSettings.from_env({"PYMTHOUSE_TOKEN_URL": TOKEN_URL}, engine()).cache_s == 300.0  # type: ignore[union-attr]
 
