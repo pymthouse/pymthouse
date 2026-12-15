@@ -31,7 +31,7 @@ export type ReceiptState =
   | "needs_operator"
   | "held";
 
-/** States reconcile and the webhook may still advance. */
+/** States the webhook and the worker may still advance. */
 export const ACTIVE_RECEIPT_STATES: readonly ReceiptState[] = ["received", "grant_applied", "retry_due"];
 
 /** Stripe account scope for payments taken on the platform account itself. */
@@ -106,8 +106,8 @@ export type ReceiptStore = {
   claim(key: ReceiptKey, now: Date, leaseUntil: Date): Promise<PrepaidReceipt | null>;
   /** Apply `patch` only while the row still matches `expected`. Null when it moved or changed hands. */
   transition(key: ReceiptKey, expected: ReceiptFence, patch: ReceiptPatch, now: Date): Promise<PrepaidReceipt | null>;
-  /** Lease up to `limit` due receipts (FOR UPDATE SKIP LOCKED). */
-  leaseDue(now: Date, leaseUntil: Date, limit: number): Promise<PrepaidReceipt[]>;
+  /** Up to `limit` receipts not yet settled, oldest first. Read only: the worker carries each on. */
+  listActive(limit: number): Promise<PrepaidReceipt[]>;
 };
 
 export function receiptKey(value: ReceiptKey): ReceiptKey {
@@ -204,31 +204,13 @@ export const drizzleReceiptStore: ReceiptStore = {
     return row ? fromRow(row) : null;
   },
 
-  async leaseDue(now, leaseUntil, limit) {
-    return db.transaction(async (tx) => {
-      const due = await tx
-        .select()
-        .from(receipts)
-        .where(
-          and(
-            inArray(receipts.state, [...ACTIVE_RECEIPT_STATES]),
-            lte(receipts.nextAttemptAt, now),
-            leaseFree(now),
-          ),
-        )
-        .orderBy(receipts.nextAttemptAt)
-        .limit(limit)
-        .for("update", { skipLocked: true });
-      const leased: PrepaidReceipt[] = [];
-      for (const row of due) {
-        const [updated] = await tx
-          .update(receipts)
-          .set({ leaseExpiresAt: leaseUntil, updatedAt: now })
-          .where(byKey(row))
-          .returning();
-        if (updated) leased.push(fromRow(updated));
-      }
-      return leased;
-    });
+  async listActive(limit) {
+    const rows = await db
+      .select()
+      .from(receipts)
+      .where(inArray(receipts.state, [...ACTIVE_RECEIPT_STATES]))
+      .orderBy(receipts.createdAt)
+      .limit(limit);
+    return rows.map(fromRow);
   },
 };

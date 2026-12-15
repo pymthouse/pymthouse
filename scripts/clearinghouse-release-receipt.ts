@@ -1,6 +1,7 @@
 /**
  * Release a parked prepaid receipt (needs_operator or held) back to retry_due
- * so the next reconcile run replays it with the same operation refs.
+ * and publish its receipt.advance command, so the worker replays it with the
+ * same operation refs. Needs SETTLEMENT_COMMAND_URL and SETTLEMENT_COMMAND_SECRET.
  * Dry run by default; completed receipts are refused.
  *
  * Usage:

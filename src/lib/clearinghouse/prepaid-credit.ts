@@ -38,8 +38,6 @@ import { sanitizeForLog } from "@/lib/sanitize-for-log";
 
 const TAG = "[clearinghouse-prepaid]";
 
-/** Reconcile leaves a freshly written step alone this long (the webhook owns it). */
-export const RECONCILE_GRACE_MS = 5 * 60_000;
 /** A worker's exclusive window on one receipt; longer than three M4 calls. */
 export const RECEIPT_LEASE_MS = 2 * 60_000;
 const BACKOFF_BASE_MS = 60_000;
@@ -129,13 +127,13 @@ export async function creditPrepaidPayment(
   const receipt = await deps.store.open(payment, {
     state: "received",
     lastError: null,
-    nextAttemptAt: addMs(now, RECONCILE_GRACE_MS),
+    nextAttemptAt: null,
     now,
   });
   assertSame(receipt, payment);
   const claimed = await deps.store.claim(receiptKey(payment), now, addMs(now, RECEIPT_LEASE_MS));
   if (!claimed) {
-    // Terminal, or another delivery holds the lease and will finish (or reconcile will).
+    // Terminal, or another delivery holds the lease: in progress, so the webhook hands it to the worker.
     return outcomeOf((await deps.store.get(receiptKey(payment))) ?? receipt);
   }
   return advanceReceipt(claimed, deps);
@@ -180,7 +178,7 @@ async function park(receipt: PrepaidReceipt, reason: string, deps: CreditDeps): 
   return outcomeOf(held);
 }
 
-/** Advance a receipt the caller has leased. Used by the webhook and by reconcile. */
+/** Advance a receipt the caller has leased. Used by the webhook and by the worker. */
 export async function advanceReceipt(leased: PrepaidReceipt, deps: CreditDeps = defaultCreditDeps): Promise<CreditOutcome> {
   if (SETTLED_STATES.has(leased.state)) {
     return outcomeOf(leased);
@@ -229,7 +227,7 @@ const SETTLED_STATES: ReadonlySet<PrepaidReceipt["state"]> = new Set(["completed
  * checkpoints `grant_applied` and goes on to its allocation leg.
  *
  * The app's plane binding is re-read first, on every delivery and every
- * reconcile replay: a plane unbound or rebound since the payment was created
+ * worker replay: a plane unbound or rebound since the payment was created
  * holds the receipt instead of funding the tenant it pinned.
  */
 async function runGrantLeg(
@@ -249,7 +247,7 @@ async function runGrantLeg(
   const next = await move(
     receipt,
     endUser
-      ? { state: "grant_applied", grantAppliedAt: now, lastError: null, nextAttemptAt: addMs(now, RECONCILE_GRACE_MS) }
+      ? { state: "grant_applied", grantAppliedAt: now, lastError: null, nextAttemptAt: null }
       : { state: "completed", grantAppliedAt: now, completedAt: now, lastError: null, nextAttemptAt: null, leaseExpiresAt: null },
     deps,
   );

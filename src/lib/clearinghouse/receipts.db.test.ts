@@ -14,7 +14,8 @@ import { loadAppBalanceBinding, setAppBalanceBinding } from "@/lib/clearinghouse
 import { drizzlePaymentRoutes, PaymentRouteError } from "@/lib/clearinghouse/payment-routes";
 import { creditPrepaidPayment, defaultCreditDeps } from "@/lib/clearinghouse/prepaid-credit";
 import { drizzleReceiptStore, fenceOf, receiptKey } from "@/lib/clearinghouse/receipts";
-import { reconcilePrepaidReceipts } from "@/lib/clearinghouse/reconcile";
+import { receiptAdvance } from "@/lib/events/command";
+import { commandHandlerDeps, handleCommand } from "@/lib/events/handlers";
 import { test } from "@/test-utils/db-guard";
 import { ACTOR, endUserPayment, fakeM4 } from "@/test-utils/clearinghouse";
 import { cleanupTestApp, seedDeveloperAppWithClient } from "@/test-utils/fixtures";
@@ -161,7 +162,7 @@ test("route adoption waits for a rebind in flight and then writes nothing in the
   assert.equal(await drizzlePaymentRoutes.find(app.clientId, "user_1", false), null);
 });
 
-test("saga on Postgres: crash after the grant leg, then reconcile completes with no second grant", async (t) => {
+test("saga on Postgres: crash after the grant leg, then the worker completes with no second grant", async (t) => {
   const app = await seededM4App(t);
   await setAppBalanceBinding(app.clientId, { sandbox: ACTOR.tenantId, authority: "m4" });
   const payment = endUserPayment({ appId: app.clientId, paymentIntentId: `pi_${randomUUID().replaceAll("-", "")}` });
@@ -185,16 +186,20 @@ test("saga on Postgres: crash after the grant leg, then reconcile completes with
   // A concurrent delivery while the lease is held moves no money.
   assert.equal((await creditPrepaidPayment(payment, deps)).status, "in_progress");
 
+  // The worker waits out the dead lease, then finishes the allocation leg.
+  const handler = commandHandlerDeps(deps);
+  assert.deepEqual(await handleCommand(receiptAdvance(payment), handler), { status: "later", at: stranded?.leaseExpiresAt });
   clock.now = new Date(clock.now.getTime() + 6 * 60_000);
-  const summary = await reconcilePrepaidReceipts({ limit: 200 }, deps);
-  assert.ok(summary.completed >= 1);
+  assert.deepEqual(await handleCommand(receiptAdvance(payment), handler), { status: "done" });
   const done = await drizzleReceiptStore.get(receiptKey(payment));
   assert.equal(done?.state, "completed");
   assert.ok(done?.completedAt);
   assert.equal(m4.calls.filter((c) => c.op === "fundGrant").length, 1);
-  // A second reconcile leases nothing for this receipt.
-  const again = await drizzleReceiptStore.leaseDue(new Date(clock.now.getTime() + 60 * 60_000), new Date(), 200);
-  assert.ok(!again.some((r) => r.paymentIntentId === payment.paymentIntentId));
+  // A repeated command moves nothing, and the receipt is no longer listed as active.
+  assert.deepEqual(await handleCommand(receiptAdvance(payment), handler), { status: "done" });
+  assert.equal(m4.calls.filter((c) => c.op === "fundAllocation").length, 2);
+  const active = await drizzleReceiptStore.listActive(10_000);
+  assert.ok(!active.some((r) => r.paymentIntentId === payment.paymentIntentId));
 });
 
 test("insert-on-conflict keeps the first receipt for a PaymentIntent", async (t) => {

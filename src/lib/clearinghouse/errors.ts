@@ -5,8 +5,7 @@ export class InvalidPayment extends Error {}
 export class PaymentConflict extends InvalidPayment {}
 
 /**
- * M4 or the database failed transiently. The receipt is durable in
- * `retry_due`; the webhook answers 500 so Stripe redelivers, and reconcile
- * replays it on its own schedule either way.
+ * M4 failed transiently. The receipt is durable in `retry_due` with its
+ * backoff, and the worker replays it when it is due.
  */
 export class RetryableCreditError extends Error {}
