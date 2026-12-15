@@ -28,7 +28,11 @@ RUN chmod 755 /usr/local/bin/livepeer-onchain-discovery /usr/local/bin/discovery
 USER lpb
 WORKDIR /data
 # [::] is Railway's private network. SplitHostPort accepts [::]:8939.
+# The directory reload default is 1h, so a new on-chain registration can stay invisible for up
+# to an hour. Reloads are fail-safe (a failed load keeps the previous sources) and a successful
+# reload probes immediately, so 5m surfaces registrations quickly without extra RPC load.
 ENV LIVEPEER_ONCHAIN_DISCOVERY_LISTEN=[::]:8939 \
-    LIVEPEER_ONCHAIN_DISCOVERY_REFRESH_INTERVAL=30s
+    LIVEPEER_ONCHAIN_DISCOVERY_REFRESH_INTERVAL=30s \
+    LIVEPEER_ONCHAIN_DISCOVERY_DIRECTORY_INTERVAL=5m
 EXPOSE 8939
 ENTRYPOINT ["/usr/local/bin/discovery-entrypoint"]

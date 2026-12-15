@@ -54,7 +54,7 @@ Services refer to each other's variables, so each token is set once on `batterie
 | `batteries` | `OPERATOR_TOKEN`, `ENGINE_TOKEN`, `WEBHOOK_TOKEN`, `KAFKA_READER_TOKEN`, `KAFKA_PRODUCER_TOKEN` (64 lowercase hex each), `PORT=8081` |
 | `signer` | `SIGNER_DISCOVERY_URL=http://discovery.railway.internal:8939` and `SIGNER_DISCOVERY_GRANTS=fc00::/7,10.0.0.0/8` (serves `GET /discover-orchestrators` for SDK clients), `BATTERIES_PRIVATE_HOST=batteries.railway.internal`, `WEBHOOK_TOKEN` and `KAFKA_PRODUCER_TOKEN` (references to `batteries`), `SIGNER_RPC_URL`, `TURNKEY_ORG_ID`, `TURNKEY_API_PUBLIC_KEY`, `TURNKEY_API_PRIVATE_KEY`, `TURNKEY_WALLET_NAME`, optional `TURNKEY_API_HOST` and `SIGNER_ETH_ADDR`, `PORT=8937`. Optional, all three or none: `SIGNER_MAX_INPUT_TOKEN_PRICE` and `SIGNER_MAX_OUTPUT_TOKEN_PRICE` (USD per million tokens) and `SIGNER_MAX_TOKEN_PAYMENT` (USD per signed payment), the ceilings of a token-priced payment; without them the signer refuses token payments |
 | `discovery` | `LIVEPEER_DISCOVERY_NODES` (base URLs, comma-separated — the aggregator appends `/discovery` to each — the chain service's public URL and the public aggregates, e.g. `https://discovery-chain-<env>…up.railway.app,https://controlcenter-api.livepeer.live`), `PORT=8939` |
-| `discovery-chain` | `LIVEPEER_ONCHAIN_DISCOVERY_RPC_URL` (a provider URL, often carrying a key: a sealed variable), `PORT=8939` |
+| `discovery-chain` | `LIVEPEER_ONCHAIN_DISCOVERY_RPC_URL` (a provider URL, often carrying a key: a sealed variable), `PORT=8939`. The image sets `LIVEPEER_ONCHAIN_DISCOVERY_REFRESH_INTERVAL=30s` (probe cadence) and `LIVEPEER_ONCHAIN_DISCOVERY_DIRECTORY_INTERVAL=5m` (chain directory reload; the upstream default is 1h, which would hide a new registration for up to an hour) |
 
 The chain service's health check is `/readyz` with a 300-second timeout: the service becomes ready
 only after its first complete probe round over every registered orchestrator, and most of those
@@ -147,7 +147,9 @@ Two discovery services, on the clearinghouse side: the `discovery` aggregator an
   serves no `/healthz` or `/readyz`, so its health check is `/discovery`. Its sources are base
   URLs — it appends `/discovery` to each — and a Railway variable, not baked into the image.
 - `discovery-chain` runs livepeer-onchain-discovery (`75a71b5`) over the Arbitrum AI service
-  registry. It reads the chain hourly and carries no static orchestrator list. The aggregator
+  registry. It reloads the chain directory every 5 minutes (the image's
+  `LIVEPEER_ONCHAIN_DISCOVERY_DIRECTORY_INTERVAL`; the upstream default is 1h) and carries no
+  static orchestrator list. The aggregator
   reaches it over its public Railway domain on port 8939, so no destination grant is needed. The
   RPC URL stays a sealed variable on that service; the process exits before listening when it is
   empty, and never prints it.
