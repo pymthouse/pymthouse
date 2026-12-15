@@ -49,10 +49,10 @@ export function TimezonePreferencePanel({
       byRegion.set(region, bucket);
     }
     return [...byRegion.entries()]
-      .sort(([a], [b]) => a.localeCompare(b))
+      .toSorted(([a], [b]) => a.localeCompare(b))
       .map(([region, zonesInRegion]) => ({
         region,
-        zones: zonesInRegion.sort((a, b) => a.localeCompare(b)),
+        zones: zonesInRegion.toSorted((a, b) => a.localeCompare(b)),
       }));
   }, []);
 

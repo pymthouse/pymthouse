@@ -382,7 +382,9 @@ export function cycleDateKeys(
   const endKey = dateKeyInTimeZone(cycle.end, timeZone);
   const todayKey = dateKeyInTimeZone(now, timeZone);
   if (!startKey || !endKey || !todayKey) return [];
-  const lastKey = endKey < todayKey ? endKey : todayKey;
+  // `endKey` and `todayKey` are `YYYY-MM-DD`, so `<` compares chronologically;
+  // `Math.min` does not type-check or read as well for strings.
+  const lastKey = endKey < todayKey ? endKey : todayKey; // NOSONAR typescript:S7766
   if (lastKey < startKey) return [];
   const keys: string[] = [];
   let current = startKey;
