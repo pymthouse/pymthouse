@@ -246,7 +246,7 @@ Interactive OIDC tokens (authorization code, device flow, DCR — e.g. Claude De
 | Refresh (rotated on use) | `OIDC_REFRESH_TOKEN_TTL_SECONDS` | `7776000` (90 days) |
 | Grant / Session | follow refresh | same as refresh |
 
-Keep access at 1 hour unless you have a reason to shorten it. Lengthening access only grows the stolen-token window; clients should refresh. Grant and Session must stay at least as long as refresh or a rotated refresh dies when the grant expires.
+Keep access at 1 hour unless you have a reason to shorten it. Lengthening access only grows the stolen-token window; clients should refresh. Grant and Session must stay at least as long as refresh or a rotated refresh dies when the grant expires. The Session TTL does not keep anyone signed in by itself: see [Signing out](#signing-out).
 
 Signer session JWTs from RFC 8693 exchange stay **5 minutes** and are not env-driven.
 
@@ -388,6 +388,33 @@ Use the confidential **`web_…`** sibling (not the public `app_…` client):
 3. Request only scopes allowed for that client. Confidential clients must authenticate at the token endpoint.
 
 Public `app_…` clients do not register redirect URIs and do not advertise `authorization_code` — use device flow (RFC 8628) or API keys for interactive / end-user access on the public client.
+
+### Signing out
+
+A browser that signed in to your app through PymtHouse holds two sign-ins: your app's session and the PymtHouse one. Clearing only your own leaves the person signed in to PymtHouse, so the next sign-in lets them straight back in. To sign them out fully, clear your session, then send the browser to PymtHouse (OpenID Connect RP-Initiated Logout):
+
+```http
+GET {issuer}/session/end
+  ?client_id=web_...
+  &post_logout_redirect_uri=https://app.example.com/signed-out
+  &state=...
+```
+
+- Read the address from `end_session_endpoint` in the discovery document. It takes no client secret, so a link or redirect from the browser is enough.
+- Register each `post_logout_redirect_uri` exactly, under **Post-logout redirects** in App settings (shown once the confidential `web_…` client is enabled). It may be on a different origin from your redirect URIs. An unregistered one is refused.
+- PymtHouse asks the person to confirm, then returns them with your `state`.
+
+| The person | What ends |
+| --- | --- |
+| Confirms signing out | The PymtHouse sign-in in that browser, for the dashboard and every app, and refresh tokens issued without `offline_access` |
+| Chooses to stay signed in | Your app's authorization only |
+| Signs out of the PymtHouse dashboard | The next sign-in to any app asks again |
+
+Signing out ends the PymtHouse sign-in only for the person who signed in to your app. If the browser is now signed in to PymtHouse as someone else, or no longer holds a provider session, PymtHouse stays signed in and the next app sign-in uses that person.
+
+PymtHouse does not tell other apps that someone signed out (no back-channel logout). A session your app already opened lasts until your app ends it, so keep it short if that matters.
+
+An app is let in without asking only while the browser is signed in to PymtHouse as the same person. Otherwise `{issuer}/auth` shows the sign-in page, or returns `login_required` for `prompt=none`.
 
 ### Client credentials (machine)
 
@@ -1195,6 +1222,7 @@ curl -sS -u "${CLIENT_ID}:${CLIENT_SECRET}" \
 **OIDC and token exchange**
 
 - [`src/app/api/v1/oidc/[...oidc]/route.ts`](../src/app/api/v1/oidc/[...oidc]/route.ts)
+- [`src/lib/oidc/browser-sign-in.ts`](../src/lib/oidc/browser-sign-in.ts) (signing out, and when an app is let in without asking)
 - [`src/lib/oidc/device-token-exchange.ts`](../src/lib/oidc/device-token-exchange.ts)
 - [`src/lib/oidc/gateway-token-exchange.ts`](../src/lib/oidc/gateway-token-exchange.ts)
 
