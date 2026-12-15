@@ -11,6 +11,7 @@ import { queryEarliestUsageCycleKey } from "@/lib/usage/usage-cycle-keys";
 import { requireOpenMeterForUsageReads } from "@/lib/openmeter/constants";
 import { getAuthorizedProviderApp } from "@/lib/provider-apps";
 import { listAppIdentities } from "@/lib/usage/identity-rollup";
+import { resolveViewerTimeZone } from "@/lib/viewer-time-zone";
 
 export default async function AppIdentitiesPage({
   params,
@@ -41,12 +42,14 @@ export default async function AppIdentitiesPage({
   const app = providerAuth.app;
   const cycle = { start: selectedCycle.start, end: selectedCycle.end };
   const openMeterConfigured = requireOpenMeterForUsageReads();
+  const timeZone = await resolveViewerTimeZone(providerAuth.userId);
   const [identities, earliestUsageCycleKey] = openMeterConfigured
     ? await Promise.all([
         listAppIdentities({
           clientId: app.id,
           startDate: cycle.start,
           endDate: cycle.end,
+          timeZone,
         }).catch((err) => {
           console.warn(
             "app-identities: listAppIdentities failed",

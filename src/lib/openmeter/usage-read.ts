@@ -18,6 +18,7 @@ import {
   SIGNED_TICKET_COUNT_METER,
 } from "@/lib/openmeter/constants";
 import { resolveSignedTicketAppAttribution } from "@/lib/openmeter/signed-ticket-attribution";
+import { dateKeyInTimeZone } from "@/lib/billing-utils";
 import type { MeterQueryRow } from "@openmeter/sdk";
 
 function avoidOpenMeterNetworkInTests(): boolean {
@@ -472,6 +473,12 @@ export function buildMeterQuery(input: {
   /** Pre-resolved CloudEvent subjects (owner dual-read or compound end-user). */
   subjects?: string[] | null;
   groupBy: readonly string[];
+  /**
+   * IANA timezone for DAY windows so they roll over at the viewer's midnight
+   * (OpenMeter/Konnect `windowTimeZone`/`time_zone`). Omitted → UTC. Never set
+   * on MONTH windows: billing cycles are UTC months.
+   */
+  timeZone?: string | null;
 }): Record<string, unknown> {
   const query: Record<string, unknown> = {
     windowSize: input.windowSize,
@@ -488,6 +495,9 @@ export function buildMeterQuery(input: {
   }
   if (input.subjects && input.subjects.length > 0) {
     query.subject = input.subjects;
+  }
+  if (input.timeZone) {
+    query.windowTimeZone = input.timeZone;
   }
   return query;
 }
@@ -537,8 +547,15 @@ function clientIdFromGroup(
   return groupByString(group, "client_id", fallbackClientId);
 }
 
-/** UTC date key (YYYY-MM-DD) from an OpenMeter meter query row window. */
-export function dateKeyFromMeterWindow(row: Pick<MeterQueryRow, "windowStart">): string | null {
+/**
+ * Date key (YYYY-MM-DD) from an OpenMeter meter query row window, rendered in
+ * `timeZone` (default UTC). Slicing the UTC string gives the previous day for
+ * zones east of UTC: Berlin's Dec 13 window starts at `2026-12-12T23:00:00Z`.
+ */
+export function dateKeyFromMeterWindow(
+  row: Pick<MeterQueryRow, "windowStart">,
+  timeZone: string = "UTC",
+): string | null {
   const windowStart = row.windowStart;
   if (!windowStart) {
     return null;
@@ -547,7 +564,7 @@ export function dateKeyFromMeterWindow(row: Pick<MeterQueryRow, "windowStart">):
   if (Number.isNaN(date.getTime())) {
     return null;
   }
-  return date.toISOString().slice(0, 10);
+  return dateKeyInTimeZone(date, timeZone);
 }
 
 function aggregateUserRows(input: {
@@ -984,13 +1001,14 @@ function accumulateIdentityBillableMillis(
 function accumulateIdentityLastActive(
   rows: MeterQueryRow[],
   clientId: string,
+  timeZone?: string | null,
 ): Map<string, string> {
   const lastActiveByUser = new Map<string, string>();
   for (const row of rows) {
     const id = identityIdForClientRow(row, clientId);
     if (!id) continue;
     if (meterRowValueToCount(row.value) <= 0) continue;
-    const dateKey = dateKeyFromMeterWindow(row);
+    const dateKey = dateKeyFromMeterWindow(row, timeZone ?? "UTC");
     if (!dateKey) continue;
     const current = lastActiveByUser.get(id);
     if (!current || dateKey > current) {
@@ -1010,6 +1028,7 @@ export function aggregateIdentityTotals(input: {
   countRows: MeterQueryRow[];
   billableSecsRows: MeterQueryRow[];
   dayCountRows: MeterQueryRow[];
+  timeZone?: string | null;
 }): OpenMeterIdentityTotalsRow[] {
   const countByUser = accumulateIdentityCounts(input.countRows, input.clientId);
   const feeByUser = accumulateIdentityFees(input.feeRows, input.clientId);
@@ -1020,6 +1039,7 @@ export function aggregateIdentityTotals(input: {
   const lastActiveByUser = accumulateIdentityLastActive(
     input.dayCountRows,
     input.clientId,
+    input.timeZone,
   );
 
   // Include last-active keys: day and period windows should cover the same
@@ -1050,10 +1070,12 @@ export function aggregateDailyPipelineModelRows(input: {
   countRows: MeterQueryRow[];
   /** When set, keep only rows whose groupBy.external_user_id matches the actor. */
   filterExternalUserId?: string | null;
+  timeZone?: string | null;
 }): OpenMeterDailyPipelineRow[] {
   const matchKeys = input.filterExternalUserId
     ? buildExternalUserIdMatchKeys(input.filterExternalUserId)
     : undefined;
+  const timeZone = input.timeZone ?? "UTC";
 
   const byKey = new Map<
     string,
@@ -1080,7 +1102,7 @@ export function aggregateDailyPipelineModelRows(input: {
     }
     const pipeline = groupByString(group, "pipeline", "unknown");
     const modelId = attributionFromMeterGroup(group);
-    const day = dateKeyFromMeterWindow(row);
+    const day = dateKeyFromMeterWindow(row, timeZone);
     if (!day) continue;
     const key = `${pipeline}|${modelId}|${day}`;
     const existing = byKey.get(key) ?? {
@@ -1108,7 +1130,7 @@ export function aggregateDailyPipelineModelRows(input: {
     }
     const pipeline = groupByString(group, "pipeline", "unknown");
     const modelId = attributionFromMeterGroup(group);
-    const day = dateKeyFromMeterWindow(row);
+    const day = dateKeyFromMeterWindow(row, timeZone);
     if (!day) continue;
     const key = `${pipeline}|${modelId}|${day}`;
     const existing = byKey.get(key) ?? {
@@ -1149,7 +1171,9 @@ export function aggregateDailyUserRows(input: {
   clientId: string;
   feeRows: MeterQueryRow[];
   countRows: MeterQueryRow[];
+  timeZone?: string | null;
 }): OpenMeterDailyUserRow[] {
+  const timeZone = input.timeZone ?? "UTC";
   const byKey = new Map<
     string,
     {
@@ -1171,7 +1195,7 @@ export function aggregateDailyUserRows(input: {
     if (clientIdFromGroup(group, input.clientId) !== input.clientId) return;
     const externalUserId = groupByString(group, "external_user_id", "");
     if (!externalUserId) return;
-    const day = dateKeyFromMeterWindow(row);
+    const day = dateKeyFromMeterWindow(row, timeZone);
     if (!day) return;
     const key = `${externalUserId}|${day}`;
     const existing = byKey.get(key) ?? {
@@ -1212,12 +1236,14 @@ export function aggregateDailyUserRows(input: {
 export function aggregateDailyRequestCounts(input: {
   clientId: string;
   countRows: MeterQueryRow[];
+  timeZone?: string | null;
 }): Map<string, number> {
+  const timeZone = input.timeZone ?? "UTC";
   const requestsByDay = new Map<string, number>();
   for (const row of input.countRows) {
     const group = (row.groupBy || {}) as Record<string, unknown>;
     if (clientIdFromGroup(group, input.clientId) !== input.clientId) continue;
-    const day = dateKeyFromMeterWindow(row);
+    const day = dateKeyFromMeterWindow(row, timeZone);
     if (!day) continue;
     requestsByDay.set(
       day,
@@ -1507,6 +1533,7 @@ export async function queryOpenMeterUserDailyByPipeline(input: {
   startDate?: string | null;
   endDate?: string | null;
   externalUserId: string;
+  timeZone?: string | null;
 }): Promise<OpenMeterDailyPipelineRow[]> {
   if (!requireOpenMeterForUsageReads()) {
     return [];
@@ -1545,6 +1572,7 @@ export async function queryOpenMeterUserDailyByPipeline(input: {
     windowSize: "DAY",
     subjects,
     groupBy: meterGroupByDetail(modelDimension),
+    timeZone: input.timeZone,
   });
 
   const [feeResult, countResult] = await Promise.all([
@@ -1557,6 +1585,7 @@ export async function queryOpenMeterUserDailyByPipeline(input: {
     feeRows: feeResult.data || [],
     countRows: countResult.data || [],
     filterExternalUserId: input.externalUserId,
+    timeZone: input.timeZone,
   });
 }
 
@@ -1785,6 +1814,8 @@ export async function queryOpenMeterAppDashboardUsage(input: {
    * network usage). Omit for full tenant aggregates on owned apps.
    */
   externalUserId?: string | null;
+  /** IANA timezone for DAY windows; omitted → UTC. Never set on the MONTH query. */
+  timeZone?: string | null;
 }): Promise<OpenMeterAppDashboardUsage | null> {
   if (!requireOpenMeterForUsageReads()) {
     return null;
@@ -1837,6 +1868,7 @@ export async function queryOpenMeterAppDashboardUsage(input: {
     windowSize: "DAY",
     subjects,
     groupBy: meterGroupByDetail(modelDimension),
+    timeZone: input.timeZone,
   });
 
   const [feeResult, countResult, dayFeeResult, dayCountResult] = await Promise.all([
@@ -1875,15 +1907,18 @@ export async function queryOpenMeterAppDashboardUsage(input: {
       feeRows: dayFeeResult.data || [],
       countRows: dayCountRows,
       filterExternalUserId: externalUserId,
+      timeZone: input.timeZone,
     }),
     byDailyUser: aggregateDailyUserRows({
       clientId: meterClientId,
       feeRows: dayFeeResult.data || [],
       countRows: dayCountRows,
+      timeZone: input.timeZone,
     }),
     requestsByDay: aggregateDailyRequestCounts({
       clientId: meterClientId,
       countRows: dayCountRows,
+      timeZone: input.timeZone,
     }),
   };
 }
@@ -1897,6 +1932,8 @@ export async function queryOpenMeterIdentityTotals(input: {
   clientId: string;
   startDate?: string | null;
   endDate?: string | null;
+  /** IANA timezone for the DAY last-active windows; omitted → UTC. */
+  timeZone?: string | null;
 }): Promise<OpenMeterIdentityTotalsRow[]> {
   if (!requireOpenMeterForUsageReads()) {
     return [];
@@ -1933,6 +1970,7 @@ export async function queryOpenMeterIdentityTotals(input: {
     endDate: input.endDate,
     windowSize: "DAY",
     groupBy: METER_GROUP_BY_USER,
+    timeZone: input.timeZone,
   });
 
   const [feeResult, countResult, billableSecsResult, dayCountResult] =
@@ -1949,6 +1987,7 @@ export async function queryOpenMeterIdentityTotals(input: {
     countRows: countResult.data || [],
     billableSecsRows: billableSecsResult.data || [],
     dayCountRows: dayCountResult.data || [],
+    timeZone: input.timeZone,
   });
 }
 

@@ -53,6 +53,7 @@ export function BillingDashboardHeader({
   cycle,
   isOpenMeter,
   appId,
+  timeZone,
 }: Readonly<{
   scope: BillingUsageDashboardPayload["scope"];
   singleAppName: string | null | undefined;
@@ -60,6 +61,8 @@ export function BillingDashboardHeader({
   isOpenMeter: boolean;
   /** App id for the Identities cross-link (single-app scope only). */
   appId?: string | null;
+  /** IANA timezone the usage days roll over in; the label shows when not UTC. */
+  timeZone?: string;
 }>) {
   // The metering vendor is an implementation detail; surface whether usage is
   // live-metered, not which product does it.
@@ -70,6 +73,12 @@ export function BillingDashboardHeader({
       Cycle: <CycleRange start={cycle.start} end={cycle.end} />
       <span className="mx-2 text-zinc-700">·</span>
       <span className={sourceClass}>{sourceLabel}</span>
+      {timeZone && timeZone !== "UTC" ? (
+        <>
+          <span className="mx-2 text-zinc-700">·</span>
+          <span>Days shown in {timeZone}</span>
+        </>
+      ) : null}
     </p>
   );
 

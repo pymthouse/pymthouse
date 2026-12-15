@@ -29,6 +29,11 @@ export const users = pgTable("users", {
   persona: text("persona"),
   /** ISO timestamp when onboarding finished (Explorer join or Builder app create). */
   onboardingCompletedAt: text("onboarding_completed_at"),
+  /**
+   * Saved IANA timezone override for usage views. Null means "use the
+   * browser's timezone" (the `pmth_browser_tz` cookie).
+   */
+  timezone: text("timezone"),
   createdAt: text("created_at")
     .notNull()
     .$defaultFn(() => new Date().toISOString()),

@@ -576,6 +576,30 @@ test("buildKonnectMeterQueryBody scopes by clientId without subject", () => {
   });
 });
 
+test("buildKonnectMeterQueryBody maps windowTimeZone to time_zone", () => {
+  const params = new URLSearchParams();
+  params.append("groupBy", "client_id");
+  params.set("windowSize", "DAY");
+  params.set("windowTimeZone", "America/New_York");
+  params.set("from", "2026-07-01T00:00:00.000Z");
+  params.set("to", "2026-07-31T23:59:59.999Z");
+  params.set("clientId", "app_1");
+
+  const body = buildKonnectMeterQueryBody(params);
+  assert.equal(body.time_zone, "America/New_York");
+  assert.equal(body.granularity, "P1D");
+});
+
+test("buildKonnectMeterQueryBody omits time_zone when windowTimeZone is absent", () => {
+  const params = new URLSearchParams();
+  params.append("groupBy", "client_id");
+  params.set("windowSize", "DAY");
+  params.set("clientId", "app_1");
+
+  const body = buildKonnectMeterQueryBody(params);
+  assert.equal("time_zone" in body, false);
+});
+
 test("mapKonnectMeterGranularity maps SDK window sizes", () => {
   assert.equal(mapKonnectMeterGranularity("MONTH"), "P1M");
   assert.equal(mapKonnectMeterGranularity("DAY"), "P1D");

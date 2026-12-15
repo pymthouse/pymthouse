@@ -4,7 +4,7 @@ import { authOptions } from "@/lib/next-auth-options";
 import { db } from "@/db/index";
 import { developerApps, oidcClients, providerAdmins, users } from "@/db/schema";
 import {
-  dateKeysInclusiveUtc,
+  cycleDateKeys,
   resolveBillingCycle,
 } from "@/lib/billing-utils";
 import { requireOpenMeterForUsageReads } from "@/lib/openmeter/constants";
@@ -28,6 +28,7 @@ import {
   loadPlatformDefaultBillingApp,
   viewerHasAppUserMembership,
 } from "@/lib/viewer-usage-clients";
+import { resolveViewerTimeZone } from "@/lib/viewer-time-zone";
 import { PLATFORM_DEFAULT_USAGE_DISPLAY_NAME } from "@/lib/platform-default-labels";
 import { formatModelAttributionLabel } from "@/lib/openmeter/signed-ticket-attribution";
 import { queryEarliestUsageCycleKey } from "@/lib/usage/usage-cycle-keys";
@@ -153,6 +154,8 @@ export type BillingUsageDashboardPayload = {
   isAdmin: boolean;
   usageSource: "openmeter";
   cycle: { start: string; end: string };
+  /** IANA timezone the usage days roll over in; UTC for API-key clients. */
+  timeZone: string;
   orderedApps: BillingAppRow[];
   appUsage: BillingAppUsageSummary[];
   chartData: { date: string; value: number }[];
@@ -207,7 +210,11 @@ export async function getBillingUsageDashboardData(
     return { ok: false, reason: "no_session" };
   }
 
-  return getBillingUsageDashboardDataForUser(userId, role, filterAppId, options);
+  const timeZone = await resolveViewerTimeZone(userId);
+  return getBillingUsageDashboardDataForUser(userId, role, filterAppId, {
+    ...options,
+    timeZone,
+  });
 }
 
 type BillingAppQueryRow = {
@@ -318,7 +325,12 @@ export async function getBillingUsageDashboardDataForUser(
   userId: string,
   role: string | undefined,
   filterAppId?: string | null,
-  options?: { ownAppsOnly?: boolean; cycleKey?: string | null },
+  options?: {
+    ownAppsOnly?: boolean;
+    cycleKey?: string | null;
+    /** IANA timezone the viewer's usage days roll over in; UTC when unset. */
+    timeZone?: string | null;
+  },
 ): Promise<BillingUsageDashboardResult> {
   const isAdmin = role === "admin";
   const ownAppsOnly = options?.ownAppsOnly === true;
@@ -360,6 +372,7 @@ export async function getBillingUsageDashboardDataForUser(
     cycle,
     cycleBounds,
     orderedApps,
+    timeZone: options?.timeZone ?? "UTC",
   });
 }
 
@@ -378,6 +391,7 @@ async function queryDashboardUsageForApp(
   app: BillingAppRow,
   cycle: { start: string; end: string },
   viewerUserId: string,
+  timeZone: string,
 ): Promise<OpenMeterAppDashboardUsage | null> {
   try {
     const reader = await usageReaderForApp(app.id);
@@ -386,6 +400,7 @@ async function queryDashboardUsageForApp(
       startDate: cycle.start,
       endDate: cycle.end,
       externalUserId: app.usageKind === "personal" ? viewerUserId : null,
+      timeZone,
     });
   } catch (err) {
     console.warn(
@@ -401,11 +416,12 @@ async function queryDashboardUsagePaged(
   apps: BillingAppRow[],
   cycle: { start: string; end: string },
   viewerUserId: string,
+  timeZone: string,
 ): Promise<Array<OpenMeterAppDashboardUsage | null>> {
   const results: Array<OpenMeterAppDashboardUsage | null> = [];
   for (const page of chunkApps(apps, DASHBOARD_APP_QUERY_PAGE_SIZE)) {
     const pageResults = await Promise.all(
-      page.map((app) => queryDashboardUsageForApp(app, cycle, viewerUserId)),
+      page.map((app) => queryDashboardUsageForApp(app, cycle, viewerUserId, timeZone)),
     );
     results.push(...pageResults);
   }
@@ -420,12 +436,14 @@ async function buildOpenMeterBillingDashboard(input: {
   cycle: { start: string; end: string };
   cycleBounds: { start: string; end: string };
   orderedApps: BillingAppRow[];
+  /** IANA timezone the viewer's usage days roll over in; UTC when unset. */
+  timeZone: string;
 }): Promise<BillingUsageDashboardResult> {
   const singleAppId =
     input.scope === "single" ? input.orderedApps[0]?.id ?? "" : "";
   const [omResults, builderAccount, activeSubscriptions, creditAllowance, paymentMethods, earliestUsageCycleKey] =
     await Promise.all([
-      queryDashboardUsagePaged(input.orderedApps, input.cycle, input.userId),
+      queryDashboardUsagePaged(input.orderedApps, input.cycle, input.userId, input.timeZone),
       readBuilderAccountJson(input.userId),
       listOwnerActiveSubscriptions(input.userId, { cycle: input.cycle }).catch((err) => {
         console.warn(
@@ -612,10 +630,9 @@ async function buildOpenMeterBillingDashboard(input: {
     0n,
   );
   const appsWithUsage = appUsage.filter((app) => app.requestCount > 0).length;
-  const todayKeyUtc = new Date().toISOString().slice(0, 10);
-  const dateKeys = dateKeysInclusiveUtc(input.cycleBounds.start, input.cycleBounds.end).filter(
-    (date) => date <= todayKeyUtc,
-  );
+  // Local days from the cycle start through today in the viewer's timezone; a
+  // UTC month does not line up with local days, so the UTC axis is not usable.
+  const dateKeys = cycleDateKeys(input.cycleBounds, input.timeZone);
   const chartData: { date: string; value: number }[] = dateKeys.map((date) => ({
     date,
     value: requestsByDay.get(date) ?? 0,
@@ -674,6 +691,8 @@ async function buildOpenMeterBillingDashboard(input: {
       isAdmin: input.isAdmin,
       usageSource: "openmeter",
       cycle: { start: input.cycle.start, end: input.cycle.end },
+      /** Timezone the usage days above roll over in; the chart labels itself with it. */
+      timeZone: input.timeZone,
       orderedApps: input.orderedApps,
       appUsage,
       chartData,

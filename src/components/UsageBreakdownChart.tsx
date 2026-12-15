@@ -41,10 +41,21 @@ type UsageBreakdownChartProps = Readonly<{
   height?: number;
   /** Hide the metric toggle when the caller has no cost data. */
   showMetricToggle?: boolean;
+  /**
+   * IANA timezone the day keys roll over in. The "Today" tick must match the
+   * viewer's day, not UTC's; day keys are already local days, so formatting
+   * them as UTC dates stays correct.
+   */
+  timeZone?: string;
 }>;
 
-function utcTodayKey(): string {
-  return new Date().toISOString().slice(0, 10);
+function todayKeyInTimeZone(timeZone: string): string {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date());
 }
 
 function formatBucketTitle(
@@ -142,6 +153,7 @@ export default function UsageBreakdownChart({
   className = "",
   height = 200,
   showMetricToggle = true,
+  timeZone = "UTC",
 }: UsageBreakdownChartProps) {
   const [metric, setMetric] = useState<UsageChartMetric>("requests");
   const [bucket, setBucket] = useState<UsageChartBucket>("day");
@@ -180,7 +192,7 @@ export default function UsageBreakdownChart({
     [bucketedSeries],
   );
   const n = buckets.length;
-  const todayKey = utcTodayKey();
+  const todayKey = todayKeyInTimeZone(timeZone);
 
   // Stacked: the axis must cover each column's summed height.
   const columnTotals = useMemo(

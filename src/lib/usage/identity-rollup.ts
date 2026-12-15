@@ -172,10 +172,16 @@ async function identityUsageTotals(input: {
   clientId: string;
   startDate: string;
   endDate: string;
+  timeZone?: string | null;
 }): Promise<OpenMeterIdentityTotalsRow[]> {
   try {
     const reader = await usageReaderForApp(input.clientId);
-    return await reader.identityTotals({ appId: input.clientId, startDate: input.startDate, endDate: input.endDate });
+    return await reader.identityTotals({
+      appId: input.clientId,
+      startDate: input.startDate,
+      endDate: input.endDate,
+      timeZone: input.timeZone,
+    });
   } catch (err) {
     console.warn(
       "identity-rollup: identity usage totals failed",
@@ -194,6 +200,8 @@ export async function listAppIdentities(input: {
   clientId: string;
   startDate: string;
   endDate: string;
+  /** IANA timezone for the DAY last-active windows; omitted → UTC. */
+  timeZone?: string | null;
 }): Promise<AppIdentityRow[]> {
   const [meterRows, appUserRows, apiKeyRows] = await Promise.all([
     identityUsageTotals(input),
