@@ -7,7 +7,7 @@ require (
 	github.com/google/uuid v1.6.0
 	github.com/tkhq/go-sdk v0.17.0
 	github.com/tkhq/go-sdk/pkg/enclave_encrypt v0.0.0-20250602160912-e8b775f28273
-	golang.org/x/crypto v0.59.0
+	golang.org/x/crypto v0.61.0
 )
 
 require (
@@ -55,6 +55,6 @@ require (
 	go.opentelemetry.io/otel/metric v1.47.0 // indirect
 	go.opentelemetry.io/otel/trace v1.47.0 // indirect
 	go.yaml.in/yaml/v3 v3.0.6 // indirect
-	golang.org/x/sys v0.50.0 // indirect
+	golang.org/x/sys v0.51.0 // indirect
 	gopkg.in/yaml.v2 v2.4.0 // indirect
 )
