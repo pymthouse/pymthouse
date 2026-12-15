@@ -1,4 +1,4 @@
-# livepeer/node's token-pricing fork, eliteprox/node feat/token-pricing 51de547 (main through v1.0.13,
+# livepeer/node's token-pricing fork, eliteprox/node feat/token-pricing 2848483 (main through v1.0.13,
 # plus the signer's per-payment audit log, livepeer/node#145). It adds the `tokens` payment unit: separate input and output token rates, signed by the signer and
 # metered by the orchestrator (builder-core D88). Until that lands upstream the signer builds the fork;
 # the dev stack still builds livepeer/node eee09c4 from docker/Dockerfile.
@@ -13,7 +13,7 @@ RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/signer-turnkey-boo
 
 FROM golang:1.27.5@sha256:69a66737734b5ce5a8fd0d5f4a6f2cfa052d4c5771d9617947b0603680551deb AS build
 ARG NODE_REPO=https://github.com/eliteprox/node.git
-ARG NODE_REF=51de5476b639b73978c601d6e973360bf482d2ed
+ARG NODE_REF=2848483102dfb28907dcefcde3138f2cb1d5bad3
 ENV CGO_ENABLED=0 GOTOOLCHAIN=local GOENV=off GOWORK=off \
     GOFLAGS=-mod=readonly GOAMD64=v1 GOARM64=v8.0
 WORKDIR /src
