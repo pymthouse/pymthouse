@@ -12,7 +12,7 @@ copies of the `deploy/railway` stack in the builder-core deployments repository.
 | `batteries` | `batteries/` (clearinghouse-batteries v0.0.3) | Grants, allocations, the signer's authorize webhook and its Kafka | none |
 | `signer` | `signer/` (livepeer/node's token-pricing fork, `eliteprox/node` `2848483102dfb28907dcefcde3138f2cb1d5bad3` on v1.0.13) | Remote signer. Its key comes from the Turnkey wallet. | `signer.pymthouse.com` (port 8937) |
 | `discovery` | `discovery-aggregator/` | livepeer/node's `livepeer-discovery` aggregator (v1.0.13, `7fafb26`): merges its sources' inventories for the clearinghouse and the signer. | none |
-| `discovery-chain` | `discovery-chain/` | livepeer-onchain-discovery (`75a71b5`) over the Arbitrum AI service registry: the chain source the aggregator polls. | none (private; the aggregator reads it over its public Railway domain) |
+| `discovery-chain` | `discovery-chain/` | livepeer-onchain-discovery (`75a71b5`) over the Arbitrum AI service registry: the chain source the aggregator polls. | public Railway domain (no custom domain); the aggregator reads it there on port 8939 |
 | `clearinghouse` | builder-core, `LPB_ROLE=clearinghouse` | M4 clearinghouse: tenants, grants, allocations. Public listener on 8080, private admin listener on 8081. | `clearing.pymthouse.com` (8080), `clearing-admin.pymthouse.com` (8081, admin key required) |
 | `worker` (project builder-worker) | builder-core, `LPB_ROLE=work` | The platform worker: job execution for every owner's tenant (served tenants, D89) | `router.pymthouse.com`, `router-test.pymthouse.com` in preview (8080) |
 | `clearinghouse-postgres`, and `Postgres` in builder-worker | Railway Postgres | One database per engine, in its engine's project | none |

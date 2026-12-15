@@ -4,7 +4,7 @@
 #   bash scripts/railway-deploy-builder.sh <batteries|signer|discovery|discovery-chain|clearinghouse|worker> <preview|production>
 #
 # batteries, signer, discovery (the aggregator) and discovery-chain (the on-chain source) build
-# from this repository (deploy/builder/<service>).
+# from this repository, at the manifest directory each service names in stack.json.
 # clearinghouse and worker (the platform worker) build livepeer-builder-core at stack.json
 # builderCore.ref (override with BUILDER_CORE_REF), with deploy/builder/engine copied in; LPB_ROLE
 # on the service picks the role. Variables are set on the services, not here (deploy/builder/README.md).
@@ -22,7 +22,13 @@ STACK="$(railway_stack_json)"
 
 case "$SERVICE" in
   batteries|signer|discovery|discovery-chain)
-    exec bash "$ROOT/scripts/railway-deploy-from-manifest.sh" "$SERVICE" "$ENV" "deploy/builder/$SERVICE"
+    # The manifest directory comes from stack.json, not the service name: the
+    # aggregator's directory is deploy/builder/discovery-aggregator, not
+    # deploy/builder/discovery.
+    MANIFEST="$(jq -r --arg s "$SERVICE" '.services[$s].manifest // empty' "$STACK")"
+    [[ -n "$MANIFEST" ]] || { echo "no manifest configured for $SERVICE in $STACK" >&2; exit 1; }
+    [[ -f "$ROOT/$MANIFEST" ]] || { echo "configured manifest $MANIFEST for $SERVICE not found" >&2; exit 1; }
+    exec bash "$ROOT/scripts/railway-deploy-from-manifest.sh" "$SERVICE" "$ENV" "${MANIFEST%/*}"
     ;;
   clearinghouse|worker) ;;
   *) echo "unknown builder service: $SERVICE" >&2; exit 1 ;;
