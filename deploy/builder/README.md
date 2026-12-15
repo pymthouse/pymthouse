@@ -11,7 +11,8 @@ copies of the `deploy/railway` stack in the builder-core deployments repository.
 |---|---|---|---|
 | `batteries` | `batteries/` (clearinghouse-batteries v0.0.3) | Grants, allocations, the signer's authorize webhook and its Kafka | none |
 | `signer` | `signer/` (livepeer/node's token-pricing fork, `eliteprox/node` `2848483102dfb28907dcefcde3138f2cb1d5bad3` on v1.0.13) | Remote signer. Its key comes from the Turnkey wallet. | `signer.pymthouse.com` (port 8937) |
-| `discovery` | `discovery/` | On-chain orchestrator discovery for the clearinghouse | none |
+| `discovery` | `discovery-aggregator/` | livepeer/node's `livepeer-discovery` aggregator (v1.0.13, `7fafb26`): merges its sources' inventories for the clearinghouse and the signer. | none |
+| `discovery-chain` | `discovery-chain/` | livepeer-onchain-discovery (`75a71b5`) over the Arbitrum AI service registry: the chain source the aggregator polls. | public Railway domain (no custom domain); the aggregator reads it there on port 8939 |
 | `clearinghouse` | builder-core, `LPB_ROLE=clearinghouse` | M4 clearinghouse: tenants, grants, allocations. Public listener on 8080, private admin listener on 8081. | `clearing.pymthouse.com` (8080), `clearing-admin.pymthouse.com` (8081, admin key required) |
 | `worker` (project builder-worker) | builder-core, `LPB_ROLE=work` | The platform worker: job execution for every owner's tenant (served tenants, D89) | `router.pymthouse.com`, `router-test.pymthouse.com` in preview (8080) |
 | `clearinghouse-postgres`, and `Postgres` in builder-worker | Railway Postgres | One database per engine, in its engine's project | none |
@@ -26,17 +27,19 @@ payments and clearing are the same whichever worker runs an app's jobs.
 bash scripts/railway-deploy-builder.sh <service> <preview|production>
 ```
 
-- `batteries`, `signer` and `discovery` upload this repository.
+- `batteries`, `signer`, `discovery` and `discovery-chain` upload this repository.
 - `clearinghouse` and `worker` check out `builderCore.repo` at `builderCore.ref` from
   `config/railway/stack.json`, and add `deploy/builder/engine`. Set `BUILDER_CORE_REF` to deploy
   another ref.
-- Deploy in this order: batteries, signer, discovery, clearinghouse, worker. The worker needs its
-  home tenant's credentials first (see below). In builder-worker, preview's database is `Postgres-SwSo`.
+- Deploy in this order: batteries, signer, discovery-chain, discovery, clearinghouse, worker. The
+  worker needs its home tenant's credentials first (see below). In builder-worker, preview's
+  database is `Postgres-SwSo`.
 - A service's first instance in an environment does not take its build settings from the uploaded
   `railway.json`. Set them on the instance first, as preview has them:
   - the Dockerfile path, `deploy/builder/<service>/Dockerfile` (`deploy/builder/engine/Dockerfile` for
     `clearinghouse` and `worker`);
-  - the health check, `/readyz` (`/livez` for `clearinghouse` and `worker`);
+  - the health check, `/readyz` (`/discovery` for the `discovery` aggregator, which serves no
+    `/healthz` or `/readyz`; `/livez` for `clearinghouse` and `worker`);
   - for `clearinghouse` and `worker`, the pre-deploy command
     `python3 -u /usr/local/bin/entrypoint.py migrate`.
 
@@ -50,7 +53,12 @@ Services refer to each other's variables, so each token is set once on `batterie
 |---|---|
 | `batteries` | `OPERATOR_TOKEN`, `ENGINE_TOKEN`, `WEBHOOK_TOKEN`, `KAFKA_READER_TOKEN`, `KAFKA_PRODUCER_TOKEN` (64 lowercase hex each), `PORT=8081` |
 | `signer` | `SIGNER_DISCOVERY_URL=http://discovery.railway.internal:8939` and `SIGNER_DISCOVERY_GRANTS=fc00::/7,10.0.0.0/8` (serves `GET /discover-orchestrators` for SDK clients), `BATTERIES_PRIVATE_HOST=batteries.railway.internal`, `WEBHOOK_TOKEN` and `KAFKA_PRODUCER_TOKEN` (references to `batteries`), `SIGNER_RPC_URL`, `TURNKEY_ORG_ID`, `TURNKEY_API_PUBLIC_KEY`, `TURNKEY_API_PRIVATE_KEY`, `TURNKEY_WALLET_NAME`, optional `TURNKEY_API_HOST` and `SIGNER_ETH_ADDR`, `PORT=8937`. Optional, all three or none: `SIGNER_MAX_INPUT_TOKEN_PRICE` and `SIGNER_MAX_OUTPUT_TOKEN_PRICE` (USD per million tokens) and `SIGNER_MAX_TOKEN_PAYMENT` (USD per signed payment), the ceilings of a token-priced payment; without them the signer refuses token payments |
-| `discovery` | `LIVEPEER_ONCHAIN_DISCOVERY_RPC_URL`, `PORT=8939` |
+| `discovery` | `LIVEPEER_DISCOVERY_NODES` (base URLs, comma-separated — the aggregator appends `/discovery` to each — the chain service's public URL and the public aggregates, e.g. `https://discovery-chain-<env>…up.railway.app,https://controlcenter-api.livepeer.live`), `PORT=8939` |
+| `discovery-chain` | `LIVEPEER_ONCHAIN_DISCOVERY_RPC_URL` (a provider URL, often carrying a key: a sealed variable), `PORT=8939`. The image sets `LIVEPEER_ONCHAIN_DISCOVERY_REFRESH_INTERVAL=30s` (probe cadence) and `LIVEPEER_ONCHAIN_DISCOVERY_DIRECTORY_INTERVAL=5m` (chain directory reload; the upstream default is 1h, which would hide a new registration for up to an hour) |
+
+The chain service's health check is `/readyz` with a 300-second timeout: the service becomes ready
+only after its first complete probe round over every registered orchestrator, and most of those
+time out, so a 120-second window is not enough.
 | `clearinghouse` | `LPB_ROLE=clearinghouse`, `LPB_ENGINE_ID=pymthouse-clearinghouse`, `LPB_HTTP_PORT=8080`, `LPB_HTTP_PRIVATE_PORT=8081`, `LPB_HTTP_PRIVATE_HOST=::` (the default is loopback, which the admin domain and settlement cannot reach), `LPB_BATTERIES_URL`, `LPB_BATTERIES_TOKEN` (references `ENGINE_TOKEN`), `LPB_BATTERIES_GRANTS_TOKEN` (references `OPERATOR_TOKEN`), `LPB_DATABASE_URL` (references `clearinghouse-postgres`), `LPB_DISCOVERY_URL`, `LPB_SIGNER_URL`. The image sets `LPB_AUTO_MIGRATE=false` and `LPB_HTTP_HOST=0.0.0.0` |
 | `worker` | `LPB_ROLE=work`, `LPB_ENGINE_ID` (its own; it namespaces the engine's idempotency keys), `PORT=8080`, `LPB_AUTH=jwt,api_keys` (PymtHouse router tokens for jobs; an API key for PymtHouse's admin calls), `LPB_JWT_ISSUER` (PymtHouse's issuer), `LPB_JWT_AUDIENCE` (pymthouse's `ROUTER_TOKEN_AUDIENCE`), `LPB_JWT_TENANT_CLAIM=tenant_id` (not `LPB_JWT_TENANT_ID`: each token names its owner's tenant), `LPB_JWT_ATTRIBUTE_CLAIMS` (below), `LPB_CLEARINGHOUSE_URL=https://clearing.pymthouse.com`, `LPB_SIGNER_URL=https://signer.pymthouse.com`, no `LPB_DISCOVERY_URL` (it reads the clearinghouse's runner list), `LPB_CLEARINGHOUSE_TOKEN` and `LPB_CLEARINGHOUSE_TENANT_ID` (its home tenant, from onboarding), `LPB_SECRET_KEY` (it encrypts every served user's allocation key: keep a copy), `LPB_DATABASE_URL` (references its `Postgres`). The image sets `LPB_AUTO_MIGRATE=false` and `LPB_HTTP_HOST=0.0.0.0` |
 | `settlement-producer` | `SETTLEMENT_HTTP_ADDR`, `SETTLEMENT_KAFKA_BROKERS` and `SETTLEMENT_KAFKA_REQUIRED_ACKS` (`settlement-kafka`), `SETTLEMENT_STRIPE_SECRET_KEY`, `SETTLEMENT_STRIPE_SANDBOX_WEBHOOK_SECRETS`, `SETTLEMENT_OPENMETER_WEBHOOK_SECRETS`, `SETTLEMENT_COLLECT_REQUEST_SECRETS` |
@@ -129,8 +137,22 @@ High and accepts an explicit effort. All profiles enable thinking except the exp
 
 ## Discovery
 
-One discovery service, on the clearinghouse side.
+Two discovery services, on the clearinghouse side: the `discovery` aggregator and its
+`discovery-chain` source.
 
+- The aggregator runs livepeer/node's `livepeer-discovery` (v1.0.13, `7fafb26`), which polls the
+  base URLs of `LIVEPEER_DISCOVERY_NODES` and serves the merged inventory: the chain source's
+  registrations plus the public aggregates (today `https://controlcenter-api.livepeer.live`,
+  ~4,400 runners). v1.0.13 raises the source read cap to 3 MiB, which that inventory needs. It
+  serves no `/healthz` or `/readyz`, so its health check is `/discovery`. Its sources are base
+  URLs — it appends `/discovery` to each — and a Railway variable, not baked into the image.
+- `discovery-chain` runs livepeer-onchain-discovery (`75a71b5`) over the Arbitrum AI service
+  registry. It reloads the chain directory every 5 minutes (the image's
+  `LIVEPEER_ONCHAIN_DISCOVERY_DIRECTORY_INTERVAL`; the upstream default is 1h) and carries no
+  static orchestrator list. The aggregator
+  reaches it over its public Railway domain on port 8939, so no destination grant is needed. The
+  RPC URL stays a sealed variable on that service; the process exits before listening when it is
+  empty, and never prints it.
 - **builder-core** reads runners from one address, `LPB_DISCOVERY_URL`, in livepeer/node's
   `/discovery` format.
   - The clearinghouse points it at the private `discovery` service.

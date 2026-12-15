@@ -35,8 +35,13 @@
     },
     "discovery": {
       "kind": "builder",
-      "manifest": "deploy/builder/discovery/railway.json",
-      "description": "On-chain orchestrator discovery for the clearinghouse."
+      "manifest": "deploy/builder/discovery-aggregator/railway.json",
+      "description": "livepeer/node's livepeer-discovery aggregator (v1.0.13, 7fafb26): merges discovery-chain's registrations with the public aggregates named in LIVEPEER_DISCOVERY_NODES, for the clearinghouse and the signer."
+    },
+    "discovery-chain": {
+      "kind": "builder",
+      "manifest": "deploy/builder/discovery-chain/railway.json",
+      "description": "livepeer-onchain-discovery (75a71b5) over the Arbitrum AI service registry: the chain source the aggregator polls. Public on port 8939; the aggregator reads it over that URL."
     },
     "clearinghouse": {
       "kind": "builder",
@@ -59,6 +64,7 @@
   "builderDeployOrder": [
     "batteries",
     "signer",
+    "discovery-chain",
     "discovery",
     "clearinghouse",
     "worker"
