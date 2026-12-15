@@ -7,5 +7,7 @@ export const SESSION_COOKIE_NAMES = [
 /** Whether a cookie holds the sign-in, or a numbered part of one too long for a single cookie. */
 export function isSessionCookie(name: string): boolean {
   const base = name.replace(/\.\d+$/, "");
-  return SESSION_COOKIE_NAMES.some((known) => known === base);
+  return SESSION_COOKIE_NAMES.includes(
+    base as (typeof SESSION_COOKIE_NAMES)[number],
+  );
 }
