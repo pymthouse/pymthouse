@@ -11,7 +11,7 @@ RUN go mod download
 COPY docker/signer-dmz/turnkey-bootstrap/ ./
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/signer-turnkey-bootstrap .
 
-FROM golang:1.27.4@sha256:5f1b98fa02fe396ebce2a0227a0e08309e11792915b9dd2e1f71053d7e7e6666 AS build
+FROM golang:1.27.5@sha256:69a66737734b5ce5a8fd0d5f4a6f2cfa052d4c5771d9617947b0603680551deb AS build
 ARG NODE_REPO=https://github.com/eliteprox/node.git
 ARG NODE_REF=51de5476b639b73978c601d6e973360bf482d2ed
 ENV CGO_ENABLED=0 GOTOOLCHAIN=local GOENV=off GOWORK=off \
@@ -27,7 +27,7 @@ RUN git init \
     && test "$(git rev-parse HEAD)" = "$NODE_REF" \
     && git apply /tmp/node-funding.patch
 RUN sha256sum go.mod go.sum > /tmp/modules.sha256 \
-    && test "$(go env GOVERSION)" = go1.27.4 \
+    && test "$(go env GOVERSION)" = go1.27.5 \
     && go mod download && go mod verify \
     && sha256sum -c /tmp/modules.sha256
 ARG TARGETOS
