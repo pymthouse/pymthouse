@@ -96,7 +96,8 @@ export async function registerClient(config: OidcClientConfig): Promise<void> {
 }
 
 /**
- * Return the set of allowed redirect URI origins for all registered clients.
+ * Return the set of origins the provider may redirect to for all registered clients: where they
+ * receive a sign-in, and where people land after signing out.
  */
 export async function getRegisteredRedirectOrigins(): Promise<Set<string>> {
   const rows = await db.select().from(oidcClients);
@@ -108,10 +109,10 @@ export async function getRegisteredRedirectOrigins(): Promise<Set<string>> {
   ];
 
   for (const row of rows) {
-    const uris = redirectUrisForOidcClient(
-      row.clientId,
-      JSON.parse(row.redirectUris) as string[],
-    );
+    const uris = [
+      ...redirectUrisForOidcClient(row.clientId, JSON.parse(row.redirectUris) as string[]),
+      ...parseJsonStringArray(row.postLogoutRedirectUris),
+    ];
     for (const uri of uris) {
       if (uri.includes("*")) {
         for (const port of commonPorts) {

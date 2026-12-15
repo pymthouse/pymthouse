@@ -6,6 +6,7 @@
 
 import { Provider, errors as oidcErrors, interactionPolicy } from "oidc-provider";
 import type { Configuration, ClientMetadata, KoaContextWithOIDC } from "oidc-provider";
+import { browserSignInCheck, endBrowserSignIn } from "@/lib/oidc/browser-sign-in";
 import { consentPromptNeeded } from "@/lib/oidc/consent-prompt";
 import {
   oidcInteractionPath,
@@ -152,10 +153,13 @@ function patchHashedClientSecretComparison(provider: Provider): void {
 }
 
 /**
- * Build the interaction policy with consent prompts for new scopes.
+ * Build the interaction policy: sign-in prompts that follow the browser's PymtHouse sign-in, and
+ * consent prompts for new scopes.
  */
 function buildInteractionPolicy() {
   const basePolicy = interactionPolicy.base();
+
+  basePolicy.get("login")?.checks.add(browserSignInCheck());
 
   const consent = basePolicy.find((p) => p.name === "consent");
   if (consent) {
@@ -525,6 +529,8 @@ async function buildProvider(): Promise<Provider> {
       err,
     });
   });
+
+  _provider.use(endBrowserSignIn);
 
   // Trust the proxy (Next.js + reverse proxy)
   _provider.proxy = true;

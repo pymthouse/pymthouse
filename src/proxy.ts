@@ -7,11 +7,7 @@ import {
 } from "@/lib/api-cors";
 import { isOidcHandshakePath } from "@/lib/oidc/handshake-path";
 import { getNextAuthSecret } from "@/lib/next-auth-secret";
-
-const SESSION_COOKIE_NAMES = [
-  "next-auth.session-token",
-  "__Secure-next-auth.session-token",
-] as const;
+import { SESSION_COOKIE_NAMES } from "@/lib/session-cookies";
 
 const nextAuthSecret = getNextAuthSecret({ suppressDevWarning: true });
 
