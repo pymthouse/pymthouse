@@ -1,14 +1,21 @@
 import { NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
+import { eq } from "drizzle-orm";
 
-import {
-  canPurgeAccountRow,
-  loadAccountDeletionEligibility,
-  purgeEmptyAccountUser,
-} from "@/lib/account-deletion";
+import { db } from "@/db/index";
+import { users } from "@/db/schema";
+import { normalizeTimeZone } from "@/lib/billing-utils";
 import { authOptions } from "@/lib/next-auth-options";
 
-export async function DELETE() {
+/**
+ * PATCH /api/v1/me/account — the signed-in viewer's account preferences.
+ *
+ * Body `{ timezone: string | null }`: a canonical IANA name (validated through
+ * `normalizeTimeZone`, which rejects offsets and unknown zones) saves the
+ * override; `null` clears it so usage views fall back to the browser's
+ * timezone. Missing or invalid values are a 400.
+ */
+export async function PATCH(request: Request) {
   const session = await getServerSession(authOptions);
   const sessionUser = session?.user as Record<string, unknown> | undefined;
   const userId = typeof sessionUser?.id === "string" ? sessionUser.id : undefined;
@@ -16,19 +23,40 @@ export async function DELETE() {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const eligibility = await loadAccountDeletionEligibility(userId);
-  if (!canPurgeAccountRow(eligibility)) {
-    console.info("account deletion handed off; row owns apps", {
-      userId,
-      appCount: eligibility.appCount,
-    });
-    return NextResponse.json({
-      deleted: false,
-      handedOff: true,
-      appCount: eligibility.appCount,
-    });
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
   }
 
-  await purgeEmptyAccountUser(userId);
-  return NextResponse.json({ deleted: true, handedOff: false });
+  if (typeof body !== "object" || body === null || !("timezone" in body)) {
+    return NextResponse.json(
+      { error: "timezone is required (IANA name or null)" },
+      { status: 400 },
+    );
+  }
+
+  const raw = (body as { timezone: unknown }).timezone;
+  let timezone: string | null;
+  if (raw === null) {
+    timezone = null;
+  } else if (typeof raw === "string") {
+    const normalized = normalizeTimeZone(raw);
+    if (!normalized) {
+      return NextResponse.json(
+        { error: "timezone must be a valid IANA timezone name" },
+        { status: 400 },
+      );
+    }
+    timezone = normalized;
+  } else {
+    return NextResponse.json(
+      { error: "timezone must be a valid IANA timezone name or null" },
+      { status: 400 },
+    );
+  }
+
+  await db.update(users).set({ timezone }).where(eq(users.id, userId));
+  return NextResponse.json({ timezone });
 }

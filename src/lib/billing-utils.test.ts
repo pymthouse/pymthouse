@@ -7,6 +7,8 @@ import {
   calendarMonthBoundsForYearMonth,
   calendarMonthBoundsUtc,
   clampDateRangeToMaxDays,
+  cycleDateKeys,
+  dateKeyInTimeZone,
   formatBillingCycleMonthLabel,
   invoiceOverlapsCycle,
   isValidBoundedDateRange,
@@ -14,6 +16,7 @@ import {
   listBillingCycleKeysSince,
   listRecentBillingCycleKeys,
   MAX_DATE_RANGE_DAYS,
+  normalizeTimeZone,
   parseUsageRequestDateRange,
   resolveBillingCycle,
   utcYearMonthKey,
@@ -234,4 +237,81 @@ test("parseUsageRequestDateRange rejects oversize ranges unless clamped", () => 
     from: "2025-09-10T00:00:00.000Z",
     to: "2026-09-09T15:53:00.000Z",
   });
+});
+
+test("normalizeTimeZone accepts UTC and Asia/Kolkata and canonicalizes case", () => {
+  assert.equal(normalizeTimeZone("UTC"), "UTC");
+  // Node's ICU resolves Asia/Kolkata to its legacy alias; both are valid IANA names
+  // that OpenMeter/Konnect load, so accepting either is correct.
+  assert.ok(normalizeTimeZone("Asia/Kolkata"));
+  assert.equal(normalizeTimeZone("america/new_york"), "America/New_York");
+  assert.equal(normalizeTimeZone("  Europe/Berlin  "), "Europe/Berlin");
+});
+
+test("normalizeTimeZone rejects offsets, unknown zones and empty input", () => {
+  assert.equal(normalizeTimeZone("+05:30"), null);
+  assert.equal(normalizeTimeZone("-08:00"), null);
+  assert.equal(normalizeTimeZone("Foo/Bar"), null);
+  assert.equal(normalizeTimeZone(""), null);
+  assert.equal(normalizeTimeZone("   "), null);
+  assert.equal(normalizeTimeZone(null), null);
+  assert.equal(normalizeTimeZone(undefined), null);
+});
+
+test("dateKeyInTimeZone renders the local day for a zone east and west of UTC", () => {
+  // Berlin midnight on Dec 13 is 2026-12-12T23:00:00Z — a UTC slice would say Dec 12.
+  assert.equal(dateKeyInTimeZone("2026-12-12T23:00:00Z", "Europe/Berlin"), "2026-12-13");
+  // New York midnight on Dec 13 is 2026-12-13T05:00:00Z.
+  assert.equal(dateKeyInTimeZone("2026-12-13T05:00:00Z", "America/New_York"), "2026-12-13");
+  assert.equal(dateKeyInTimeZone("2026-12-13T12:00:00Z"), "2026-12-13");
+  assert.equal(dateKeyInTimeZone("not a date"), null);
+});
+
+test("cycleDateKeys includes the prior local day for a western hemisphere zone", () => {
+  // December UTC starts 2026-11-30T19:00 in New York, so the axis begins at 2026-11-30.
+  const december = {
+    start: "2026-12-01T00:00:00.000Z",
+    end: "2026-12-31T23:59:59.999Z",
+  };
+  const keys = cycleDateKeys(december, "America/New_York", new Date("2027-01-02T00:00:00.000Z"));
+  assert.equal(keys[0], "2026-11-30");
+  assert.equal(keys[keys.length - 1], "2026-12-31");
+  assert.equal(keys.length, 32);
+});
+
+test("cycleDateKeys includes the next local day for an eastern hemisphere zone", () => {
+  // December UTC ends 2027-01-01T00:59 in Berlin, so the axis ends at 2027-01-01.
+  const december = {
+    start: "2026-12-01T00:00:00.000Z",
+    end: "2026-12-31T23:59:59.999Z",
+  };
+  const keys = cycleDateKeys(december, "Europe/Berlin", new Date("2027-01-02T00:00:00.000Z"));
+  assert.equal(keys[0], "2026-12-01");
+  assert.equal(keys[keys.length - 1], "2027-01-01");
+  assert.equal(keys.length, 32);
+});
+
+test("cycleDateKeys is not empty in the first hours of a new UTC month", () => {
+  // 2026-12-01T03:00Z is still 2026-11-30 in New York; the axis must show that day.
+  const december = {
+    start: "2026-12-01T00:00:00.000Z",
+    end: "2026-12-31T23:59:59.999Z",
+  };
+  const keys = cycleDateKeys(december, "America/New_York", new Date("2026-12-01T03:00:00.000Z"));
+  assert.deepEqual(keys, ["2026-11-30"]);
+});
+
+test("cycleDateKeys stops at the cycle end for a closed cycle", () => {
+  const december = {
+    start: "2026-12-01T00:00:00.000Z",
+    end: "2026-12-31T23:59:59.999Z",
+  };
+  const keys = cycleDateKeys(december, "UTC", new Date("2027-06-01T00:00:00.000Z"));
+  assert.equal(keys[0], "2026-12-01");
+  assert.equal(keys[keys.length - 1], "2026-12-31");
+  assert.equal(keys.length, 31);
+});
+
+test("cycleDateKeys returns empty for an unparseable cycle", () => {
+  assert.deepEqual(cycleDateKeys({ start: "bad", end: "worse" }, "UTC"), []);
 });

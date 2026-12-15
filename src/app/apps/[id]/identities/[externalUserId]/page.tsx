@@ -10,7 +10,7 @@ import IdentityLifecycleActions from "@/components/identities/IdentityLifecycleA
 import IdentityRequestLog from "@/components/identities/IdentityRequestLog";
 import UsageBreakdownChart from "@/components/UsageBreakdownChart";
 import { formatBillableDuration } from "@/lib/billing-format";
-import { dateKeysInclusiveUtc, resolveBillingCycle } from "@/lib/billing-utils";
+import { cycleDateKeys, resolveBillingCycle } from "@/lib/billing-utils";
 import { queryEarliestUsageCycleKey } from "@/lib/usage/usage-cycle-keys";
 import {
   formatUsageJobTypeLabel,
@@ -25,6 +25,7 @@ import {
 } from "@/lib/provider-apps";
 import { listAppIdentities } from "@/lib/usage/identity-rollup";
 import { queryOpenMeterUserDailyByPipeline } from "@/lib/usage/query-openmeter";
+import { resolveViewerTimeZone } from "@/lib/viewer-time-zone";
 
 /** Daily per-pipeline rows → one chart series per pipeline/model for this identity. */
 function buildIdentitySeries(
@@ -99,6 +100,7 @@ async function loadIdentityMeterRows(input: {
   clientId: string;
   externalUserId: string;
   cycle: { start: string; end: string };
+  timeZone: string;
 }) {
   if (!input.openMeterConfigured) {
     return { identities: [], dailyRows: [], earliestUsageCycleKey: null as string | null };
@@ -108,6 +110,7 @@ async function loadIdentityMeterRows(input: {
       clientId: input.clientId,
       startDate: input.cycle.start,
       endDate: input.cycle.end,
+      timeZone: input.timeZone,
     }).catch((err) => {
       console.warn(
         "app-identity-detail: listAppIdentities failed",
@@ -121,6 +124,7 @@ async function loadIdentityMeterRows(input: {
       startDate: input.cycle.start,
       endDate: input.cycle.end,
       externalUserId: input.externalUserId,
+      timeZone: input.timeZone,
     }).catch(() => []),
     queryEarliestUsageCycleKey(input.clientId),
   ]);
@@ -155,19 +159,19 @@ export default async function AppIdentityDetailPage({
   const billingConfig = await getAppBillingConfig(app.id).catch(() => null);
   const billingMode =
     billingConfig?.billingMode === "merchant" ? "merchant" : "owner_rollup";
+  const timeZone = await resolveViewerTimeZone(providerAuth.userId);
 
   const { identities, dailyRows, earliestUsageCycleKey } = await loadIdentityMeterRows({
     openMeterConfigured,
     clientId: app.id,
     externalUserId,
     cycle,
+    timeZone,
   });
 
   const identity = identities.find((row) => row.externalUserId === externalUserId);
-  const todayKeyUtc = new Date().toISOString().slice(0, 10);
-  const dateKeys = dateKeysInclusiveUtc(cycle.start, cycle.end).filter(
-    (date) => date <= todayKeyUtc,
-  );
+  // Local days from the cycle start through today in the viewer's timezone.
+  const dateKeys = cycleDateKeys(cycle, timeZone);
   const series = buildIdentitySeries(dailyRows, dateKeys, app.name, app.id);
 
   let statusLabel = "unknown";
@@ -278,6 +282,7 @@ export default async function AppIdentityDetailPage({
             height={220}
             maxSeries={8}
             showMetricToggle={false}
+            timeZone={timeZone}
           />
         )}
       </section>

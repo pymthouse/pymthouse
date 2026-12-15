@@ -42,6 +42,8 @@ type BillingUsageDashboardClientPayload = {
   isAdmin: boolean;
   usageSource: "openmeter";
   cycle: { start: string; end: string };
+  /** IANA timezone the usage days roll over in; UTC for API-key clients. */
+  timeZone: string;
   orderedApps: BillingAppRow[];
   appUsage: BillingAppUsageSummary[];
   chartData: { date: string; value: number }[];
@@ -491,6 +493,7 @@ function BillingPeriodPanel({
             valueLabel="Usage"
             height={220}
             maxSeries={12}
+            timeZone={data.timeZone}
           />
         )}
       </div>
@@ -513,6 +516,7 @@ function BillingUsageBody({
     isAdmin,
     usageSource,
     cycle,
+    timeZone,
     orderedApps,
   } = data;
 
@@ -593,6 +597,7 @@ function BillingUsageBody({
           cycle={cycle}
           isOpenMeter={isOpenMeter}
           appId={scope === "single" ? orderedApps[0]?.id : null}
+          timeZone={timeZone}
         />
         <div className="flex shrink-0 flex-col items-start gap-3 sm:items-end">
           {showTabs ? (

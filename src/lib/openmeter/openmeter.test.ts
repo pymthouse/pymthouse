@@ -22,6 +22,7 @@ import {
   aggregateManifestRows,
   aggregatePipelineModelRows,
   aggregateUserPipelineModelRows,
+  buildMeterQuery,
   dateKeyFromMeterWindow,
   meterRowValueToMillis,
   millisToSecsString,
@@ -171,6 +172,42 @@ test("dateKeyFromMeterWindow returns UTC date key", () => {
     dateKeyFromMeterWindow({ windowStart: new Date("2026-05-06T15:00:00Z") }),
     "2026-05-06",
   );
+});
+
+test("dateKeyFromMeterWindow renders the day in the given timezone", () => {
+  // Berlin midnight on Dec 13 is 2026-12-12T23:00:00Z; a UTC slice would say Dec 12.
+  assert.equal(
+    dateKeyFromMeterWindow({ windowStart: new Date("2026-12-12T23:00:00Z") }, "Europe/Berlin"),
+    "2026-12-13",
+  );
+  // New York midnight on Dec 13 is 2026-12-13T05:00:00Z.
+  assert.equal(
+    dateKeyFromMeterWindow({ windowStart: new Date("2026-12-13T05:00:00Z") }, "America/New_York"),
+    "2026-12-13",
+  );
+  // The default stays UTC.
+  assert.equal(
+    dateKeyFromMeterWindow({ windowStart: new Date("2026-12-12T23:00:00Z") }),
+    "2026-12-12",
+  );
+});
+
+test("buildMeterQuery sends windowTimeZone only when a timezone is given", () => {
+  const base = {
+    clientId: "app_1",
+    windowSize: "DAY" as const,
+    groupBy: ["client_id"] as const,
+    startDate: "2026-07-01T00:00:00.000Z",
+    endDate: "2026-07-31T23:59:59.999Z",
+  };
+  const withZone = buildMeterQuery({ ...base, timeZone: "America/New_York" });
+  assert.equal(withZone.windowTimeZone, "America/New_York");
+
+  const withoutZone = buildMeterQuery({ ...base });
+  assert.equal("windowTimeZone" in withoutZone, false);
+
+  const nullZone = buildMeterQuery({ ...base, timeZone: null });
+  assert.equal("windowTimeZone" in nullZone, false);
 });
 
 test("aggregatePipelineModelRows sums fee and count by pipeline/model", () => {

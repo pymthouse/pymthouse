@@ -396,3 +396,68 @@ test("usage dashboard reads the requested UTC billing month", async (t) => {
   assert.equal(result.data.cycle.start, "2026-01-01T00:00:00.000Z");
   assert.equal(result.data.cycle.end, "2026-01-31T23:59:59.999Z");
 });
+
+test("usage dashboard buckets days in the viewer timezone", async (t) => {
+  const owned = await seedDeveloperAppWithClient({
+    name: `TZ ${randomUUID().slice(0, 8)}`,
+  });
+  t.after(async () => {
+    await cleanupTestApp(owned);
+  });
+
+  // A December UTC cycle: the first hours are 2026-11-30 in New York, so the
+  // chart axis must start at 2026-11-30, not 2026-12-01.
+  __testSetOpenMeterDashboardUsage(owned.clientId, {
+    byUser: [],
+    byPipelineModel: [],
+    byUserPipelineModel: [],
+    byDailyPipeline: [],
+    requestsByDay: new Map([["2026-11-30", 3]]),
+  });
+  t.after(() => __testClearOpenMeterUsageStubs());
+
+  const result = await getBillingUsageDashboardDataForUser(
+    owned.userId,
+    "developer",
+    undefined,
+    { ownAppsOnly: true, cycleKey: "2026-12", timeZone: "America/New_York" },
+  );
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(result.data.timeZone, "America/New_York");
+  assert.equal(result.data.cycle.start, "2026-12-01T00:00:00.000Z");
+  const firstKey = result.data.chartData[0]?.date;
+  assert.equal(firstKey, "2026-11-30");
+  // The chart sums match the cycle totals: the one metered day is on the axis.
+  const chartSum = result.data.chartData.reduce((sum, point) => sum + point.value, 0);
+  assert.equal(chartSum, 3);
+});
+
+test("usage dashboard defaults to UTC when no timezone is given", async (t) => {
+  const owned = await seedDeveloperAppWithClient({
+    name: `TZ-UTC ${randomUUID().slice(0, 8)}`,
+  });
+  t.after(async () => {
+    await cleanupTestApp(owned);
+  });
+
+  __testSetOpenMeterDashboardUsage(owned.clientId, {
+    byUser: [],
+    byPipelineModel: [],
+    byUserPipelineModel: [],
+    byDailyPipeline: [],
+    requestsByDay: new Map(),
+  });
+  t.after(() => __testClearOpenMeterUsageStubs());
+
+  const result = await getBillingUsageDashboardDataForUser(
+    owned.userId,
+    "developer",
+    undefined,
+    { ownAppsOnly: true, cycleKey: "2026-12" },
+  );
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(result.data.timeZone, "UTC");
+  assert.equal(result.data.chartData[0]?.date, "2026-12-01");
+});

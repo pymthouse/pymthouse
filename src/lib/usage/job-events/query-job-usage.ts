@@ -45,6 +45,8 @@ export type JobUsageRange = {
   startDate?: string | null;
   endDate?: string | null;
   externalUserId?: string | null;
+  /** IANA timezone for DAY windows; omitted → UTC. */
+  timeZone?: string | null;
 };
 
 /** The app's job usage cells over the range, or null when no hosted OpenMeter is configured. */
@@ -61,6 +63,7 @@ export async function queryJobUsageCells(
     endDate: range.endDate,
     windowSize: "DAY",
     groupBy: JOB_USAGE_DIMENSIONS,
+    timeZone: range.timeZone,
   });
   const rows: JobMeterRows = {};
   await Promise.all(
@@ -68,5 +71,5 @@ export async function queryJobUsageCells(
       rows[meter] = await meterQuery(meter, query);
     }),
   );
-  return jobUsageCells({ clientId, externalUserId: range.externalUserId, rows });
+  return jobUsageCells({ clientId, externalUserId: range.externalUserId, rows, timeZone: range.timeZone });
 }

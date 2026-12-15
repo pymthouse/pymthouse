@@ -320,3 +320,80 @@ export function dateKeysInclusiveUtc(periodStartIso: string, periodEndIso: strin
   }
   return keys;
 }
+
+/**
+ * Canonical IANA timezone name, or null when `raw` is not a loadable zone.
+ *
+ * OpenMeter/Konnect load zones by IANA name and reject UTC offsets, so offset
+ * forms Intl accepts (`+05:30`) are rejected here. The canonical name is
+ * returned, never the raw input: `america/new_york` passes Intl but may not
+ * load in OpenMeter. `Intl.supportedValuesOf("timeZone")` is deliberately not
+ * used — Node's list omits `UTC` and `Asia/Kolkata`, both of which are valid.
+ */
+export function normalizeTimeZone(raw: string | null | undefined): string | null {
+  const trimmed = typeof raw === "string" ? raw.trim() : "";
+  if (!trimmed) return null;
+  let canonical: string;
+  try {
+    canonical = new Intl.DateTimeFormat("en-US", { timeZone: trimmed }).resolvedOptions().timeZone;
+  } catch {
+    return null;
+  }
+  // resolvedOptions echoes offset inputs back (e.g. "+05:30"); those are not IANA names.
+  if (/^[+-]\d{2}:?\d{2}$/.test(canonical)) return null;
+  return canonical;
+}
+
+/** Local `YYYY-MM-DD` for an instant in `timeZone` (default UTC), or null when unparseable. */
+export function dateKeyInTimeZone(
+  instant: Date | string,
+  timeZone: string = "UTC",
+): string | null {
+  const date = instant instanceof Date ? instant : new Date(instant);
+  if (Number.isNaN(date.getTime())) return null;
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(date);
+}
+
+/**
+ * Every local day from the cycle start through the earlier of the cycle end
+ * and `now`, as `YYYY-MM-DD` keys in `timeZone`.
+ *
+ * A UTC month does not line up with local days: the first hours of December UTC
+ * are `2026-11-30` in New York, and the last hour is `2027-01-01` in Berlin.
+ * Filtering the UTC day axis by a UTC "today" drops both, so the chart stops
+ * matching the totals. Building the axis from local day keys keeps every day
+ * the cycle's meter windows can produce.
+ *
+ * The keys are consecutive calendar days enumerated as strings, which is
+ * independent of any UTC offset — a noon-anchored instant walk would overshoot
+ * the start day for zones east of UTC+12 (e.g. Pacific/Kiritimati).
+ */
+export function cycleDateKeys(
+  cycle: { start: string; end: string },
+  timeZone: string,
+  now: Date = new Date(),
+): string[] {
+  const startKey = dateKeyInTimeZone(cycle.start, timeZone);
+  const endKey = dateKeyInTimeZone(cycle.end, timeZone);
+  const todayKey = dateKeyInTimeZone(now, timeZone);
+  if (!startKey || !endKey || !todayKey) return [];
+  // `endKey` and `todayKey` are `YYYY-MM-DD`, so `<` compares chronologically;
+  // `Math.min` does not type-check or read as well for strings.
+  const lastKey = endKey < todayKey ? endKey : todayKey; // NOSONAR typescript:S7766
+  if (lastKey < startKey) return [];
+  const keys: string[] = [];
+  let current = startKey;
+  // A billing cycle spans at most ~32 local days; the guard only stops a malformed cycle.
+  for (let guard = 0; current <= lastKey && guard <= MAX_DATE_RANGE_DAYS; guard += 1) {
+    keys.push(current);
+    const next = new Date(`${current}T00:00:00.000Z`);
+    next.setUTCDate(next.getUTCDate() + 1);
+    current = next.toISOString().slice(0, 10);
+  }
+  return keys;
+}

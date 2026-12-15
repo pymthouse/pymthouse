@@ -18,6 +18,8 @@ export type IdentityTotalsRange = {
   appId: string;
   startDate: string;
   endDate: string;
+  /** IANA timezone for the DAY last-active windows; omitted → UTC. */
+  timeZone?: string | null;
 };
 
 export type DashboardUsageRange = {
@@ -26,6 +28,8 @@ export type DashboardUsageRange = {
   endDate: string;
   /** Only this payer's usage (a viewer's personal usage); all payers when null. */
   externalUserId: string | null;
+  /** IANA timezone for DAY windows; omitted → UTC. Never set on MONTH queries. */
+  timeZone?: string | null;
 };
 
 export type UsageReader = {

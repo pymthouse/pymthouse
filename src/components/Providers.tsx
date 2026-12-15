@@ -3,6 +3,7 @@
 import { SessionProvider } from "next-auth/react";
 import type { Session } from "next-auth";
 import TurnkeyProviderWrapper from "./TurnkeyProvider";
+import { BrowserTimezoneCookie } from "./BrowserTimezoneCookie";
 
 export default function Providers({
   children,
@@ -20,7 +21,10 @@ export default function Providers({
     // makes the provider fetch /api/auth/session on mount. A real session is
     // still passed through so signed-in loads render without a loading pass.
     <SessionProvider session={session ?? undefined} refetchOnWindowFocus={false}>
-      <TurnkeyProviderWrapper>{children}</TurnkeyProviderWrapper>
+      <TurnkeyProviderWrapper>
+        <BrowserTimezoneCookie />
+        {children}
+      </TurnkeyProviderWrapper>
     </SessionProvider>
   );
 }

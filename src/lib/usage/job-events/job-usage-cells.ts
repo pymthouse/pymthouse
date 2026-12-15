@@ -54,7 +54,7 @@ export type JobUsageCell = {
   externalUserId: string;
   app: string;
   model: string;
-  /** UTC day (YYYY-MM-DD) of the meter window. */
+  /** Local day (YYYY-MM-DD) of the meter window, in the read's timezone. */
   date: string;
   deliveries: number;
   wholesaleUsdUnits: bigint;
@@ -106,13 +106,16 @@ export function jobUsageCells(input: {
   clientId: string;
   externalUserId?: string | null;
   rows: JobMeterRows;
+  /** IANA timezone for the day key; omitted → UTC. */
+  timeZone?: string | null;
 }): JobUsageCell[] {
   const payer = input.externalUserId?.trim() || null;
+  const timeZone = input.timeZone ?? "UTC";
   const cells = new Map<string, JobUsageCell>();
   for (const meter of JOB_USAGE_METERS) {
     for (const row of input.rows[meter] ?? []) {
       const externalUserId = dimension(row, "external_user_id");
-      const date = dateKeyFromMeterWindow(row);
+      const date = dateKeyFromMeterWindow(row, timeZone);
       if (dimension(row, "client_id") !== input.clientId || !externalUserId || !date) continue;
       if (payer !== null && externalUserId !== payer) continue;
       const key = { externalUserId, app: dimension(row, "app"), model: dimension(row, "model"), date };
