@@ -111,14 +111,10 @@ async function refreshSupplierFromStripe(
   account: MerchantAccount,
 ): Promise<void> {
   try {
-    const { syncTenantSupplierFromConnect } = await import(
+    const { syncAppSupplierFromStripe } = await import(
       "@/lib/openmeter/supplier-sync"
     );
-    await syncTenantSupplierFromConnect({
-      clientId: appId,
-      accountId: account.accountId,
-      livemode: account.livemode,
-    });
+    await syncAppSupplierFromStripe(appId, account);
   } catch (err) {
     console.warn(
       "supplier sync before merchant mode switch failed",

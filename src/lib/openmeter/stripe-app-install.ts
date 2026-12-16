@@ -394,7 +394,7 @@ export async function disconnectStripeConnect(clientId: string): Promise<void> {
   // Disconnect drops the plane the operator was looking at. The other plane's
   // parked onboarding survives, so switching to it still restores an account.
   const { disconnectActiveMerchantAccount } = await import(
-    "@/lib/merchant-profiles/account-flags"
+    "@/lib/merchant-profiles/app-link"
   );
   await disconnectActiveMerchantAccount(clientId);
 }

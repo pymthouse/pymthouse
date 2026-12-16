@@ -7,6 +7,7 @@ import {
   ownerHasPrepaidCredits,
 } from "@/lib/account-deletion";
 import { loadAppBalanceBinding } from "@/lib/clearinghouse/authority";
+import { handAppProfilesToOwner } from "@/lib/merchant-profiles/profiles";
 import { getOwnerPrepaidCreditBalance } from "@/lib/openmeter/credit-allowance-summary";
 import { isPlatformDefaultAppRow } from "@/lib/platform-default-app";
 import {
@@ -75,13 +76,27 @@ export async function reassignAppOwner(input: {
   }
 
   const previousOwnerId = app.ownerId;
-  await db
-    .update(developerApps)
-    .set({
-      ownerId: newOwnerUserId,
-      updatedAt: new Date().toISOString(),
-    })
-    .where(eq(developerApps.id, app.id));
+  const moved = await db.transaction(async (tx) => {
+    if (!(await handAppProfilesToOwner(tx, app.id, newOwnerUserId))) {
+      return false;
+    }
+    await tx
+      .update(developerApps)
+      .set({
+        ownerId: newOwnerUserId,
+        updatedAt: new Date().toISOString(),
+      })
+      .where(eq(developerApps.id, app.id));
+    return true;
+  });
+  if (!moved) {
+    return {
+      ok: false,
+      status: 400,
+      error:
+        "This app shares its Stripe account with the owner's other apps. Disconnect Stripe from this app first.",
+    };
+  }
   await removeProviderAdminMembership(previousOwnerId, app.id);
   await ensureProviderAdminMembership(newOwnerUserId, app.id);
   return { ok: true, ownerId: newOwnerUserId };

@@ -69,6 +69,9 @@ async function readActivePlane(
  * The connected account `appId` (`developer_apps.id`) collects on, or null when
  * the plane has none. Omit `livemode` for the app's active plane.
  *
+ * Reads the columns merchant profiles are copied to (see `legacy-columns.ts`),
+ * which are right whichever version of this code wrote last.
+ *
  * Read the account through this function, and take the plane from the result's
  * `livemode`, so the two always come from the same row. Only
  * `src/lib/merchant-profiles/` should touch the columns behind it.
@@ -210,16 +213,15 @@ export async function resolveMerchantConnectAccountPlane(
 export type MerchantConnectPlane =
   typeof appStripeConnectAccounts.$inferSelect;
 
-/** Drizzle handle used inside plane-switch transactions (or the global `db`). */
+/** Drizzle handle inside a transaction (or the global `db`). */
 export type ConnectDb = Pick<Db, "select" | "insert" | "update" | "delete">;
 
 /** Parked Merchant Connect state for one Stripe plane, if the app onboarded it. */
 export async function getMerchantConnectPlane(
   clientId: string,
   livemode: boolean,
-  exec: ConnectDb = db,
 ): Promise<MerchantConnectPlane | null> {
-  const rows = await exec
+  const rows = await db
     .select()
     .from(appStripeConnectAccounts)
     .where(

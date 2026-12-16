@@ -15,7 +15,6 @@ import {
   createAccountOnboardingLink,
   createMerchantConnectedAccount,
   exchangeConnectOAuthCode,
-  type StripeOnboardingMethod,
 } from "@/lib/stripe/connect-accounts";
 import {
   appStripeLivemode,
@@ -23,6 +22,7 @@ import {
   getMerchantConnectPlane,
 } from "./account";
 import { syncConnectedAccountFlags } from "./account-flags";
+import { linkAppToAccount } from "./app-link";
 
 export type MerchantConnectMode = "account_link";
 
@@ -119,14 +119,11 @@ export async function startMerchantConnect({
     });
   }
   if (accountId !== linkedAccountId) {
-    await upsertAppBillingConfig(clientId, {
-      stripeConnectedAccountId: accountId,
-      stripeOnboardingMethod: "account_link" satisfies StripeOnboardingMethod,
-      stripeChargesEnabled: parked?.stripeChargesEnabled ?? false,
-      stripePayoutsEnabled: parked?.stripePayoutsEnabled ?? false,
-      stripeDetailsSubmitted: parked?.stripeDetailsSubmitted ?? false,
-      connectedAt: parked?.connectedAt ?? null,
-      stripeLivemode: livemode,
+    await linkAppToAccount({
+      appId: clientId,
+      accountId,
+      livemode,
+      onboardingMethod: "account_link",
     });
   }
 
@@ -189,10 +186,11 @@ export async function completeMerchantConnectOAuth(input: {
   const existing = await getAppBillingConfig(input.clientId);
   const livemode = merchantConnectOnboardingLivemode(existing);
   const accountId = await exchangeConnectOAuthCode(input.code, livemode);
-  await upsertAppBillingConfig(input.clientId, {
-    stripeConnectedAccountId: accountId,
-    stripeOnboardingMethod: "oauth",
-    stripeLivemode: livemode,
+  await linkAppToAccount({
+    appId: input.clientId,
+    accountId,
+    livemode,
+    onboardingMethod: "oauth",
   });
   await syncConnectedAccountFlags(input.clientId, accountId, livemode);
   await ensureOmStarterSideEffect(input.clientId);

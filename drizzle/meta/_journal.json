@@ -477,6 +477,13 @@
       "when": 1788500500000,
       "tag": "0066_user_timezone",
       "breakpoints": true
+    },
+    {
+      "idx": 68,
+      "version": "7",
+      "when": 1788500600000,
+      "tag": "0067_merchant_profiles",
+      "breakpoints": true
     }
   ]
 }
