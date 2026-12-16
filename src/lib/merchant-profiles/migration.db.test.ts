@@ -64,7 +64,7 @@ async function addApp(
   sql: Sql,
   app: string,
   owner: string,
-  config?: { account: string | null; livemode: boolean; taxId?: string; supplier?: string },
+  config?: { account: string | null; livemode: boolean; taxId?: string; supplier?: string; syncedAt?: string },
 ): Promise<void> {
   await sql`INSERT INTO users ${sql({
     id: owner,
@@ -91,6 +91,7 @@ async function addApp(
       stripe_details_submitted: true,
       supplier_name: config.supplier ?? null,
       supplier_tax_id: config.taxId ?? null,
+      supplier_synced_at: config.syncedAt ?? null,
       created_at: "2026-01-01",
       updated_at: "2026-01-01",
     })}`;
@@ -132,11 +133,17 @@ test("0067 gives every account one profile and every app a link for each plane i
   });
   await park(sql, "both", "acct_both_live", true);
   await park(sql, "both", "acct_both_sandbox", false);
-  await addApp(sql, "shared_1", "cat", { account: "acct_shared", livemode: true });
+  await addApp(sql, "shared_1", "cat", {
+    account: "acct_shared",
+    livemode: true,
+    supplier: "Old name",
+    syncedAt: "2026-01-01",
+  });
   await addApp(sql, "shared_2", "cat", {
     account: "acct_shared",
     livemode: true,
     supplier: "Cat LLC",
+    syncedAt: "2026-02-01",
     taxId: "DE2",
   });
   // The parked copy disagrees with the account the app uses.
@@ -169,14 +176,14 @@ test("0067 gives every account one profile and every app a link for each plane i
       // Stripe's details describe the live account; the typed tax id was shared.
       ["acct_both_sandbox", "bob", "Name of both", false, null, "DE1"],
       ["acct_parked", "ann", "Name of parked_only", false, null, null],
-      ["acct_shared", "cat", "Name of shared_1", true, null, "DE2"],
+      ["acct_shared", "cat", "Name of shared_2", true, "Cat LLC", "DE2"],
       // Still the owner's, with no app on it.
       ["acct_stale", "dan", "Name of mismatch", false, null, null],
       ["acct_used", "dan", "Name of mismatch", true, null, null],
     ],
   );
 
-  // Apps on one account now agree with its profile.
+  // Apps on one account now agree: on the copy last read from Stripe.
   const shared = await sql`
     SELECT c.client_id AS app, c.supplier_tax_id AS tax, c.supplier_name AS supplier,
       l.stripe_charges_enabled AS charges
@@ -186,8 +193,8 @@ test("0067 gives every account one profile and every app a link for each plane i
   assert.deepEqual(
     shared.map((row) => Object.values(row)),
     [
-      ["shared_1", "DE2", null, true],
-      ["shared_2", "DE2", null, true],
+      ["shared_1", "DE2", "Cat LLC", true],
+      ["shared_2", "DE2", "Cat LLC", true],
     ],
   );
 

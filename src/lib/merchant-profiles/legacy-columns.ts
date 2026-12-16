@@ -123,14 +123,21 @@ function legacyAccount(app: OwnerApp, livemode: boolean) {
   if (!row || !accountId) {
     return null;
   }
+  const profile =
+    linked?.profile?.stripeConnectedAccountId === accountId
+      ? linked.profile
+      : null;
   return {
     app,
     accountId,
     livemode,
-    profile: linked?.profile ?? null,
+    /** Null when the app is not linked to this account's profile. */
+    profile,
     updatedAt: row.updatedAt,
     values: {
       ...accountColumns(row),
+      // Connecting OpenMeter's Stripe app writes this column too.
+      connectedAt: profile?.connectedAt ?? row.connectedAt,
       ...(active
         ? {
             // Older code blanks these on a plane switch, until it has read Stripe.
@@ -160,12 +167,10 @@ export async function takeInLegacyWrites(
       (account) => account ?? [],
     ),
   );
-  const isLinked = ({ profile, accountId }: LegacyAccount) =>
-    profile?.stripeConnectedAccountId === accountId;
 
   // Oldest first, so the latest of several differing copies wins.
   const changed = stored
-    .filter((account) => isLinked(account) && !holds(account.profile ?? {}, account.values))
+    .filter(({ profile, values }) => profile && !holds(profile, values))
     .sort((a, b) => a.updatedAt.localeCompare(b.updatedAt));
   for (const { accountId, values } of changed) {
     await tx
@@ -175,7 +180,7 @@ export async function takeInLegacyWrites(
   }
 
   const unusable: string[] = [];
-  for (const account of stored.filter((item) => !isLinked(item))) {
+  for (const account of stored.filter(({ profile }) => !profile)) {
     const { app } = account;
     const profile = await findOrCreateProfile(
       tx,
