@@ -182,10 +182,18 @@ function legacyAccount(app: OwnerApp, livemode: boolean) {
     linked?.profile?.stripeConnectedAccountId === accountId
       ? linked.profile
       : null;
+  /** What older code last read from Stripe. */
+  const fromStripe = {
+    stripeChargesEnabled: row.stripeChargesEnabled,
+    stripePayoutsEnabled: row.stripePayoutsEnabled,
+    stripeDetailsSubmitted: row.stripeDetailsSubmitted,
+    ...(active ? syncedSupplier(app) : {}),
+  };
   return {
     app,
     accountId,
     livemode,
+    fromStripe,
     /** Null when the app is not linked to this account's profile. */
     profile,
     updatedAt: row.updatedAt,
@@ -193,7 +201,7 @@ function legacyAccount(app: OwnerApp, livemode: boolean) {
       ...accountColumns(row),
       // Connecting OpenMeter's Stripe app writes this column too.
       connectedAt: profile?.connectedAt ?? row.connectedAt,
-      ...(active ? syncedSupplier(app) : {}),
+      ...fromStripe,
       // One typed while the app has no account is for the next one it gets.
       ...(active || (!profile && !accountIdOf(config)) ? typedTaxId(app) : {}),
     },
@@ -207,13 +215,7 @@ type LegacyAccount = NonNullable<ReturnType<typeof legacyAccount>>;
  * whether Stripe lets it charge. Only yes when they all say so: the next refresh
  * corrects a wrong no, while a wrong yes takes payments on a restricted account.
  */
-function agreedFlags(account: LegacyAccount, stored: LegacyAccount[]) {
-  const copies = stored.filter(
-    ({ accountId, livemode, profile }) =>
-      accountId === account.accountId &&
-      livemode === account.livemode &&
-      profile?.id === account.profile?.id,
-  );
+function agreedFlags(copies: { values: LegacyAccount["fromStripe"] }[]) {
   return {
     stripeChargesEnabled: copies.every((c) => c.values.stripeChargesEnabled),
     stripePayoutsEnabled: copies.every((c) => c.values.stripePayoutsEnabled),
@@ -222,7 +224,7 @@ function agreedFlags(account: LegacyAccount, stored: LegacyAccount[]) {
 }
 
 /**
- * Give each account older code stored a profile and a link, and bring linked
+ * Give each account older code stored a profile and a link, and bring the
  * profiles up to date with what it wrote. Returns the apps whose active account
  * is not this owner's to use.
  */
@@ -231,30 +233,50 @@ export async function takeInLegacyWrites(
   ownerId: string,
 ): Promise<string[]> {
   const apps = await loadOwnerApps(tx, ownerId);
-  const copies = apps.flatMap((app) =>
+  const accounts = apps.flatMap((app) =>
     [legacyAccount(app, true), legacyAccount(app, false)].flatMap(
       (account) => account ?? [],
     ),
   );
-  const stored = copies.map((account) => ({
-    ...account,
-    values: { ...account.values, ...agreedFlags(account, copies) },
-  }));
+
+  const unusable: string[] = [];
+  const copies: {
+    profile: MerchantProfile;
+    values: LegacyAccount["fromStripe"];
+    updatedAt: string;
+  }[] = [];
+  for (const account of accounts) {
+    const { app, profile: linked, updatedAt } = account;
+    if (linked) {
+      copies.push({ profile: linked, values: account.values, updatedAt });
+      continue;
+    }
+    const profile = await findOrCreateProfile(
+      tx,
+      { ownerId, label: app.name },
+      account,
+      account.values,
+    );
+    if (profile) {
+      await setAppProfile(tx, app.id, profile);
+      copies.push({ profile, values: account.fromStripe, updatedAt });
+    } else if (account.livemode === app.config.stripeLivemode) {
+      unusable.push(app.id);
+    }
+  }
 
   // Only the fields each app's copy changed, as apps on one account can each
   // have changed others. Oldest first, so the latest change to a field wins.
-  const changed = stored
-    .flatMap(({ profile, values, updatedAt }) =>
-      profile && !holds(profile, values)
-        ? { profileId: profile.id, values: differing(profile, values), updatedAt }
-        : [],
-    )
-    .sort((a, b) => a.updatedAt.localeCompare(b.updatedAt));
-  for (const { profileId, values } of changed) {
-    await tx
-      .update(merchantProfiles)
-      .set({ ...values, updatedAt: new Date().toISOString() })
-      .where(eq(merchantProfiles.id, profileId));
+  copies.sort((a, b) => a.updatedAt.localeCompare(b.updatedAt));
+  for (const { profile, values } of copies) {
+    const flags = agreedFlags(copies.filter((c) => c.profile.id === profile.id));
+    const changed = differing(profile, { ...values, ...flags });
+    if (Object.keys(changed).length > 0) {
+      await tx
+        .update(merchantProfiles)
+        .set({ ...changed, updatedAt: new Date().toISOString() })
+        .where(eq(merchantProfiles.id, profile.id));
+    }
   }
 
   for (const app of apps) {
@@ -264,22 +286,6 @@ export async function takeInLegacyWrites(
         .update(appBillingConfig)
         .set({ ...NO_MERCHANT, ...typedTaxId(app) })
         .where(eq(appBillingConfig.clientId, app.id));
-    }
-  }
-
-  const unusable: string[] = [];
-  for (const account of stored.filter(({ profile }) => !profile)) {
-    const { app } = account;
-    const profile = await findOrCreateProfile(
-      tx,
-      { ownerId, label: app.name },
-      account,
-      account.values,
-    );
-    if (profile) {
-      await setAppProfile(tx, app.id, profile);
-    } else if (account.livemode === app.config.stripeLivemode) {
-      unusable.push(app.id);
     }
   }
   return unusable;

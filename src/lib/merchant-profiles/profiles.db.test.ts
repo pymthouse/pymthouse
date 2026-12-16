@@ -381,6 +381,32 @@ test("apps that disagree on an account's readiness do not undo a restriction", a
   assert.equal((await getAppMerchantAccount(one))?.chargesEnabled, false);
 });
 
+test("an account older code connected again brings what Stripe says now", async (t) => {
+  const { one, account } = await seedTwoApps(t);
+  mockStripe(t, GERMAN_SELLER);
+  await link(one, account("live"), true);
+  await syncConnectedAccountFlags(one, account("live"), true);
+  assert.equal((await getAppMerchantAccount(one))?.chargesEnabled, true);
+  // Stripe restricts the account while it is disconnected.
+  await db
+    .delete(appStripeConnectAccounts)
+    .where(eq(appStripeConnectAccounts.clientId, one));
+  await upsertAppBillingConfig(one, {
+    stripeConnectedAccountId: account("live"),
+    stripeChargesEnabled: false,
+    supplierName: "New Name GmbH",
+    supplierSyncedAt: "2026-12-16T00:00:00.000Z",
+  });
+
+  await setAppSupplierTaxId({ clientId: one, taxId: "DE1" });
+
+  const profile = await getProfileByAccount(account("live"));
+  assert.equal(profile?.stripeChargesEnabled, false);
+  assert.equal(profile?.supplierName, "New Name GmbH");
+  assert.equal(profile?.stripeOnboardingMethod, "account_link");
+  assert.equal((await getAppMerchantAccount(one))?.chargesEnabled, false);
+});
+
 test("an account older code put in another's place does not get its seller", async (t) => {
   const { one, account } = await seedTwoApps(t);
   mockStripe(t, GERMAN_SELLER);
