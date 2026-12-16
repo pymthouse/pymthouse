@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { and, eq } from "drizzle-orm";
 import { v4 as uuidv4 } from "uuid";
-import { authenticateAppClient, authenticateRequestAsync, hasScope } from "@/lib/auth";
+import { authenticateAppClient, authenticateRequestOutcome, hasScope } from "@/lib/auth";
 import { db } from "@/db/index";
 import { appUsers } from "@/db/schema";
 import {
@@ -15,7 +15,16 @@ import { runActivationGate } from "@/lib/activation/app-activation";
 import { activationErrorResponse } from "@/lib/activation/problem";
 import { parseAppUserStatus, type AppUserStatus } from "@/lib/billing/app-user-status";
 import { provisionAppUserBilling } from "@/lib/billing/provision-app-user";
+import { BEARER_CHALLENGE } from "@/lib/oidc/resource-server";
 import { sanitizeForLog } from "@/lib/sanitize-for-log";
+
+/** RFC 6750 §3.1: every 401 on a bearer-protected surface carries the challenge. */
+function unauthorizedResponse() {
+  return NextResponse.json({ error: "Unauthorized" }, {
+    status: 401,
+    headers: { "WWW-Authenticate": BEARER_CHALLENGE },
+  });
+}
 
 async function canAccessUsers(request: NextRequest, clientId: string, requiredScope: string) {
   const app = await getProviderApp(clientId);
@@ -28,9 +37,12 @@ async function canAccessUsers(request: NextRequest, clientId: string, requiredSc
     return { app: providerAuth.app, actorUserId: providerAuth.userId, clientId: providerAuth.app.id };
   }
 
-  const bearer = await authenticateRequestAsync(request);
-  if (bearer?.appId === clientId && hasScope(bearer.scopes, requiredScope)) {
-    return { app, actorUserId: bearer.userId, clientId: app.id };
+  const outcome = await authenticateRequestOutcome(request);
+  if (outcome?.status === "valid") {
+    const bearer = outcome.auth;
+    if (bearer.appId === clientId && hasScope(bearer.scopes, requiredScope)) {
+      return { app, actorUserId: bearer.userId, clientId: app.id };
+    }
   }
 
   const clientAuth = await authenticateAppClient(request);
@@ -69,7 +81,7 @@ export async function GET(
   const { id: clientId } = await params;
   const access = await canAccessUsers(request, clientId, "users:read");
   if (!access) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    return unauthorizedResponse();
   }
 
   const users = await db.select().from(appUsers).where(eq(appUsers.clientId, access.app.id));
@@ -206,7 +218,7 @@ export async function POST(
 
   const access = await canAccessUsers(request, clientId, "users:write");
   if (!access) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    return unauthorizedResponse();
   }
 
   let body: Record<string, unknown>;
@@ -292,7 +304,7 @@ export async function PUT(
 
   const access = await canAccessUsers(request, clientId, "users:write");
   if (!access) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    return unauthorizedResponse();
   }
 
   let body: Record<string, unknown>;
@@ -375,7 +387,7 @@ export async function DELETE(
 
   const access = await canAccessUsers(request, clientId, "users:write");
   if (!access) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    return unauthorizedResponse();
   }
 
   const { searchParams } = new URL(request.url);

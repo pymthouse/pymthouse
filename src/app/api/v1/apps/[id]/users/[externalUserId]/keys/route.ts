@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { and, eq } from "drizzle-orm";
-import { authenticateAppClient, authenticateRequestAsync, hasScope } from "@/lib/auth";
+import { authenticateAppClient, authenticateRequestOutcome, hasScope } from "@/lib/auth";
 import { db } from "@/db/index";
 import { appUsers } from "@/db/schema";
 import {
@@ -18,6 +18,15 @@ import {
 } from "@/lib/app-api-keys";
 import { createLivepeerPythonSdkToken } from "@/lib/livepeer-python-sdk-token";
 import { getClientSignerApiUrl } from "@/lib/signer-proxy";
+import { BEARER_CHALLENGE } from "@/lib/oidc/resource-server";
+
+/** RFC 6750 §3.1: every 401 on a bearer-protected surface carries the challenge. */
+function unauthorizedResponse() {
+  return NextResponse.json({ error: "Unauthorized" }, {
+    status: 401,
+    headers: { "WWW-Authenticate": BEARER_CHALLENGE },
+  });
+}
 
 async function canAccessUserKeys(request: NextRequest, clientId: string) {
   const app = await getProviderApp(clientId);
@@ -34,9 +43,12 @@ async function canAccessUserKeys(request: NextRequest, clientId: string) {
     };
   }
 
-  const bearer = await authenticateRequestAsync(request);
-  if (bearer?.appId === clientId && hasScope(bearer.scopes, "users:write")) {
-    return { app, actorUserId: bearer.userId, canEdit: true };
+  const outcome = await authenticateRequestOutcome(request);
+  if (outcome?.status === "valid") {
+    const bearer = outcome.auth;
+    if (bearer.appId === clientId && hasScope(bearer.scopes, "users:write")) {
+      return { app, actorUserId: bearer.userId, canEdit: true };
+    }
   }
 
   const clientAuth = await authenticateAppClient(request);
@@ -69,7 +81,7 @@ export async function GET(
   const externalUserId = decodeURIComponent(rawExternalUserId);
   const access = await canAccessUserKeys(request, clientId);
   if (!access) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    return unauthorizedResponse();
   }
 
   const appUser = await resolveAppUser(access.app.id, externalUserId);
@@ -97,7 +109,7 @@ export async function POST(
   const externalUserId = decodeURIComponent(rawExternalUserId);
   const access = await canAccessUserKeys(request, clientId);
   if (!access) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    return unauthorizedResponse();
   }
   if (!access.canEdit) {
     return appEditForbiddenResponse();
@@ -167,7 +179,7 @@ export async function DELETE(
   const externalUserId = decodeURIComponent(rawExternalUserId);
   const access = await canAccessUserKeys(request, clientId);
   if (!access) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    return unauthorizedResponse();
   }
   if (!access.canEdit) {
     return appEditForbiddenResponse();

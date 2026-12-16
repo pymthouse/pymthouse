@@ -1,0 +1,307 @@
+/**
+ * The one OAuth 2.0 resource-server verifier for the Builder, billing and
+ * end-user API surfaces (docs/adr-resource-server.md).
+ *
+ * Every bearer credential presented to those surfaces — `pmth_*` session
+ * tokens, JWT access tokens, opaque node-oidc-provider access tokens — is
+ * verified here and nowhere else. Route guards and auth helpers delegate to
+ * this module; no route imports `jose` or verifies a token itself (enforced
+ * by src/test/resource-server-structure.test.ts).
+ *
+ * JWT rules mirror the builder-core resource server this platform
+ * interoperates with (`livepeer_builder/adapters/jwt.py`): RFC 9068
+ * `typ: at+jwt` only (an ID token is not an API credential), RS256 against
+ * the local JWKS, `iss` and `aud` checks, required `exp`/`iat`/`jti`, a
+ * lifetime cap, and a sender-constrained (`cnf`) token is refused rather
+ * than accepted unverified.
+ *
+ * Outcomes are distinct so routes can answer correctly: a bad credential is
+ * `invalid` (401 + `WWW-Authenticate`), an unreachable key source or token
+ * store is `unavailable` (503 — never 401), matching builder-core's
+ * `IdentityUnavailable` rule.
+ */
+
+import * as jose from "jose";
+
+import { getBuilderApiResource, getCanonicalIssuer } from "@/lib/oidc/issuer-urls";
+import { getPublicJWKS } from "@/lib/oidc/jwks";
+import { validateBearerToken } from "@/lib/auth";
+
+/** RFC 9068 access token `typ`. An ID token (`JWT`) is not an API credential. */
+const ACCESS_TOKEN_TYPES = new Set(["at+jwt", "application/at+jwt"]);
+/** Only asymmetric RS256 over the local JWKS; never a shared secret. */
+const ALLOWED_ALGORITHMS = ["RS256"] as const;
+const DEFAULT_MAX_LIFETIME_SECONDS = 3600;
+
+export type ResourceServerOutcome =
+  | { status: "valid"; auth: ResourceServerAuth; payload?: jose.JWTPayload }
+  | { status: "invalid"; reason: string }
+  | { status: "unavailable"; reason: string };
+
+export type ResourceServerAuth = {
+  /** `sub` for JWT/OIDC credentials; the account id for opaque tokens; null for `pmth_` sessions. */
+  userId: string | null;
+  endUserId: string | null;
+  /** Public `app_…` client id (`client_id`/`azp` claim, or the OIDC client). */
+  appId: string | null;
+  /** `jti` for JWT/OIDC credentials; the session id for `pmth_` keys. */
+  sessionId: string;
+  /** Space list normalized to commas, as `hasScope` expects. */
+  scopes: string;
+  tokenHash: string;
+  /** `session` = `pmth_` row; `oidc` = issuer JWT or opaque access token. */
+  source: "session" | "oidc";
+};
+
+/** The RFC 6750 challenge every 401 on these surfaces carries. */
+export const BEARER_CHALLENGE = 'Bearer realm="pymthouse"';
+
+function maxLifetimeSeconds(): number {
+  const raw = Number(process.env.RESOURCE_SERVER_MAX_TOKEN_LIFETIME_S);
+  if (!Number.isFinite(raw) || raw <= 0) return DEFAULT_MAX_LIFETIME_SECONDS;
+  return raw;
+}
+
+/**
+ * The audience(s) a JWT presented to these surfaces must name: the canonical
+ * issuer during the migration window, and the Builder/payments resource
+ * identifier (`BUILDER_API_RESOURCE`, phase 2) once a token is minted for it.
+ */
+export function allowedAudiences(): string[] {
+  const audiences = [getCanonicalIssuer()];
+  const resource = getBuilderApiResource();
+  if (!audiences.includes(resource)) {
+    audiences.push(resource);
+  }
+  return audiences;
+}
+
+/**
+ * Whether an issuer-audience token is still accepted on these surfaces.
+ * On during the migration window (phase 1 and the default of phase 2); the
+ * operator flips `RESOURCE_SERVER_ALLOW_ISSUER_AUD=0` at the agreed cutoff.
+ */
+export function issuerAudienceAllowed(): boolean {
+  const flag = process.env.RESOURCE_SERVER_ALLOW_ISSUER_AUD?.trim();
+  if (!flag) return true;
+  return !["0", "false", "off", "no"].includes(flag.toLowerCase());
+}
+
+function oidcScopesFromSpaceList(raw: string): string {
+  return raw.trim().replace(/\s+/g, ",");
+}
+
+function readScopes(payload: jose.JWTPayload): string {
+  const scope = typeof payload.scope === "string" ? payload.scope : "";
+  const scp = payload.scp;
+  const fromScp = Array.isArray(scp)
+    ? scp.filter((value): value is string => typeof value === "string").join(" ")
+    : typeof scp === "string"
+      ? scp
+      : "";
+  return oidcScopesFromSpaceList(scope || fromScp);
+}
+
+function describeJwtError(error: unknown): string {
+  if (error instanceof jose.errors.JWKSInvalid) return "the signing keys cannot be read";
+  if (error instanceof jose.errors.JWKSNoMatchingKey) return "the token's signing key is unknown";
+  if (error instanceof jose.errors.JWTExpired) return "the token has expired";
+  if (error instanceof jose.errors.JWTClaimValidationFailed) {
+    return `the token has an invalid claim: ${error.message}`;
+  }
+  if (error instanceof jose.errors.JWSSignatureVerificationFailed) {
+    return "the token's signature does not verify";
+  }
+  if (error instanceof jose.errors.JWTInvalid) return `invalid token: ${error.message}`;
+  return "invalid token";
+}
+
+/**
+ * Verify a JWT access token presented as an API credential. Never returns
+ * null for a bad token: verification failures are `{ status: "invalid" }`,
+ * and only a failure to read the key source is `{ status: "unavailable" }`.
+ *
+ * `jwksLoader` exists so tests can inject a key set without a database;
+ * production always uses the DB-backed {@link getPublicJWKS}.
+ */
+export async function verifyResourceServerJwt(
+  token: string,
+  jwksLoader: () => Promise<jose.JSONWebKeySet> = getPublicJWKS,
+): Promise<ResourceServerOutcome> {
+  let header: jose.ProtectedHeaderParameters;
+  try {
+    header = jose.decodeProtectedHeader(token);
+  } catch {
+    return { status: "invalid", reason: "the token's header is not readable" };
+  }
+  if (
+    !header.alg ||
+    !ALLOWED_ALGORITHMS.includes(header.alg as (typeof ALLOWED_ALGORITHMS)[number])
+  ) {
+    return {
+      status: "invalid",
+      reason: `the token's algorithm ${header.alg ?? "(none)"} is not allowed`,
+    };
+  }
+  const typ = header.typ;
+  if (!typ || !ACCESS_TOKEN_TYPES.has(typ.toLowerCase())) {
+    return {
+      status: "invalid",
+      reason: `the token type ${typ ?? "(none)"} is not an access token (at+jwt)`,
+    };
+  }
+
+  let payload: jose.JWTPayload;
+  try {
+    const issuer = getCanonicalIssuer();
+    const jwks = await jwksLoader();
+    const keySet = jose.createLocalJWKSet(jwks);
+    ({ payload } = await jose.jwtVerify(token, keySet, {
+      issuer,
+      // jose checks the token's aud against every entry; phase 2's resource
+      // audience joins the issuer during the migration window.
+      audience: allowedAudiences(),
+      algorithms: [...ALLOWED_ALGORITHMS],
+      typ: "at+jwt",
+      requiredClaims: ["exp", "iat", "iss", "aud", "jti"],
+    }));
+  } catch (error) {
+    if (error instanceof jose.errors.JWKSInvalid) {
+      return { status: "unavailable", reason: "the signing keys cannot be read" };
+    }
+    return { status: "invalid", reason: describeJwtError(error) };
+  }
+
+  const claims = payload as Record<string, unknown>;
+  if ("cnf" in claims) {
+    // Sender-constrained (RFC 8705 / 9449): fail closed, like builder-core.
+    return { status: "invalid", reason: "the token is sender-constrained (cnf)" };
+  }
+  const exp = payload.exp;
+  const iat = payload.iat;
+  if (typeof exp !== "number" || typeof iat !== "number") {
+    return { status: "invalid", reason: "the token's exp and iat must be numbers" };
+  }
+  if (exp - iat > maxLifetimeSeconds()) {
+    return {
+      status: "invalid",
+      reason: `the token's lifetime of ${exp - iat}s is longer than ${maxLifetimeSeconds()}s`,
+    };
+  }
+  if (!issuerAudienceAllowed()) {
+    const resource = getBuilderApiResource();
+    const issuer = getCanonicalIssuer();
+    const aud = payload.aud;
+    const names = Array.isArray(aud) ? aud : [aud];
+    // After the window a token must name the Builder/payments resource. When
+    // that identifier is still the issuer (the default), every issuer-audience
+    // token names it and passes; a distinct identifier refuses the rest.
+    if (resource !== issuer && !names.includes(resource)) {
+      return {
+        status: "invalid",
+        reason: "the token's audience is not the Builder/payments API resource",
+      };
+    }
+  }
+
+  return {
+    status: "valid",
+    payload,
+    auth: {
+      userId: typeof payload.sub === "string" ? payload.sub : null,
+      endUserId: null,
+      appId:
+        typeof payload.client_id === "string"
+          ? payload.client_id
+          : typeof claims.azp === "string"
+            ? claims.azp
+            : null,
+      sessionId: typeof payload.jti === "string" ? payload.jti : `jwt_${Date.now()}`,
+      scopes: readScopes(payload),
+      tokenHash: "",
+      source: "oidc",
+    },
+  };
+}
+
+/**
+ * Opaque node-oidc-provider access tokens (the jti-shaped bearer, stored in
+ * `oidc_payloads`). Folded in from the old `authenticateOpaqueOidcAccessToken`.
+ */
+export async function verifyOpaqueOidcAccessToken(
+  token: string,
+): Promise<ResourceServerOutcome> {
+  if (token.includes(".")) {
+    return { status: "invalid", reason: "not an opaque access token" };
+  }
+  try {
+    const { getProvider } = await import("@/lib/oidc/provider");
+    const provider = await getProvider();
+    const accessToken = await provider.AccessToken.find(token);
+    if (!accessToken) {
+      return { status: "invalid", reason: "the opaque access token is not known" };
+    }
+    const accountId =
+      typeof accessToken.accountId === "string" ? accessToken.accountId : null;
+    const scope = typeof accessToken.scope === "string" ? accessToken.scope : "";
+    const clientId =
+      typeof accessToken.clientId === "string" ? accessToken.clientId : null;
+    const jti = typeof accessToken.jti === "string" ? accessToken.jti : token;
+    return {
+      status: "valid",
+      auth: {
+        userId: accountId,
+        endUserId: null,
+        appId: clientId,
+        sessionId: jti,
+        scopes: oidcScopesFromSpaceList(scope),
+        tokenHash: "",
+        source: "oidc",
+      },
+    };
+  } catch (error) {
+    return {
+      status: "unavailable",
+      reason: `the token store could not be read: ${error instanceof Error ? error.message : "unknown"}`,
+    };
+  }
+}
+
+/** Read the bearer credential of a request, or null when there is none. */
+export function readBearerToken(
+  request: Pick<Request, "headers">,
+): string | null {
+  const authHeader = request.headers.get("authorization");
+  if (!authHeader?.startsWith("Bearer ")) return null;
+  return authHeader.slice(7).trim() || null;
+}
+
+/**
+ * Verify any bearer credential presented to a resource surface: a `pmth_*`
+ * session token first, then a JWT or opaque OIDC access token. The outcome
+ * distinguishes a bad credential (`invalid`) from an unreachable key source
+ * or token store (`unavailable`); it never throws for a bad token.
+ */
+export async function verifyBearerCredential(
+  token: string,
+): Promise<ResourceServerOutcome> {
+  const session = await validateBearerToken(token);
+  if (session) {
+    return {
+      status: "valid",
+      auth: {
+        userId: session.userId,
+        endUserId: session.endUserId,
+        appId: session.appId,
+        sessionId: session.sessionId,
+        scopes: session.scopes,
+        tokenHash: session.tokenHash,
+        source: "session",
+      },
+    };
+  }
+  if (token.split(".").length === 3) {
+    return verifyResourceServerJwt(token);
+  }
+  return verifyOpaqueOidcAccessToken(token);
+}

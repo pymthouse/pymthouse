@@ -7,11 +7,13 @@ import { getAdminUser } from "@/lib/admin-auth";
 import {
   authenticateAppClient,
   authenticateRequest,
+  authenticateRequestOutcome,
   AuthError,
   hasScope,
   requireAuth,
   type AuthResult,
 } from "@/lib/auth";
+import { BEARER_CHALLENGE } from "@/lib/oidc/resource-server";
 import type { users } from "@/db/schema";
 
 export type PlatformUser = typeof users.$inferSelect;
@@ -41,9 +43,13 @@ export type AppClientContext = {
 };
 
 export function jsonUnauthorized(message = "Unauthorized"): GuardFailure {
+  // RFC 6750 §3.1: a 401 on a bearer-protected surface carries the challenge.
   return {
     ok: false,
-    response: NextResponse.json({ error: message }, { status: 401 }),
+    response: NextResponse.json({ error: message }, {
+      status: 401,
+      headers: { "WWW-Authenticate": BEARER_CHALLENGE },
+    }),
   };
 }
 
@@ -51,6 +57,22 @@ export function jsonForbidden(message = "Forbidden"): GuardFailure {
   return {
     ok: false,
     response: NextResponse.json({ error: message }, { status: 403 }),
+  };
+}
+
+/**
+ * 503 when the resource server could not read its key source or token store:
+ * a bad credential is never reported as unavailable, and an unavailable
+ * verification is never reported as a bad credential (builder-core's rule).
+ */
+export function jsonServiceUnavailable(reason: string): GuardFailure {
+  console.error("[resource-server] credential verification unavailable:", reason);
+  return {
+    ok: false,
+    response: NextResponse.json(
+      { error: "Service unavailable: identity provider could not be reached" },
+      { status: 503 },
+    ),
   };
 }
 
@@ -99,17 +121,21 @@ export async function requireBearerScope(
   request: NextRequest,
   requiredScope: string,
 ): Promise<GuardResult<BearerScopeContext>> {
-  try {
-    const auth = await requireAuth(request, requiredScope);
-    return { ok: true, context: { auth } };
-  } catch (error) {
-    if (error instanceof AuthError) {
-      return error.status === 403
-        ? jsonForbidden(error.message)
-        : jsonUnauthorized(error.message);
-    }
-    throw error;
+  const outcome = await authenticateRequestOutcome(request);
+  if (!outcome) {
+    return jsonUnauthorized("Unauthorized: missing bearer credential");
   }
+  if (outcome.status === "unavailable") {
+    return jsonServiceUnavailable(outcome.reason);
+  }
+  if (outcome.status === "invalid") {
+    return jsonUnauthorized("Unauthorized: invalid or expired token");
+  }
+  const auth = outcome.auth;
+  if (!hasScope(auth.scopes, requiredScope)) {
+    return jsonForbidden(`Forbidden: requires '${requiredScope}' scope`);
+  }
+  return { ok: true, context: { auth } };
 }
 
 export async function requireAppClient(

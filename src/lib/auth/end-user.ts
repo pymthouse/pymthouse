@@ -6,11 +6,11 @@ import {
 } from "@/lib/app-api-keys";
 import { db } from "@/db/index";
 import { appUsers, developerApps, oidcClients } from "@/db/schema";
-import { verifyAccessToken } from "@/lib/oidc/access-token-verify";
 import {
   resolveSubjectAccessToken,
   SubjectAccessTokenResolveError,
 } from "@/lib/oidc/resolve-subject-access-token";
+import { verifyResourceServerJwt } from "@/lib/oidc/resource-server";
 
 export type EndUserAuth = {
   publicClientId: string;
@@ -176,11 +176,11 @@ export async function authenticateEndUser(
     }
   }
 
-  const payload = await verifyAccessToken(token);
-  if (!payload) {
+  const verified = await verifyResourceServerJwt(token);
+  if (verified.status !== "valid" || !verified.payload) {
     return null;
   }
-  const rec = payload as Record<string, unknown>;
+  const rec = verified.payload as Record<string, unknown>;
 
   // Signer JWTs carry external_user_id / user_type=external_user with sub=external id.
   const signerResolved = await resolveSignerJwtEndUser(rec);
