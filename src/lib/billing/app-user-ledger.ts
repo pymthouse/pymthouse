@@ -35,7 +35,7 @@ import { resolveOpenMeterMeterClientId } from "@/lib/openmeter/meter-client-id";
 import { shouldUseKonnectRoutes } from "@/lib/openmeter/route-mode";
 import { getPlanDiscountUsdMicros } from "@/lib/openmeter/spendable-allowance";
 import { sanitizeForLog } from "@/lib/sanitize-for-log";
-import { listMerchantConnectInvoicesForAppUser } from "@/lib/stripe/merchant-connect";
+import { listMerchantConnectInvoicesForAppUser } from "@/lib/merchant-profiles/billing-history";
 
 const APP_USER_DAILY_USAGE_LOOKUP_BUDGET_MS = 3_000;
 

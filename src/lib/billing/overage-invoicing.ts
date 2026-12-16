@@ -26,7 +26,10 @@ import {
   getPrimaryOpenMeterSubscriptionForAppUser,
   resolveLocalPlanIdFromOpenMeterSubscription,
 } from "@/lib/openmeter/subscription-read";
-import { isMerchantConnectPaymentsReady } from "@/lib/stripe/merchant-connect";
+import {
+  getAppMerchantAccount,
+  isMerchantAccountReady,
+} from "@/lib/merchant-profiles/account";
 import { getProviderApp } from "@/lib/provider-apps";
 
 /** Pure mode matrix for overage unlock (unit-testable without I/O). */
@@ -137,7 +140,9 @@ export async function appUserAllowsOverageInvoicing(input: {
     isOwner: false,
     billingMode: "merchant",
     ownerAllowsOverage: false,
-    merchantConnectReady: isMerchantConnectPaymentsReady(billingConfig),
+    merchantConnectReady: isMerchantAccountReady(
+      await getAppMerchantAccount(appId),
+    ),
     merchantChargeable: chargeable,
     merchantHasOverageCapablePlan: hasPlan,
   });

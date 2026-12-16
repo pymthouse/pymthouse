@@ -17,10 +17,10 @@ import { getAppBillingConfig } from "@/lib/openmeter/billing-profiles";
 import { ensureOpenMeterCustomer } from "@/lib/openmeter/customers";
 import { createConnectedCheckoutSession } from "@/lib/stripe/connect-accounts";
 import {
-  appStripeLivemode,
-  ensureMerchantOwnedStripeCustomer,
-  isMerchantConnectPaymentsReady,
-} from "@/lib/stripe/merchant-connect";
+  getAppMerchantAccount,
+  isMerchantAccountReady,
+} from "@/lib/merchant-profiles/account";
+import { ensureMerchantOwnedStripeCustomer } from "@/lib/merchant-profiles/customers";
 import {
   resolveTopUpReturnUrl,
   TOP_UP_MAX_USD_MICROS,
@@ -60,12 +60,14 @@ export async function createMerchantEndUserTopUpCheckoutSession(input: {
     throw new Error("amountUsdMicros must be a whole-cent amount");
   }
 
-  const config = await getAppBillingConfig(appId);
-  if (!isMerchantConnectPaymentsReady(config)) {
+  const [config, account] = await Promise.all([
+    getAppBillingConfig(appId),
+    getAppMerchantAccount(appId),
+  ]);
+  if (!isMerchantAccountReady(account)) {
     throw new Error("Merchant Stripe Connect is not ready to accept payments");
   }
-  const accountId = config.stripeConnectedAccountId.trim();
-  const livemode = appStripeLivemode(config);
+  const { accountId, livemode } = account;
   // Pin the credit authority (and, for M4 apps, the registered allocation)
   // before touching Stripe; an unrouted M4 end user is refused here.
   const creditRouting = await prepaidPaymentMetadata({
@@ -123,7 +125,7 @@ export async function createMerchantEndUserTopUpCheckoutSession(input: {
     amountCents,
     currency: "usd",
     productName: "PymtHouse prepaid credits",
-    applicationFeeBps: config.applicationFeeBps ?? 0,
+    applicationFeeBps: config?.applicationFeeBps ?? 0,
     livemode,
     metadata: {
       [TOP_UP_METADATA_FLAG]: "1",

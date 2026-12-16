@@ -7,6 +7,10 @@
  * export route fields (`POST`, `runtime`, …) — a test seam exported from
  * `route.ts` fails `next build`'s route type check.
  */
+import {
+  getAppMerchantAccount,
+  resolveMerchantConnectAccountPlane,
+} from "@/lib/merchant-profiles/account";
 import { getAppBillingConfig } from "@/lib/openmeter/billing-profiles";
 import { listOwnedPublicClientIds } from "@/lib/openmeter/customers";
 import { getProviderApp } from "@/lib/provider-apps";
@@ -152,12 +156,9 @@ async function merchantConnectedAccountMatches(
     return false;
   }
   if (activePlaneOnly) {
-    const config = await getAppBillingConfig(app.id);
-    return config?.stripeConnectedAccountId?.trim() === accountId;
+    const account = await getAppMerchantAccount(app.id);
+    return account?.accountId === accountId;
   }
-  const { resolveMerchantConnectAccountPlane } = await import(
-    "@/lib/stripe/merchant-connect"
-  );
   const plane = await resolveMerchantConnectAccountPlane(app.id, accountId);
   return plane != null;
 }

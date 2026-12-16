@@ -11,9 +11,9 @@ import { handleClearinghousePrepaidEvent } from "@/lib/stripe/clearinghouse-prep
 import {
   appActiveLivemodeMatchesWebhookPlane,
   appLivemodeMatchesWebhookPlane,
-  applyConnectedAccountWebhookUpdate,
-  findAppUserStripeCustomerByStripeId,
-} from "@/lib/stripe/merchant-connect";
+} from "@/lib/merchant-profiles/account";
+import { applyConnectedAccountWebhookUpdate } from "@/lib/merchant-profiles/account-flags";
+import { findAppUserStripeCustomerByStripeId } from "@/lib/merchant-profiles/customers";
 import {
   merchantActiveConnectedAccountMatches,
   merchantTopUpAccountMatches,

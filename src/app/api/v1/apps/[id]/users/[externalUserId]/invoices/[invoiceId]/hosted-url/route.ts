@@ -13,7 +13,7 @@ import { getAppBillingConfig } from "@/lib/openmeter/billing-profiles";
 import { appUserPaymentMethodRequiresMerchantConnect } from "@/lib/openmeter/app-user-payment-method";
 import { getAppUserInvoice } from "@/lib/openmeter/invoices";
 import { retrievePlatformInvoiceLinks } from "@/lib/stripe/connect-accounts";
-import { getMerchantConnectInvoiceLinksForAppUser } from "@/lib/stripe/merchant-connect";
+import { getMerchantConnectInvoiceLinksForAppUser } from "@/lib/merchant-profiles/billing-history";
 
 /**
  * GET /api/v1/apps/{clientId}/users/{externalUserId}/invoices/{invoiceId}/hosted-url

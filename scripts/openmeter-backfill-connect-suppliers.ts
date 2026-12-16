@@ -18,6 +18,7 @@ async function main() {
     .select({
       clientId: appBillingConfig.clientId,
       accountId: appBillingConfig.stripeConnectedAccountId,
+      livemode: appBillingConfig.stripeLivemode,
     })
     .from(appBillingConfig)
     .where(isNotNull(appBillingConfig.stripeConnectedAccountId));
@@ -38,6 +39,7 @@ async function main() {
       const result = await syncTenantSupplierFromConnect({
         clientId: row.clientId,
         accountId,
+        livemode: row.livemode,
       });
       console.log(
         `${row.clientId}: ${result.status} gaps=${result.gaps.join(",") || "none"}`,

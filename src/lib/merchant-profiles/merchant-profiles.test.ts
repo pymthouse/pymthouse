@@ -3,17 +3,21 @@ import assert from "node:assert/strict";
 import {
   buildPendingUsageBillingHistoryItem,
   centsToUsdMicros,
-  connectPaymentsOnlyEnabled,
   friendlyPaymentFailureMessage,
   hasOpenOrDraftInvoice,
-  isMerchantConnectPaymentsReady,
-  merchantConnectOnboardingLivemode,
-  resolveStartMerchantConnectLivemode,
-  shouldWriteActiveConnectFlags,
   stripePaymentMethodBrandLabel,
   sumPaidInvoiceCentsSince,
   sumSucceededStandalonePaymentCentsSince,
-} from "./merchant-connect";
+} from "@/lib/merchant-profiles/billing-history";
+import {
+  connectPaymentsOnlyEnabled,
+  isMerchantAccountReady,
+} from "@/lib/merchant-profiles/account";
+import {
+  merchantConnectOnboardingLivemode,
+  resolveStartMerchantConnectLivemode,
+} from "@/lib/merchant-profiles/onboarding";
+import { shouldWriteActiveConnectFlags } from "@/lib/merchant-profiles/account-flags";
 
 test("shouldWriteActiveConnectFlags refuses a parked plane after switch", () => {
   assert.equal(
@@ -244,39 +248,25 @@ test("centsToUsdMicros converts without floating point drift", () => {
   assert.equal(centsToUsdMicros(-5), 0n);
 });
 
-test("isMerchantConnectPaymentsReady requires account, charges, and details", () => {
-  assert.equal(isMerchantConnectPaymentsReady(null), false);
+test("isMerchantAccountReady requires charges and submitted details", () => {
+  const account = {
+    accountId: "acct_1",
+    livemode: true,
+    onboardingMethod: "account_link",
+    chargesEnabled: true,
+    payoutsEnabled: false,
+    detailsSubmitted: true,
+    connectedAt: null,
+  };
+  assert.equal(isMerchantAccountReady(null), false);
+  assert.equal(isMerchantAccountReady(account), true);
   assert.equal(
-    isMerchantConnectPaymentsReady({
-      stripeConnectedAccountId: "acct_1",
-      stripeChargesEnabled: false,
-      stripeDetailsSubmitted: true,
-    } as never),
+    isMerchantAccountReady({ ...account, chargesEnabled: false }),
     false,
   );
   assert.equal(
-    isMerchantConnectPaymentsReady({
-      stripeConnectedAccountId: "  ",
-      stripeChargesEnabled: true,
-      stripeDetailsSubmitted: true,
-    } as never),
+    isMerchantAccountReady({ ...account, detailsSubmitted: false }),
     false,
-  );
-  assert.equal(
-    isMerchantConnectPaymentsReady({
-      stripeConnectedAccountId: "acct_1",
-      stripeChargesEnabled: true,
-      stripeDetailsSubmitted: false,
-    } as never),
-    false,
-  );
-  assert.equal(
-    isMerchantConnectPaymentsReady({
-      stripeConnectedAccountId: "acct_1",
-      stripeChargesEnabled: true,
-      stripeDetailsSubmitted: true,
-    } as never),
-    true,
   );
 });
 
@@ -293,13 +283,13 @@ test("connectPaymentsOnlyEnabled honors env override and config flag", (t) => {
   delete process.env.STRIPE_CONNECT_PAYMENTS_ONLY;
   assert.equal(connectPaymentsOnlyEnabled(null), false);
   assert.equal(
-    connectPaymentsOnlyEnabled({ connectPaymentsOnly: true } as never),
+    connectPaymentsOnlyEnabled({ connectPaymentsOnly: true }),
     true,
   );
 
   process.env.STRIPE_CONNECT_PAYMENTS_ONLY = "1";
   assert.equal(
-    connectPaymentsOnlyEnabled({ connectPaymentsOnly: false } as never),
+    connectPaymentsOnlyEnabled({ connectPaymentsOnly: false }),
     true,
   );
 });

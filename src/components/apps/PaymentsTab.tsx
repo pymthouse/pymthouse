@@ -237,7 +237,7 @@ function thresholdMicrosForPreview(display: string): string | null {
 
 function connectUiFlags(status: StripeStatus | null) {
   const hasAccount = Boolean(status?.stripeConnectedAccountId?.trim());
-  // Match backend isConnectReady: charges + details submitted.
+  // Match backend isMerchantAccountReady: charges + details submitted.
   const merchantReady =
     hasAccount &&
     Boolean(status?.stripeChargesEnabled) &&

@@ -35,9 +35,10 @@ import {
   appActiveLivemodeMatchesWebhookPlane,
   appStripeLivemode,
   connectPaymentsOnlyEnabled,
-  getAppUserStripeCustomer,
-  isMerchantConnectPaymentsReady,
-} from "@/lib/stripe/merchant-connect";
+  getAppMerchantAccount,
+  isMerchantAccountReady,
+} from "@/lib/merchant-profiles/account";
+import { getAppUserStripeCustomer } from "@/lib/merchant-profiles/customers";
 import { resolveStripePlatformSecretKeyOrNull } from "@/lib/stripe/connect-accounts";
 import { createOpenMeterStripeCheckoutSession } from "./stripe-checkout-session";
 import {
@@ -466,16 +467,12 @@ export async function listAppUserPaymentMethods(input: {
 
   const billingConfig = await getAppBillingConfig(clientId);
   if (appUserPaymentMethodRequiresMerchantConnect(billingConfig)) {
-    if (!isMerchantConnectPaymentsReady(billingConfig)) {
+    const account = await getAppMerchantAccount(clientId);
+    if (!isMerchantAccountReady(account)) {
       return [];
     }
-    const connectedAccountId =
-      billingConfig?.stripeConnectedAccountId?.trim() || "";
-    const livemode = appStripeLivemode(billingConfig);
+    const { accountId: connectedAccountId, livemode } = account;
     if (!resolveStripePlatformSecretKeyOrNull(livemode)) {
-      return [];
-    }
-    if (!connectedAccountId) {
       return [];
     }
     const merchantCustomer = await getAppUserStripeCustomer({
@@ -587,17 +584,14 @@ async function resolveAppUserStripeRefs(input: {
 }): Promise<AppUserStripeRefs | null> {
   const billingConfig = await getAppBillingConfig(input.clientId);
   if (appUserPaymentMethodRequiresMerchantConnect(billingConfig)) {
-    if (!isMerchantConnectPaymentsReady(billingConfig)) {
-      return null;
-    }
-    const stripeAccount = billingConfig?.stripeConnectedAccountId?.trim();
-    if (!stripeAccount) {
+    const account = await getAppMerchantAccount(input.clientId);
+    if (!isMerchantAccountReady(account)) {
       return null;
     }
     const merchantCustomer = await getAppUserStripeCustomer({
       clientId: input.clientId,
       externalUserId: input.externalUserId,
-      stripeConnectedAccountId: stripeAccount,
+      stripeConnectedAccountId: account.accountId,
     });
     if (!merchantCustomer?.stripeCustomerId?.trim()) {
       return null;
@@ -606,8 +600,8 @@ async function resolveAppUserStripeRefs(input: {
       customerId: null,
       stripeCustomerId: merchantCustomer.stripeCustomerId,
       konnectDefaultPaymentMethodId: null,
-      stripeAccount,
-      livemode: appStripeLivemode(billingConfig),
+      stripeAccount: account.accountId,
+      livemode: account.livemode,
     };
   }
 
@@ -733,7 +727,9 @@ export async function createAppUserPaymentMethodCheckout(input: {
   });
 
   const billingConfig = await getAppBillingConfig(clientId);
-  const merchantReady = isMerchantConnectPaymentsReady(billingConfig);
+  const merchantReady = isMerchantAccountReady(
+    await getAppMerchantAccount(clientId),
+  );
   if (
     !merchantReady &&
     appUserPaymentMethodRequiresMerchantConnect(billingConfig)

@@ -9,7 +9,7 @@ import { sanitizeForLog } from "@/lib/sanitize-for-log";
 import {
   startMerchantConnect,
   type MerchantConnectMode,
-} from "@/lib/stripe/merchant-connect";
+} from "@/lib/merchant-profiles/onboarding";
 import { merchantConnectOAuthErrorCode } from "@/lib/stripe/webhook";
 
 type ConnectBodyParse =

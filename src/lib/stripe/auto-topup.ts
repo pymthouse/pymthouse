@@ -30,9 +30,10 @@ import {
   legacyAutoTopUpGrantIdempotencyKey,
 } from "@/lib/stripe/legacy-auto-topup";
 import {
-  appStripeLivemode,
-  getAppUserStripeCustomer,
-} from "@/lib/stripe/merchant-connect";
+  getAppMerchantAccount,
+  type MerchantAccount,
+} from "@/lib/merchant-profiles/account";
+import { getAppUserStripeCustomer } from "@/lib/merchant-profiles/customers";
 import {
   parseTopUpAmountUsd,
   TOP_UP_MIN_USD_MICROS,
@@ -74,11 +75,12 @@ export type AutoTopUpRuntime = {
   }) => Promise<AutoTopUpPrefs>;
   getAppBillingConfig: (developerAppId: string) => Promise<{
     billingMode?: string | null;
-    stripeConnectedAccountId?: string | null;
     defaultCurrency?: string | null;
     applicationFeeBps?: number | null;
-    stripeLivemode?: boolean | null;
   } | null>;
+  getAppMerchantAccount: (
+    developerAppId: string,
+  ) => Promise<Pick<MerchantAccount, "accountId" | "livemode"> | null>;
   listAppUserPaymentMethods: (input: {
     clientId: string;
     externalUserId: string;
@@ -139,6 +141,8 @@ function autoTopUpRuntime(): AutoTopUpRuntime {
     getProviderApp,
     loadPrefs: loadAppUserAutoTopUpPrefs,
     getAppBillingConfig,
+    getAppMerchantAccount: (developerAppId) =>
+      getAppMerchantAccount(developerAppId),
     listAppUserPaymentMethods,
     getAppUserStripeCustomer,
     createConnectedOffSessionPaymentIntent,
@@ -273,11 +277,11 @@ async function executeEnabledAutoTopUp(input: {
   if (billingConfig?.billingMode !== "merchant") {
     return { status: "skipped", reason: "not_merchant" };
   }
-  const accountId = billingConfig.stripeConnectedAccountId?.trim() || "";
-  if (!accountId) {
+  const account = await runtime.getAppMerchantAccount(input.developerAppId);
+  if (!account) {
     return { status: "skipped", reason: "connect_not_ready" };
   }
-  const livemode = appStripeLivemode(billingConfig);
+  const { accountId, livemode } = account;
 
   const paymentMethods = await runtime.listAppUserPaymentMethods({
     clientId: input.developerAppId,

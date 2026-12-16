@@ -8,10 +8,10 @@
 import { getAppBillingConfig } from "@/lib/openmeter/billing-profiles";
 import { createConnectedCheckoutSession } from "@/lib/stripe/connect-accounts";
 import {
-  appStripeLivemode,
-  ensureMerchantOwnedStripeCustomer,
-  isMerchantConnectPaymentsReady,
-} from "@/lib/stripe/merchant-connect";
+  getAppMerchantAccount,
+  isMerchantAccountReady,
+} from "@/lib/merchant-profiles/account";
+import { ensureMerchantOwnedStripeCustomer } from "@/lib/merchant-profiles/customers";
 
 export async function createMerchantConnectCheckoutForUser(input: {
   clientId: string;
@@ -21,12 +21,14 @@ export async function createMerchantConnectCheckoutForUser(input: {
   openmeterCustomerId?: string;
   openmeterCustomerKey?: string;
 }): Promise<{ checkoutUrl: string; sessionId: string }> {
-  const config = await getAppBillingConfig(input.clientId);
-  if (!isMerchantConnectPaymentsReady(config)) {
+  const [config, account] = await Promise.all([
+    getAppBillingConfig(input.clientId),
+    getAppMerchantAccount(input.clientId),
+  ]);
+  if (!isMerchantAccountReady(account)) {
     throw new Error("Merchant Stripe Connect is not ready to accept payments");
   }
-  const accountId = config.stripeConnectedAccountId.trim();
-  const livemode = appStripeLivemode(config);
+  const { accountId, livemode } = account;
   const customerId = await ensureMerchantOwnedStripeCustomer({
     clientId: input.clientId,
     externalUserId: input.externalUserId,
@@ -41,8 +43,8 @@ export async function createMerchantConnectCheckoutForUser(input: {
     successUrl: input.successUrl,
     cancelUrl: input.cancelUrl,
     mode: "setup",
-    currency: config.defaultCurrency ?? "usd",
-    applicationFeeBps: config.applicationFeeBps ?? 0,
+    currency: config?.defaultCurrency ?? "usd",
+    applicationFeeBps: config?.applicationFeeBps ?? 0,
     livemode,
     metadata: {
       pymthouse_client_id: input.clientId,

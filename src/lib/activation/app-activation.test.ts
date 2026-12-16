@@ -13,7 +13,6 @@ import {
   assertAppCanProvisionUsers,
   assertAppCanSellPaidPlans,
   getActivationGateMode,
-  isConnectReady,
   resolveAppActivation,
   runActivationGate,
 } from "@/lib/activation/app-activation";
@@ -42,26 +41,6 @@ function stubOwnerBilling(
     __testSetOwnerPaymentMethodLookup(null);
   });
 }
-
-test("isConnectReady requires account, charges, and details_submitted", () => {
-  assert.equal(isConnectReady(null), false);
-  assert.equal(
-    isConnectReady({
-      stripeConnectedAccountId: "acct_1",
-      stripeChargesEnabled: true,
-      stripeDetailsSubmitted: false,
-    }),
-    false,
-  );
-  assert.equal(
-    isConnectReady({
-      stripeConnectedAccountId: "acct_1",
-      stripeChargesEnabled: true,
-      stripeDetailsSubmitted: true,
-    }),
-    true,
-  );
-});
 
 test("getActivationGateMode defaults to off", (t) => {
   const prev = process.env.ACTIVATION_GATE_MODE;

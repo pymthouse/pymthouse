@@ -14,6 +14,7 @@ import {
   developerApps,
   plans,
 } from "../src/db/schema";
+import { getAppMerchantAccount } from "../src/lib/merchant-profiles/account";
 import { classifyConnectCutoverFindings } from "../src/lib/stripe/connect-cutover";
 import { takeArgValue } from "./lib/openmeter-konnect-migrate";
 
@@ -50,6 +51,7 @@ async function main(): Promise<void> {
       .where(eq(appBillingConfig.clientId, app.id))
       .limit(1);
     const config = configRows[0];
+    const account = await getAppMerchantAccount(app.id);
     const appPlans = await db
       .select()
       .from(plans)
@@ -70,8 +72,8 @@ async function main(): Promise<void> {
       ...classifyConnectCutoverFindings({
         clientId: app.id,
         hasPaidActivePlan,
-        stripeConnectedAccountId: config?.stripeConnectedAccountId ?? null,
-        stripeChargesEnabled: config?.stripeChargesEnabled ?? false,
+        stripeConnectedAccountId: account?.accountId ?? null,
+        stripeChargesEnabled: account?.chargesEnabled ?? false,
         connectPaymentsOnly: config?.connectPaymentsOnly ?? false,
         mappedCustomerCount: Number(mappedCustomerCount),
       }),

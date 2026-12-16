@@ -8,8 +8,9 @@ import { getOrCreateStarterPlan } from "@/lib/starter-default-plan";
 import { createMerchantConnectCheckoutForUser } from "@/lib/stripe/merchant-connect-checkout";
 import {
   connectPaymentsOnlyEnabled,
-  isMerchantConnectPaymentsReady,
-} from "@/lib/stripe/merchant-connect";
+  getAppMerchantAccount,
+  isMerchantAccountReady,
+} from "@/lib/merchant-profiles/account";
 import { getHostedAdminClient } from "./admin-client";
 import {
   assertAppUserRetailBillingSubject,
@@ -421,7 +422,9 @@ async function resolveCheckoutSettings(input: EndUserCheckoutInput): Promise<{
   currency: string;
 }> {
   const billingConfig = await getAppBillingConfig(input.clientId);
-  const merchantReady = isMerchantConnectPaymentsReady(billingConfig);
+  const merchantReady = isMerchantAccountReady(
+    await getAppMerchantAccount(input.clientId),
+  );
   if (!merchantReady && connectPaymentsOnlyEnabled(billingConfig)) {
     throw new Error(
       "Merchant Stripe Connect onboarding is required before checkout (connectPaymentsOnly)",
@@ -774,7 +777,9 @@ export async function createPaymentMethodCheckoutIfNeededForPlanChange(input: {
   }
 
   const billingConfig = await getAppBillingConfig(input.clientId);
-  const merchantReady = isMerchantConnectPaymentsReady(billingConfig);
+  const merchantReady = isMerchantAccountReady(
+    await getAppMerchantAccount(input.clientId),
+  );
   const defaultPaymentMethodId = await resolveCheckoutDefaultPaymentMethodId({
     clientId: input.clientId,
     externalUserId: input.externalUserId,

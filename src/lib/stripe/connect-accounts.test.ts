@@ -17,7 +17,7 @@ import {
 import {
   __testMapMerchantInvoice,
   __testMerchantConnectInvoices,
-} from "./merchant-connect";
+} from "@/lib/merchant-profiles/billing-history";
 
 const ENV_KEYS = [
   "STRIPE_SECRET_KEY",

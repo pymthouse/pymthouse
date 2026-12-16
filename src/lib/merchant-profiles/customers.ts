@@ -1,0 +1,225 @@
+/**
+ * App users' Stripe customers on a connected account (`app_user_stripe_customers`).
+ */
+import { and, eq } from "drizzle-orm";
+import { v4 as uuidv4 } from "uuid";
+import { db } from "@/db/index";
+import { appUserStripeCustomers } from "@/db/schema";
+import {
+  appUserRetailCustomerKey,
+  resolveOpenMeterBillingIdentity,
+} from "@/lib/openmeter/billing-identity";
+import { createConnectedCustomer } from "@/lib/stripe/connect-accounts";
+
+/**
+ * OpenMeter customer stamped on `app_user_stripe_customers`.
+ *
+ * Callers (payment-method checkout, cutover scripts) still pass the legacy
+ * compound `app_…:externalUserId` key. Persist the retail customer instead —
+ * `eu_{end_users.id}` for end-users even under owner_rollup /
+ * connectPaymentsOnly — so Stripe customers point at the card holder, not
+ * the owner wallet.
+ *
+ * Trust a caller/stored OpenMeter id only when its key already matches that
+ * canonical retail customer; otherwise drop the id rather than keep a
+ * legacy or owner-wallet customer.
+ */
+async function resolveCanonicalOpenMeterCustomerLink(input: {
+  clientId: string;
+  externalUserId: string;
+  openmeterCustomerId?: string | null;
+  openmeterCustomerKey?: string | null;
+  storedCustomerId?: string | null;
+  storedCustomerKey?: string | null;
+}): Promise<{
+  openmeterCustomerKey: string;
+  openmeterCustomerId: string | null;
+}> {
+  const identity = await resolveOpenMeterBillingIdentity({
+    clientId: input.clientId,
+    externalUserId: input.externalUserId,
+  });
+  const openmeterCustomerKey = appUserRetailCustomerKey(identity);
+  const callerKey = input.openmeterCustomerKey?.trim() || "";
+  const callerId = input.openmeterCustomerId?.trim() || "";
+  if (callerKey === openmeterCustomerKey && callerId) {
+    return {
+      openmeterCustomerKey,
+      openmeterCustomerId: callerId,
+    };
+  }
+  const storedKey = input.storedCustomerKey?.trim() || "";
+  const storedId = input.storedCustomerId?.trim() || "";
+  if (storedKey === openmeterCustomerKey && storedId) {
+    return {
+      openmeterCustomerKey,
+      openmeterCustomerId: storedId,
+    };
+  }
+  return {
+    openmeterCustomerKey,
+    openmeterCustomerId: null,
+  };
+}
+
+export async function upsertAppUserStripeCustomer(input: {
+  clientId: string;
+  externalUserId: string;
+  stripeConnectedAccountId: string;
+  stripeCustomerId: string;
+  openmeterCustomerId?: string | null;
+  openmeterCustomerKey?: string | null;
+}): Promise<void> {
+  const existing = await db
+    .select()
+    .from(appUserStripeCustomers)
+    .where(
+      and(
+        eq(appUserStripeCustomers.clientId, input.clientId),
+        eq(appUserStripeCustomers.externalUserId, input.externalUserId),
+        eq(
+          appUserStripeCustomers.stripeConnectedAccountId,
+          input.stripeConnectedAccountId,
+        ),
+      ),
+    )
+    .limit(1);
+  const canonical = await resolveCanonicalOpenMeterCustomerLink({
+    clientId: input.clientId,
+    externalUserId: input.externalUserId,
+    openmeterCustomerId: input.openmeterCustomerId,
+    openmeterCustomerKey: input.openmeterCustomerKey,
+    storedCustomerId: existing[0]?.openmeterCustomerId,
+    storedCustomerKey: existing[0]?.openmeterCustomerKey,
+  });
+  const now = new Date().toISOString();
+  if (existing[0]) {
+    await db
+      .update(appUserStripeCustomers)
+      .set({
+        stripeCustomerId: input.stripeCustomerId,
+        openmeterCustomerId: canonical.openmeterCustomerId,
+        openmeterCustomerKey: canonical.openmeterCustomerKey,
+        updatedAt: now,
+      })
+      .where(eq(appUserStripeCustomers.id, existing[0].id));
+    return;
+  }
+  await db.insert(appUserStripeCustomers).values({
+    id: uuidv4(),
+    clientId: input.clientId,
+    externalUserId: input.externalUserId,
+    stripeConnectedAccountId: input.stripeConnectedAccountId,
+    stripeCustomerId: input.stripeCustomerId,
+    openmeterCustomerId: canonical.openmeterCustomerId,
+    openmeterCustomerKey: canonical.openmeterCustomerKey,
+    createdAt: now,
+    updatedAt: now,
+  });
+}
+
+/**
+ * An app user holds one Stripe customer per connected account, so the account
+ * is part of the lookup — without it a live-plane read can return the sandbox
+ * `cus_` (or the reverse).
+ */
+export async function getAppUserStripeCustomer(input: {
+  clientId: string;
+  externalUserId: string;
+  stripeConnectedAccountId: string;
+}): Promise<typeof appUserStripeCustomers.$inferSelect | null> {
+  const rows = await db
+    .select()
+    .from(appUserStripeCustomers)
+    .where(
+      and(
+        eq(appUserStripeCustomers.clientId, input.clientId),
+        eq(appUserStripeCustomers.externalUserId, input.externalUserId),
+        eq(
+          appUserStripeCustomers.stripeConnectedAccountId,
+          input.stripeConnectedAccountId,
+        ),
+      ),
+    )
+    .limit(1);
+  return rows[0] ?? null;
+}
+
+/** Reverse map: Connect `cus_…` → app user (for payment_method.attached restore). */
+export async function findAppUserStripeCustomerByStripeId(
+  stripeCustomerId: string,
+): Promise<typeof appUserStripeCustomers.$inferSelect | null> {
+  const trimmed = stripeCustomerId.trim();
+  if (!trimmed.startsWith("cus_")) {
+    return null;
+  }
+  const rows = await db
+    .select()
+    .from(appUserStripeCustomers)
+    .where(eq(appUserStripeCustomers.stripeCustomerId, trimmed))
+    .limit(1);
+  return rows[0] ?? null;
+}
+
+export async function ensureMerchantOwnedStripeCustomer(input: {
+  clientId: string;
+  externalUserId: string;
+  accountId: string;
+  name?: string;
+  openmeterCustomerId?: string;
+  openmeterCustomerKey?: string;
+  livemode?: boolean;
+}): Promise<string> {
+  const existing = await getAppUserStripeCustomer({
+    clientId: input.clientId,
+    externalUserId: input.externalUserId,
+    stripeConnectedAccountId: input.accountId,
+  });
+  const canonical = await resolveCanonicalOpenMeterCustomerLink({
+    clientId: input.clientId,
+    externalUserId: input.externalUserId,
+    openmeterCustomerId: input.openmeterCustomerId,
+    openmeterCustomerKey: input.openmeterCustomerKey,
+    storedCustomerId: existing?.openmeterCustomerId,
+    storedCustomerKey: existing?.openmeterCustomerKey,
+  });
+  if (existing?.stripeCustomerId) {
+    const keyStale =
+      existing.openmeterCustomerKey !== canonical.openmeterCustomerKey;
+    const idStale =
+      (existing.openmeterCustomerId ?? null) !== canonical.openmeterCustomerId;
+    if (keyStale || idStale) {
+      await upsertAppUserStripeCustomer({
+        clientId: input.clientId,
+        externalUserId: input.externalUserId,
+        stripeConnectedAccountId: input.accountId,
+        stripeCustomerId: existing.stripeCustomerId,
+        openmeterCustomerId: canonical.openmeterCustomerId,
+        openmeterCustomerKey: canonical.openmeterCustomerKey,
+      });
+    }
+    return existing.stripeCustomerId;
+  }
+  const stripeCustomerId = await createConnectedCustomer({
+    accountId: input.accountId,
+    name: input.name ?? input.externalUserId,
+    livemode: input.livemode !== false,
+    metadata: {
+      pymthouse_client_id: input.clientId,
+      external_user_id: input.externalUserId,
+      ...(canonical.openmeterCustomerId
+        ? { openmeter_customer_id: canonical.openmeterCustomerId }
+        : {}),
+      customer_key: canonical.openmeterCustomerKey,
+    },
+  });
+  await upsertAppUserStripeCustomer({
+    clientId: input.clientId,
+    externalUserId: input.externalUserId,
+    stripeConnectedAccountId: input.accountId,
+    stripeCustomerId,
+    openmeterCustomerId: canonical.openmeterCustomerId,
+    openmeterCustomerKey: canonical.openmeterCustomerKey,
+  });
+  return stripeCustomerId;
+}

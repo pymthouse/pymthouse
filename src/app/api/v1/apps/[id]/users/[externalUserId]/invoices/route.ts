@@ -12,7 +12,7 @@ import {
 import { getAppBillingConfig } from "@/lib/openmeter/billing-profiles";
 import { appUserPaymentMethodRequiresMerchantConnect } from "@/lib/openmeter/app-user-payment-method";
 import { listAppUserInvoices } from "@/lib/openmeter/invoices";
-import { listMerchantConnectInvoicesForAppUser } from "@/lib/stripe/merchant-connect";
+import { listMerchantConnectInvoicesForAppUser } from "@/lib/merchant-profiles/billing-history";
 
 /**
  * GET /api/v1/apps/{clientId}/users/{externalUserId}/invoices

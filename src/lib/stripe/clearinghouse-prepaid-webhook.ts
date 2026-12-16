@@ -23,6 +23,7 @@ import {
   type CreditOutcome,
 } from "@/lib/clearinghouse/prepaid-credit";
 import { APP_DELETED_HOLD, fundedLivemode, type PrepaidPayment } from "@/lib/clearinghouse/receipts";
+import { resolveMerchantConnectAccountPlane } from "@/lib/merchant-profiles/account";
 import { sanitizeForLog } from "@/lib/sanitize-for-log";
 import { parseM4Prepaid } from "@/lib/stripe/m4-prepaid-event";
 import { ownerTopUpTenancyDenial } from "@/lib/stripe/topup-ownership";
@@ -40,11 +41,6 @@ export type PrepaidWebhookDeps = {
   credit: CreditDeps;
 };
 
-async function resolveConnectPlane(appId: string, account: string) {
-  const { resolveMerchantConnectAccountPlane } = await import("@/lib/stripe/merchant-connect");
-  return resolveMerchantConnectAccountPlane(appId, account);
-}
-
 async function isPlatformDefault(appId: string): Promise<boolean> {
   return (await builderAccountApp())?.developerAppId === appId;
 }
@@ -52,7 +48,7 @@ async function isPlatformDefault(appId: string): Promise<boolean> {
 export const defaultPrepaidWebhookDeps: PrepaidWebhookDeps = {
   loadBinding: loadAppBalanceBinding,
   ownerDenial: ownerTopUpTenancyDenial,
-  connectPlane: resolveConnectPlane,
+  connectPlane: resolveMerchantConnectAccountPlane,
   isBuilderAccountApp: isPlatformDefault,
   credit: defaultCreditDeps,
 };

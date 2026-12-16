@@ -6,6 +6,10 @@ import { db } from "@/db/index";
 import { appUsers, developerApps, oidcClients } from "@/db/schema";
 import { appSettingsAbsoluteUrl } from "@/lib/apps/settings-paths";
 import { hasPositiveUsdMicrosBalance } from "@/lib/format-usd-micros";
+import {
+  getAppMerchantAccount,
+  isMerchantAccountReady,
+} from "@/lib/merchant-profiles/account";
 import { getAppBillingConfig, upsertAppBillingConfig } from "@/lib/openmeter/billing-profiles";
 import { ownerHasChargeablePaymentMethod } from "@/lib/openmeter/owner-payment-method";
 import { getSpendableUsdMicros } from "@/lib/openmeter/spendable-allowance";
@@ -124,18 +128,6 @@ export function getActivationGateMode(): ActivationGateMode {
   return "off";
 }
 
-export function isConnectReady(config: {
-  stripeConnectedAccountId?: string | null;
-  stripeChargesEnabled?: boolean | null;
-  stripeDetailsSubmitted?: boolean | null;
-} | null | undefined): boolean {
-  return Boolean(
-    config?.stripeConnectedAccountId?.trim() &&
-      config.stripeChargesEnabled &&
-      config.stripeDetailsSubmitted,
-  );
-}
-
 function normalizeBillingMode(raw: string | null | undefined): BillingMode {
   return raw === "merchant" ? "merchant" : "owner_rollup";
 }
@@ -197,10 +189,13 @@ export async function resolveAppActivation(clientId: string): Promise<AppActivat
   }
 
   const publicClientId = await resolvePublicClientId(app);
-  const config = await getAppBillingConfig(app.id);
+  const [config, merchantAccount] = await Promise.all([
+    getAppBillingConfig(app.id),
+    getAppMerchantAccount(app.id),
+  ]);
   const billingMode = normalizeBillingMode(config?.billingMode);
   const endUserCap = config?.endUserCap ?? platformDefaultEndUserCap();
-  const connectReady = isConnectReady(config);
+  const connectReady = isMerchantAccountReady(merchantAccount);
 
   // Only *active* identities consume a cap slot. Soft-deactivated (`inactive`)
   // rows stay for audit/billing history but free capacity for new provisioning.
@@ -232,8 +227,7 @@ export async function resolveAppActivation(clientId: string): Promise<AppActivat
   const canSellPaidPlans = billingMode === "merchant" && connectReady;
   let sellReason: ActivationReason | null = null;
   if (!canSellPaidPlans) {
-    const hasAccount = Boolean(config?.stripeConnectedAccountId?.trim());
-    if (billingMode !== "merchant" || !hasAccount) {
+    if (billingMode !== "merchant" || !merchantAccount) {
       sellReason = "stripe_connect_required";
     } else {
       sellReason = "stripe_connect_pending";
@@ -371,10 +365,9 @@ export async function assertAppCanSellPaidPlans(clientId: string): Promise<AppAc
     return activation;
   }
 
-  const config = await getAppBillingConfig(app.id);
-  const hasAccount = Boolean(config?.stripeConnectedAccountId?.trim());
+  const merchantAccount = await getAppMerchantAccount(app.id);
   const reason: ActivationReason =
-    activation.billingMode !== "merchant" || !hasAccount
+    activation.billingMode !== "merchant" || !merchantAccount
       ? "stripe_connect_required"
       : "stripe_connect_pending";
 

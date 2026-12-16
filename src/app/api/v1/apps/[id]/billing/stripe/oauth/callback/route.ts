@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { appSettingsAbsoluteUrl } from "@/lib/apps/settings-paths";
 import { getPublicOrigin } from "@/lib/oidc/issuer-urls";
-import { completeMerchantConnectOAuth } from "@/lib/stripe/merchant-connect";
+import { completeMerchantConnectOAuth } from "@/lib/merchant-profiles/onboarding";
 import {
   merchantConnectOAuthErrorCode,
   sanitizeStripeOAuthProviderError,
