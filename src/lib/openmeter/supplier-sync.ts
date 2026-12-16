@@ -6,17 +6,14 @@
  * correct before the first merchant invoice, and re-sync on account.updated.
  */
 import { getHostedAdminClient } from "./admin-client";
-import { getAppMerchantAccount } from "@/lib/merchant-profiles/account";
-import { getAppOwnerId } from "@/lib/merchant-profiles/owner-profiles";
 import {
+  saveAppTaxId,
   saveStripeSupplier,
-  saveSupplierTaxId,
 } from "@/lib/merchant-profiles/profile-updates";
 import type { StripeAccountRef } from "@/lib/merchant-profiles/profiles";
 import {
   getAppBillingConfig,
   persistMerchantBillingProfileIdIfMissing,
-  upsertAppBillingConfig,
 } from "./billing-profiles";
 import {
   type BillingProfileSupplierInput,
@@ -215,26 +212,20 @@ export async function syncSupplierFromStripe(
 }
 
 /**
- * Store the tax id the developer typed on the app's merchant profile, so every
- * app selling as that merchant gets it. With no account yet, the app keeps it
- * for the account it connects.
+ * Store the tax id the developer typed (see `saveAppTaxId`) and push it for
+ * every app selling as that merchant.
  */
 export async function setAppSupplierTaxId(input: {
   clientId: string;
   taxId: string | null;
+  /** The app's active plane when omitted. */
+  livemode?: boolean;
 }): Promise<void> {
   const taxId = input.taxId?.trim() || null;
-  const account = await getAppMerchantAccount(input.clientId);
-  if (!account) {
-    await upsertAppBillingConfig(input.clientId, { supplierTaxId: taxId });
-    return;
+  const saved = await saveAppTaxId(input.clientId, taxId, input.livemode);
+  if (saved) {
+    await pushSupplier(saved.appIds, saved.profile.livemode);
   }
-  const ownerId = await getAppOwnerId(input.clientId);
-  const saved = await saveSupplierTaxId(ownerId, account, taxId);
-  if (!saved) {
-    throw new Error("This Stripe account belongs to another developer account");
-  }
-  await pushSupplier(saved.appIds, account.livemode);
 }
 
 /** Prefer direct when supplier is complete; otherwise destination (platform MoR). */

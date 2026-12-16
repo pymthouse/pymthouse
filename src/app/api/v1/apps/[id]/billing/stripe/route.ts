@@ -492,7 +492,12 @@ async function persistBillingPatch(
     const { setAppSupplierTaxId } = await import(
       "@/lib/openmeter/supplier-sync"
     );
-    await setAppSupplierTaxId({ clientId: appId, taxId: supplierTaxId });
+    await setAppSupplierTaxId({
+      clientId: appId,
+      taxId: supplierTaxId,
+      // Another request can move the app again before this one saves.
+      livemode: stripeLivemode,
+    });
   }
 
   if (billingMode !== undefined || endUserCap !== undefined) {

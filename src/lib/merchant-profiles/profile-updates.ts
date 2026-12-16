@@ -1,9 +1,15 @@
 /**
  * Changes to a merchant profile, which reach every app linked to it.
  */
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, sql, type SQL } from "drizzle-orm";
 import type { PgUpdateSetSource } from "drizzle-orm/pg-core";
-import { appStripeConnectAccounts, merchantProfiles } from "@/db/schema";
+import {
+  appBillingConfig,
+  appStripeConnectAccounts,
+  merchantProfiles,
+} from "@/db/schema";
+import type { ConnectDb } from "./account";
+import { changeApp } from "./app-link";
 import { changeOwnerProfiles } from "./owner-profiles";
 import type { MerchantProfile, StripeAccountRef } from "./profiles";
 
@@ -13,36 +19,46 @@ export type ProfileUpdate = {
   appIds: string[];
 };
 
+async function updateProfile(
+  tx: ConnectDb,
+  profileWhere: SQL | undefined,
+  values: PgUpdateSetSource<typeof merchantProfiles>,
+): Promise<ProfileUpdate | null> {
+  const [profile] = await tx
+    .update(merchantProfiles)
+    .set({ ...values, updatedAt: new Date().toISOString() })
+    .where(profileWhere)
+    .returning();
+  if (!profile) {
+    return null;
+  }
+  const links = await tx
+    .select({ appId: appStripeConnectAccounts.clientId })
+    .from(appStripeConnectAccounts)
+    .where(eq(appStripeConnectAccounts.merchantProfileId, profile.id));
+  return { profile, appIds: links.map((link) => link.appId) };
+}
+
 /**
  * Change the owner's profile for the account, and so every app on it. Null when
  * the owner has no such profile.
  */
-async function updateProfile(
+async function updateAccountProfile(
   ownerId: string,
   account: StripeAccountRef,
   values: PgUpdateSetSource<typeof merchantProfiles>,
 ): Promise<ProfileUpdate | null> {
-  return changeOwnerProfiles(ownerId, async (tx) => {
-    const [profile] = await tx
-      .update(merchantProfiles)
-      .set({ ...values, updatedAt: new Date().toISOString() })
-      .where(
-        and(
-          eq(merchantProfiles.ownerUserId, ownerId),
-          eq(merchantProfiles.stripeConnectedAccountId, account.accountId),
-          eq(merchantProfiles.livemode, account.livemode),
-        ),
-      )
-      .returning();
-    if (!profile) {
-      return null;
-    }
-    const links = await tx
-      .select({ appId: appStripeConnectAccounts.clientId })
-      .from(appStripeConnectAccounts)
-      .where(eq(appStripeConnectAccounts.merchantProfileId, profile.id));
-    return { profile, appIds: links.map((link) => link.appId) };
-  });
+  return changeOwnerProfiles([ownerId], (tx) =>
+    updateProfile(
+      tx,
+      and(
+        eq(merchantProfiles.ownerUserId, ownerId),
+        eq(merchantProfiles.stripeConnectedAccountId, account.accountId),
+        eq(merchantProfiles.livemode, account.livemode),
+      ),
+      values,
+    ),
+  );
 }
 
 export type AccountFlags = {
@@ -58,7 +74,7 @@ export async function saveAccountFlags(
   flags: AccountFlags,
 ) {
   const ready = flags.chargesEnabled && flags.detailsSubmitted;
-  return updateProfile(ownerId, account, {
+  return updateAccountProfile(ownerId, account, {
     stripeChargesEnabled: flags.chargesEnabled,
     stripePayoutsEnabled: flags.payoutsEnabled,
     stripeDetailsSubmitted: flags.detailsSubmitted,
@@ -96,17 +112,53 @@ export async function saveStripeSupplier(
   const known = Object.fromEntries(
     Object.entries(supplier).filter(([, value]) => value !== null),
   );
-  return updateProfile(ownerId, account, {
+  return updateAccountProfile(ownerId, account, {
     ...known,
     supplierSyncedAt: new Date().toISOString(),
   });
 }
 
-/** Store the tax id the developer typed. */
-export async function saveSupplierTaxId(
-  ownerId: string,
-  account: StripeAccountRef,
+/**
+ * Store the tax id the developer typed, on the merchant the app uses on that
+ * plane (the active one when omitted). With no account there yet, the app keeps
+ * it for the account it connects, and the result is null.
+ */
+export async function saveAppTaxId(
+  appId: string,
   taxId: string | null,
-) {
-  return updateProfile(ownerId, account, { supplierTaxId: taxId });
+  livemode?: boolean,
+): Promise<ProfileUpdate | null> {
+  return changeApp(appId, async (tx, app) => {
+    const plane = livemode ?? app.billing.stripeLivemode;
+    const [link] = await tx
+      .select({ profileId: merchantProfiles.id })
+      .from(appStripeConnectAccounts)
+      .innerJoin(
+        merchantProfiles,
+        eq(merchantProfiles.id, appStripeConnectAccounts.merchantProfileId),
+      )
+      .where(
+        and(
+          eq(appStripeConnectAccounts.clientId, appId),
+          eq(appStripeConnectAccounts.livemode, plane),
+          eq(merchantProfiles.ownerUserId, app.ownerId),
+        ),
+      );
+    if (link) {
+      return updateProfile(tx, eq(merchantProfiles.id, link.profileId), {
+        supplierTaxId: taxId,
+      });
+    }
+    if (app.billing.stripeLivemode !== plane) {
+      throw new Error("The app moved to the other Stripe mode. Try again.");
+    }
+    if (app.billing.stripeConnectedAccountId) {
+      throw new Error("This Stripe account belongs to another developer account");
+    }
+    await tx
+      .update(appBillingConfig)
+      .set({ supplierTaxId: taxId, updatedAt: new Date().toISOString() })
+      .where(eq(appBillingConfig.clientId, appId));
+    return null;
+  });
 }

@@ -48,12 +48,14 @@ async function loadApp(tx: ConnectDb, appId: string): Promise<AppRow> {
   return app;
 }
 
-async function changeApp<T>(
+/** `changeOwnerProfiles` for one app. Name any owner besides the app's. */
+export async function changeApp<T>(
   appId: string,
   change: (tx: ConnectDb, app: AppRow, unusable: Set<string>) => Promise<T>,
+  otherOwnerIds: string[] = [],
 ): Promise<T> {
   const ownerId = await getAppOwnerId(appId);
-  return changeOwnerProfiles(ownerId, async (tx, unusable) => {
+  return changeOwnerProfiles([ownerId, ...otherOwnerIds], async (tx, unusable) => {
     const app = await loadApp(tx, appId);
     if (app.ownerId !== ownerId) {
       throw new Error("The app changed owner meanwhile. Try again.");
@@ -146,7 +148,11 @@ export async function handAppToOwner(
   appId: string,
   newOwnerId: string,
 ): Promise<boolean> {
-  return changeApp(appId, async (tx, app) => {
+  const handOver = async (
+    tx: ConnectDb,
+    app: AppRow,
+    unusable: Set<string>,
+  ) => {
     const links = await tx
       .select({ accountId: appStripeConnectAccounts.stripeConnectedAccountId })
       .from(appStripeConnectAccounts)
@@ -156,14 +162,9 @@ export async function handAppToOwner(
       ...links.map((link) => link.accountId),
     ].map((accountId) => accountId.trim());
     const profiles = await tx
-      .select({
-        id: merchantProfiles.id,
-        ownerUserId: merchantProfiles.ownerUserId,
-      })
+      .select()
       .from(merchantProfiles)
       .where(inArray(merchantProfiles.stripeConnectedAccountId, accountIds));
-    // Older code can have moved the app and left its profile behind. The app may
-    // still go back to that profile's owner.
     const moving = profiles.filter(
       (profile) => profile.ownerUserId !== newOwnerId,
     );
@@ -193,6 +194,15 @@ export async function handAppToOwner(
       .update(developerApps)
       .set({ ownerId: newOwnerId, updatedAt })
       .where(eq(developerApps.id, appId));
+    // Older code can have moved the app and left its profile behind. Back with
+    // that profile's owner, the app uses it again.
+    for (const profile of profiles) {
+      if (profile.ownerUserId === newOwnerId) {
+        await setAppProfile(tx, appId, profile);
+      }
+    }
+    unusable.delete(appId);
     return true;
-  });
+  };
+  return changeApp(appId, handOver, [newOwnerId]);
 }

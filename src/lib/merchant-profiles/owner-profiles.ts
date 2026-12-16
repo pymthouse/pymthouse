@@ -3,7 +3,7 @@
  * owner's apps use. A profile and every app on it have the same owner, so one
  * lock per owner keeps them all consistent.
  */
-import { eq } from "drizzle-orm";
+import { asc, eq, inArray } from "drizzle-orm";
 import { db } from "@/db/index";
 import { appBillingConfig, developerApps, users } from "@/db/schema";
 import type { ConnectDb } from "./account";
@@ -25,26 +25,36 @@ export async function getAppOwnerId(appId: string): Promise<string> {
 }
 
 /**
- * Run `change` with the owner locked, between taking in what older code wrote
- * and copying the result to the older columns.
+ * Run `change` with the owners locked, between taking in what older code wrote
+ * and copying the result to the older columns. Name every owner whose profiles
+ * or apps it touches.
  *
- * `unusable` holds the apps that store an account this owner cannot use. Their
+ * `unusable` holds the apps that store an account their owner cannot use. Their
  * columns are left alone, so a change that replaces such an app's account must
  * take it out of the set.
  */
 export async function changeOwnerProfiles<T>(
-  ownerId: string,
+  ownerIds: string[],
   change: (tx: ConnectDb, unusable: Set<string>) => Promise<T>,
 ): Promise<T> {
   return db.transaction(async (tx) => {
-    await tx
+    // In id order, so two changes naming the same owners cannot deadlock.
+    const owners = await tx
       .select({ id: users.id })
       .from(users)
-      .where(eq(users.id, ownerId))
+      .where(inArray(users.id, ownerIds))
+      .orderBy(asc(users.id))
       .for("no key update");
-    const unusable = await takeInLegacyWrites(tx, ownerId);
+    const unusable = new Set<string>();
+    for (const { id } of owners) {
+      for (const appId of await takeInLegacyWrites(tx, id)) {
+        unusable.add(appId);
+      }
+    }
     const result = await change(tx, unusable);
-    await copyProfilesToLegacyColumns(tx, ownerId, unusable);
+    for (const { id } of owners) {
+      await copyProfilesToLegacyColumns(tx, id, unusable);
+    }
     return result;
   });
 }
@@ -62,6 +72,6 @@ export async function createProfileFromLegacyColumns(
     .innerJoin(developerApps, eq(developerApps.id, appBillingConfig.clientId))
     .where(eq(appBillingConfig.stripeConnectedAccountId, accountId));
   for (const { ownerId } of rows) {
-    await changeOwnerProfiles(ownerId, async () => undefined);
+    await changeOwnerProfiles([ownerId], async () => undefined);
   }
 }

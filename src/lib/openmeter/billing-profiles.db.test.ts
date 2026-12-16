@@ -6,7 +6,7 @@ import type { OpenMeter } from "@openmeter/sdk";
 import { getAppMerchantAccount } from "@/lib/merchant-profiles/account";
 import { linkAppToAccount } from "@/lib/merchant-profiles/app-link";
 import { switchMerchantConnectPlane } from "@/lib/merchant-profiles/plane-switch";
-import { saveSupplierTaxId } from "@/lib/merchant-profiles/profile-updates";
+import { saveAppTaxId } from "@/lib/merchant-profiles/profile-updates";
 import { test } from "@/test-utils/db-guard";
 import {
   cleanupTestApp,
@@ -137,8 +137,7 @@ test("a live payment after a move to sandbox uses the live merchant's tax id", a
       onboardingMethod: "account_link",
     });
   }
-  const account = { accountId: `acct_test_true_${suffix}`, livemode: true };
-  await saveSupplierTaxId(app.userId, account, "DE1");
+  await saveAppTaxId(app.clientId, "DE1", true);
   await switchMerchantConnectPlane({ clientId: app.clientId, livemode: false });
 
   const stamped: Array<Record<string, string> | undefined> = [];
@@ -151,7 +150,7 @@ test("a live payment after a move to sandbox uses the live merchant's tax id", a
     });
   await settle();
   // Without it, a German seller cannot invoice and PymtHouse sells instead.
-  await saveSupplierTaxId(app.userId, account, null);
+  await saveAppTaxId(app.clientId, null, true);
   await settle();
 
   assert.deepEqual(

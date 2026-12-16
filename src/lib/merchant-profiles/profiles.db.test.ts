@@ -27,6 +27,7 @@ import {
 } from "@/lib/merchant-profiles/app-link";
 import { getAppOwnerId } from "@/lib/merchant-profiles/owner-profiles";
 import { switchMerchantConnectPlane } from "@/lib/merchant-profiles/plane-switch";
+import { saveAccountFlags } from "@/lib/merchant-profiles/profile-updates";
 import { getProfileByAccount } from "@/lib/merchant-profiles/profiles";
 import {
   getAppBillingConfig,
@@ -240,6 +241,40 @@ test("what older code changed on a linked account survives the next change", asy
   assert.equal(shared?.supplierTaxId, "DE7");
 });
 
+test("older code's changes to different apps on one account are all kept", async (t) => {
+  const { one, two, account } = await seedTwoApps(t);
+  mockStripe(t, GERMAN_SELLER);
+  await link(one, account("live"), true);
+  await link(two, account("live"), true);
+  await setAppSupplierTaxId({ clientId: one, taxId: "DE1" });
+
+  // The later change is to the other app, whose copy still has the old tax id.
+  await upsertAppBillingConfig(one, { supplierTaxId: "DE2" });
+  await upsertAppBillingConfig(two, { stripePayoutsEnabled: true });
+  await switchMerchantConnectPlane({ clientId: one, livemode: false });
+
+  const profile = await getProfileByAccount(account("live"));
+  assert.equal(profile?.supplierTaxId, "DE2");
+  assert.equal(profile?.stripePayoutsEnabled, true);
+});
+
+test("a tax id meant for one plane never lands on the other", async (t) => {
+  const { one, account } = await seedTwoApps(t);
+  await link(one, account("live"), true);
+  await setAppSupplierTaxId({ clientId: one, taxId: "DE-LIVE" });
+  const forSandbox = { clientId: one, taxId: "DE-TEST", livemode: false };
+
+  // The app was moved to live before the sandbox tax id was saved.
+  await assert.rejects(setAppSupplierTaxId(forSandbox), /other Stripe mode/);
+  await link(one, account("sandbox"), false);
+  await link(one, account("live"), true);
+  await setAppSupplierTaxId(forSandbox);
+
+  assert.equal((await getProfileByAccount(account("sandbox")))?.supplierTaxId, "DE-TEST");
+  assert.equal((await getProfileByAccount(account("live")))?.supplierTaxId, "DE-LIVE");
+  assert.equal((await getAppBillingConfig(one))?.supplierTaxId, "DE-LIVE");
+});
+
 test("seller details older code blanked on a plane switch come back", async (t) => {
   const { one, account } = await seedTwoApps(t);
   mockStripe(t, GERMAN_SELLER);
@@ -370,9 +405,31 @@ test("an app older code gave to a new owner cannot change the profile left behin
     { ...(await getAppBillingConfig(one)), updatedAt: null },
     { ...config, updatedAt: null },
   );
+
+  // Back there, the app says what the profile says by now.
+  await saveAccountFlags(
+    ownerId,
+    { accountId: account("live"), livemode: true },
+    { ...READY, payoutsEnabled: false },
+  );
+  const now = await getProfileByAccount(account("live"));
   assert.equal(await handAppToOwner(one, ownerId), true);
   assert.equal(await getAppOwnerId(one), ownerId);
-  assert.deepEqual(await getProfileByAccount(account("live")), before);
+  const back = await getAppBillingConfig(one);
+  assert.equal(back?.stripeConnectedAccountId, account("live"));
+  assert.equal(back?.stripePayoutsEnabled, false);
+  assert.equal(back?.stripeDetailsSubmitted, true);
+  assert.equal(back?.supplierTaxId, null);
+  // And the next change does not bring the app's old values back.
+  await saveAccountFlags(
+    ownerId,
+    { accountId: account("live"), livemode: true },
+    { ...READY, payoutsEnabled: false },
+  );
+  assert.deepEqual(
+    { ...(await getProfileByAccount(account("live"))), updatedAt: null },
+    { ...now, updatedAt: null },
+  );
 });
 
 test("a merchant's tax id does not follow the app to another account", async (t) => {

@@ -66,10 +66,17 @@ function supplierColumns(row: SupplierColumns) {
   return pick(NO_SUPPLIER, row) as SupplierColumns;
 }
 
+/** The entries of `values` that `row` does not already hold. */
+function differing<T extends object>(row: object, values: T): Partial<T> {
+  const current = row as Record<string, unknown>;
+  return Object.fromEntries(
+    Object.entries(values).filter(([key, value]) => current[key] !== value),
+  ) as Partial<T>;
+}
+
 /** Whether `row` already holds every value in `values`. */
 function holds(row: object, values: object): boolean {
-  const current = row as Record<string, unknown>;
-  return Object.entries(values).every(([key, value]) => current[key] === value);
+  return Object.keys(differing(row, values)).length === 0;
 }
 
 function accountIdOf(
@@ -168,7 +175,7 @@ type LegacyAccount = NonNullable<ReturnType<typeof legacyAccount>>;
 export async function takeInLegacyWrites(
   tx: ConnectDb,
   ownerId: string,
-): Promise<Set<string>> {
+): Promise<string[]> {
   const apps = await loadOwnerApps(tx, ownerId);
   const stored = apps.flatMap((app) =>
     [legacyAccount(app, true), legacyAccount(app, false)].flatMap(
@@ -176,18 +183,23 @@ export async function takeInLegacyWrites(
     ),
   );
 
-  // Oldest first, so the latest of several differing copies wins.
+  // Only the fields each app's copy changed, as apps on one account can each
+  // have changed others. Oldest first, so the latest change to a field wins.
   const changed = stored
-    .filter(({ profile, values }) => profile && !holds(profile, values))
+    .flatMap(({ profile, values, updatedAt }) =>
+      profile && !holds(profile, values)
+        ? { profileId: profile.id, values: differing(profile, values), updatedAt }
+        : [],
+    )
     .sort((a, b) => a.updatedAt.localeCompare(b.updatedAt));
-  for (const { accountId, values } of changed) {
+  for (const { profileId, values } of changed) {
     await tx
       .update(merchantProfiles)
       .set({ ...values, updatedAt: new Date().toISOString() })
-      .where(eq(merchantProfiles.stripeConnectedAccountId, accountId));
+      .where(eq(merchantProfiles.id, profileId));
   }
 
-  const unusable = new Set<string>();
+  const unusable: string[] = [];
   for (const account of stored.filter(({ profile }) => !profile)) {
     const { app } = account;
     const profile = await findOrCreateProfile(
@@ -199,7 +211,7 @@ export async function takeInLegacyWrites(
     if (profile) {
       await setAppProfile(tx, app.id, profile);
     } else {
-      unusable.add(app.id);
+      unusable.push(app.id);
     }
   }
   return unusable;
