@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import type { TestContext } from "node:test";
 
+import { calendarMonthBoundsUtc } from "@/lib/billing-utils";
 import { upsertAppBillingConfig } from "@/lib/openmeter/billing-profiles";
 import { test } from "@/test-utils/db-guard";
 import {
@@ -202,7 +203,7 @@ async function seedReplacedAccount(
   const user = { clientId: app.clientId, externalUserId: "user_1" };
   const suffix = randomUUID().slice(0, 8);
   const nameOf = (accountId: string | null) => accountId?.split("_")[1] ?? "";
-  const now = Math.floor(Date.now() / 1000);
+  const monthStart = new Date(calendarMonthBoundsUtc(new Date()).start).getTime() / 1000;
 
   t.mock.method(
     globalThis,
@@ -220,7 +221,7 @@ async function seedReplacedAccount(
         id: `in_${name}`,
         status: "paid",
         total: 1000,
-        created: now - (name === "first" ? 60 : 0),
+        created: monthStart + (name === "first" ? 60 : 120),
         customer: `cus_${name}`,
         hosted_invoice_url: `https://invoice.example/${name}`,
       };
@@ -326,6 +327,13 @@ test("an account that cannot answer is an error, not a missing invoice", async (
 
   await assert.rejects(ids(), /503/);
   await assert.rejects(link("in_second"), /503/);
+  assert.equal(await link("in_first"), "https://invoice.example/first");
+});
+
+test("losing access to the current account is an error, not a missing invoice", async (t) => {
+  const { link } = await seedReplacedAccount(t, { second: 403 });
+
+  await assert.rejects(link("in_second"), /403/);
   assert.equal(await link("in_first"), "https://invoice.example/first");
 });
 

@@ -678,10 +678,11 @@ async function readInvoiceLinks(
   };
 }
 
-/** Whether Stripe answered that this account does not have it, or is not ours to read. */
-function isNotOnAccount(err: unknown): boolean {
+/** Whether the account does not have it, or is a former one we lost access to. */
+function isNotOnAccount(err: unknown, { current }: AppUserStripeAccount): boolean {
   return (
-    err instanceof StripeConnectRequestError && [403, 404].includes(err.status)
+    err instanceof StripeConnectRequestError &&
+    (err.status === 404 || (err.status === 403 && !current))
   );
 }
 
@@ -707,9 +708,12 @@ export async function getMerchantConnectInvoiceLinksForAppUser(input: {
       return answer.value;
     }
   }
-  // Not found is only certain when every account could answer.
-  for (const answer of answers) {
-    if (answer.status === "rejected" && !isNotOnAccount(answer.reason)) {
+  // Not found is only certain when every account we can still reach answered.
+  for (const [i, answer] of answers.entries()) {
+    if (
+      answer.status === "rejected" &&
+      !isNotOnAccount(answer.reason, accounts[i])
+    ) {
       throw answer.reason;
     }
   }
