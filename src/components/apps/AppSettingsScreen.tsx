@@ -9,7 +9,7 @@ import TestingStep, {
   type CredentialsClientTab,
 } from "./steps/TestingStep";
 import PlansTab from "./PlansTab";
-import PaymentsTab from "./PaymentsTab";
+import PaymentsTab from "./payments/PaymentsTab";
 import {
   defaultAppFormData,
   type AppFormData,
