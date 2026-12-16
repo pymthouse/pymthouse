@@ -42,7 +42,6 @@ export async function deleteTestUser(id: string): Promise<void> {
   await db.execute(sql`DELETE FROM api_keys WHERE user_id = ${id}`);
   await db.execute(sql`DELETE FROM app_billing_oauth_states WHERE user_id = ${id}`);
   await db.execute(sql`DELETE FROM owner_billing_config WHERE owner_user_id = ${id}`);
-  await db.execute(sql`DELETE FROM merchant_profiles WHERE owner_user_id = ${id}`);
   await db.execute(
     sql`UPDATE owner_billing_config SET updated_by = NULL WHERE updated_by = ${id}`,
   );
@@ -363,7 +362,6 @@ export async function cleanupTestApp(
     );
   }
   await deleteFromOptionalTable("owner_clearinghouse_tenants", "owner_id", ownerId);
-  await deleteFromOptionalTable("merchant_profiles", "owner_user_id", ownerId);
   await db.execute(sql`DELETE FROM users WHERE id = ${ownerId}`);
 }
 

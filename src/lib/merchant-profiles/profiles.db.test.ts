@@ -8,16 +8,21 @@ import {
   appStripeConnectAccounts,
   developerApps,
   merchantProfiles,
+  users,
 } from "@/db/schema";
 import { reassignAppOwner } from "@/lib/admin-reassign-app-owner";
 import { purgeEmptyAccountUser } from "@/lib/account-deletion";
-import { getAppMerchantAccount } from "@/lib/merchant-profiles/account";
+import {
+  getAppMerchantAccount,
+  getMerchantConnectPlane,
+} from "@/lib/merchant-profiles/account";
 import {
   applyConnectedAccountWebhookUpdate,
   syncConnectedAccountFlags,
 } from "@/lib/merchant-profiles/account-flags";
 import {
   disconnectActiveMerchantAccount,
+  handAppToOwner,
   linkAppToAccount,
 } from "@/lib/merchant-profiles/app-link";
 import { switchMerchantConnectPlane } from "@/lib/merchant-profiles/plane-switch";
@@ -26,7 +31,10 @@ import {
   getAppBillingConfig,
   upsertAppBillingConfig,
 } from "@/lib/openmeter/billing-profiles";
-import { setAppSupplierTaxId } from "@/lib/openmeter/supplier-sync";
+import {
+  setAppSupplierTaxId,
+  syncSupplierFromStripe,
+} from "@/lib/openmeter/supplier-sync";
 import { test } from "@/test-utils/db-guard";
 import {
   cleanupTestApp,
@@ -193,6 +201,111 @@ test("an account older code put in place of the linked one is kept", async (t) =
   assert.equal(row?.accountId, account("after"));
 });
 
+test("what older code changed on a linked account survives the next change", async (t) => {
+  const { one, two, account } = await seedTwoApps(t);
+  mockStripe(t, GERMAN_SELLER);
+  await link(one, account("live"), true);
+  await link(two, account("live"), true);
+  await link(one, account("sandbox"), false);
+  await link(one, account("live"), true);
+
+  // Older code refreshes one app only: its flags, seller and tax id.
+  await upsertAppBillingConfig(one, {
+    stripeChargesEnabled: true,
+    stripeDetailsSubmitted: true,
+    supplierName: "Old Code GmbH",
+    supplierSyncedAt: "2026-12-16T00:00:00.000Z",
+    supplierTaxId: "DE7",
+  });
+  await switchMerchantConnectPlane({ clientId: one, livemode: false });
+
+  assert.equal((await getAppMerchantAccount(two))?.chargesEnabled, true);
+  assert.equal((await getMerchantConnectPlane(one, true))?.stripeChargesEnabled, true);
+  const shared = await getAppBillingConfig(two);
+  assert.equal(shared?.supplierName, "Old Code GmbH");
+  assert.equal(shared?.supplierTaxId, "DE7");
+});
+
+test("seller details older code blanked on a plane switch come back", async (t) => {
+  const { one, account } = await seedTwoApps(t);
+  mockStripe(t, GERMAN_SELLER);
+  await link(one, account("live"), true);
+  await syncConnectedAccountFlags(one, account("live"), true);
+  await upsertAppBillingConfig(one, { supplierName: null, supplierSyncedAt: null });
+
+  await setAppSupplierTaxId({ clientId: one, taxId: "DE1" });
+
+  assert.equal((await getAppBillingConfig(one))?.supplierName, "Acme GmbH");
+});
+
+test("a supplier sync reaches an app only older code put on the account", async (t) => {
+  const { ownerId, one, two, account } = await seedTwoApps(t);
+  mockStripe(t, GERMAN_SELLER);
+  await link(one, account("live"), true);
+  await upsertAppBillingConfig(two, {
+    stripeLivemode: true,
+    stripeConnectedAccountId: account("live"),
+  });
+
+  const status = await syncSupplierFromStripe(ownerId, {
+    accountId: account("live"),
+    livemode: true,
+  });
+
+  assert.equal(status, "synced");
+  assert.equal((await getAppBillingConfig(two))?.supplierName, "Acme GmbH");
+});
+
+test("one app's failing OpenMeter profile does not keep the others out of date", async (t) => {
+  const { one, two, account } = await seedTwoApps(t);
+  const stripe = mockStripe(t, GERMAN_SELLER);
+  const previous = process.env.OPENMETER_ROUTE_MODE;
+  process.env.OPENMETER_ROUTE_MODE = "self_hosted";
+  t.after(() => {
+    if (previous === undefined) delete process.env.OPENMETER_ROUTE_MODE;
+    else process.env.OPENMETER_ROUTE_MODE = previous;
+  });
+  for (const appId of [one, two]) {
+    await upsertAppBillingConfig(appId, {
+      openmeterMerchantBillingProfileId: `prof_${appId}`,
+    });
+    await link(appId, account("live"), true);
+  }
+  // Every app's OpenMeter profile fails, so both must have been tried.
+  const tried = new Set<string>();
+  stripe.mock.mockImplementation(async (request) => {
+    const url = request instanceof Request ? request.url : String(request);
+    tried.add(url.split("/").at(-1)?.split("?")[0] ?? "");
+    return Response.json({ title: "down" }, { status: 503 });
+  });
+
+  await assert.rejects(setAppSupplierTaxId({ clientId: one, taxId: "DE1" }));
+
+  assert.deepEqual(tried, new Set([`prof_${one}`, `prof_${two}`]));
+});
+
+test("an app older code put on another owner's account cannot change it", async (t) => {
+  const { one, account } = await seedTwoApps(t);
+  const stranger = await seedDeveloperAppWithClient();
+  t.after(() => cleanupTestApp(stranger));
+  mockStripe(t, GERMAN_SELLER);
+  await link(one, account("theirs"), true);
+  await upsertAppBillingConfig(stranger.clientId, {
+    stripeLivemode: true,
+    stripeConnectedAccountId: account("theirs"),
+    supplierTaxId: "XX1",
+  });
+  const before = await getProfileByAccount(account("theirs"));
+
+  await syncConnectedAccountFlags(stranger.clientId, account("theirs"), true);
+  await assert.rejects(
+    setAppSupplierTaxId({ clientId: stranger.clientId, taxId: "XX2" }),
+    /another developer account/,
+  );
+
+  assert.deepEqual(await getProfileByAccount(account("theirs")), before);
+});
+
 test("an app cannot use another owner's account, and keeps its own", async (t) => {
   const { one, account } = await seedTwoApps(t);
   const stranger = await seedDeveloperAppWithClient();
@@ -232,7 +345,6 @@ test("a tax id older code saved, or typed before joining a merchant, is kept", a
   // Typed on an app with no account, which then joins a merchant without one.
   await setAppSupplierTaxId({ clientId: two, taxId: "DE1" });
   await link(two, live.accountId, true);
-  await applyConnectedAccountWebhookUpdate(live);
   assert.equal((await getAppBillingConfig(one))?.supplierTaxId, "DE1");
 
   // Older code changes one app's column only.
@@ -242,7 +354,8 @@ test("a tax id older code saved, or typed before joining a merchant, is kept", a
     assert.equal((await getAppBillingConfig(appId))?.supplierTaxId, "DE2");
   }
 
-  await setAppSupplierTaxId({ clientId: one, taxId: null });
+  // Clearing it counts as a change too.
+  await upsertAppBillingConfig(one, { supplierTaxId: null });
   await applyConnectedAccountWebhookUpdate(live);
   for (const appId of [one, two]) {
     assert.equal((await getAppBillingConfig(appId))?.supplierTaxId, null);
@@ -285,6 +398,14 @@ test("a profile follows its app to a new owner, unless another app uses it", asy
   assert.equal(shared.ok, false);
   assert.equal((await getProfileByAccount(account("live")))?.ownerUserId, ownerId);
 
+  // An app only older code put on the account counts as well.
+  await disconnectActiveMerchantAccount(two);
+  await upsertAppBillingConfig(two, {
+    stripeConnectedAccountId: account("live"),
+  });
+  const unlinked = await reassignAppOwner({ appId: one, newOwnerUserId: nextOwner });
+  assert.equal(unlinked.ok, false);
+
   await disconnectActiveMerchantAccount(two);
   const alone = await reassignAppOwner({ appId: one, newOwnerUserId: nextOwner });
   assert.equal(alone.ok, true);
@@ -294,19 +415,55 @@ test("a profile follows its app to a new owner, unless another app uses it", asy
   );
 });
 
-test("closing an account removes the profiles no app uses", async () => {
-  const userId = await createTestUser();
-  const accountId = `acct_closed_${randomUUID().slice(0, 8)}`;
-  await db.insert(merchantProfiles).values({
-    id: randomUUID(),
-    ownerUserId: userId,
-    livemode: true,
-    label: "Unused",
-    stripeConnectedAccountId: accountId,
-  });
-  await purgeEmptyAccountUser(userId);
-  assert.equal(await getProfileByAccount(accountId), null);
+test("a link and a transfer at the same time never leave an app on another owner's profile", async (t) => {
+  const { ownerId, one, two, account } = await seedTwoApps(t);
+  const nextOwner = await createTestUser();
+  t.after(() => deleteTestUser(nextOwner));
+
+  for (let round = 0; round < 10; round += 1) {
+    const accountId = account(`round${round}`);
+    await link(one, accountId, true);
+    const [linked, moved] = await Promise.allSettled([
+      link(two, accountId, true),
+      handAppToOwner(one, nextOwner),
+    ]);
+
+    const transferred = moved.status === "fulfilled" && moved.value;
+    assert.equal(linked.status, transferred ? "rejected" : "fulfilled");
+    const owner = transferred ? nextOwner : ownerId;
+    assert.equal((await getProfileByAccount(accountId))?.ownerUserId, owner);
+
+    await disconnectActiveMerchantAccount(two);
+    if (transferred) {
+      await handAppToOwner(one, ownerId);
+    }
+  }
 });
+
+const ACCOUNT_REMOVALS: Array<[string, (userId: string) => Promise<unknown>]> = [
+  ["closing an account", purgeEmptyAccountUser],
+  // As account deletion did before it knew about profiles.
+  [
+    "deleting the user row",
+    (userId) => db.delete(users).where(eq(users.id, userId)),
+  ],
+];
+
+for (const [name, remove] of ACCOUNT_REMOVALS) {
+  test(`${name} removes the profiles no app uses`, async () => {
+    const userId = await createTestUser();
+    const accountId = `acct_closed_${randomUUID().slice(0, 8)}`;
+    await db.insert(merchantProfiles).values({
+      id: randomUUID(),
+      ownerUserId: userId,
+      livemode: true,
+      label: "Unused",
+      stripeConnectedAccountId: accountId,
+    });
+    await remove(userId);
+    assert.equal(await getProfileByAccount(accountId), null);
+  });
+}
 
 test("webhooks and plane switches on shared profiles do not block each other", async (t) => {
   const { one, two, account } = await seedTwoApps(t);

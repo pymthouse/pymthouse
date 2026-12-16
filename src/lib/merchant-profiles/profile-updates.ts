@@ -1,16 +1,11 @@
 /**
  * Changes to a merchant profile, which reach every app linked to it.
  */
-import { and, asc, eq, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import type { PgUpdateSetSource } from "drizzle-orm/pg-core";
-import { db } from "@/db/index";
 import { appStripeConnectAccounts, merchantProfiles } from "@/db/schema";
-import { ensureAppProfiles, refreshAppConnect } from "./app-link";
-import { adoptLegacyTaxId } from "./legacy-columns";
-import type { MerchantProfile } from "./profiles";
-
-/** A Stripe connected account and the plane it is on. */
-export type StripeAccountRef = { accountId: string; livemode: boolean };
+import { changeOwnerProfiles } from "./owner-profiles";
+import type { MerchantProfile, StripeAccountRef } from "./profiles";
 
 export type ProfileUpdate = {
   profile: MerchantProfile;
@@ -19,45 +14,33 @@ export type ProfileUpdate = {
 };
 
 /**
- * Change a profile and every app linked to it, in one transaction. Null when
- * the account has no profile on that plane.
- *
- * Locks the profile, then each app's billing row in id order. Code that starts
- * from one app's row must not update a profile it did not just create, or the
- * two could deadlock.
+ * Change the owner's profile for the account, and so every app on it. Null when
+ * the owner has no such profile.
  */
 async function updateProfile(
+  ownerId: string,
   account: StripeAccountRef,
   values: PgUpdateSetSource<typeof merchantProfiles>,
 ): Promise<ProfileUpdate | null> {
-  return db.transaction(async (tx) => {
-    const [current] = await tx
-      .select()
-      .from(merchantProfiles)
+  return changeOwnerProfiles(ownerId, async (tx) => {
+    const [profile] = await tx
+      .update(merchantProfiles)
+      .set({ ...values, updatedAt: new Date().toISOString() })
       .where(
         and(
+          eq(merchantProfiles.ownerUserId, ownerId),
           eq(merchantProfiles.stripeConnectedAccountId, account.accountId),
           eq(merchantProfiles.livemode, account.livemode),
         ),
       )
-      .for("no key update");
-    if (!current) {
+      .returning();
+    if (!profile) {
       return null;
     }
-    await adoptLegacyTaxId(tx, current);
-    const [profile] = await tx
-      .update(merchantProfiles)
-      .set({ ...values, updatedAt: new Date().toISOString() })
-      .where(eq(merchantProfiles.id, current.id))
-      .returning();
     const links = await tx
       .select({ appId: appStripeConnectAccounts.clientId })
       .from(appStripeConnectAccounts)
-      .where(eq(appStripeConnectAccounts.merchantProfileId, profile.id))
-      .orderBy(asc(appStripeConnectAccounts.clientId));
-    for (const { appId } of links) {
-      await refreshAppConnect(tx, appId);
-    }
+      .where(eq(appStripeConnectAccounts.merchantProfileId, profile.id));
     return { profile, appIds: links.map((link) => link.appId) };
   });
 }
@@ -70,11 +53,12 @@ export type AccountFlags = {
 
 /** Store what Stripe says the account can do. */
 export async function saveAccountFlags(
+  ownerId: string,
   account: StripeAccountRef,
   flags: AccountFlags,
 ) {
   const ready = flags.chargesEnabled && flags.detailsSubmitted;
-  return updateProfile(account, {
+  return updateProfile(ownerId, account, {
     stripeChargesEnabled: flags.chargesEnabled,
     stripePayoutsEnabled: flags.payoutsEnabled,
     stripeDetailsSubmitted: flags.detailsSubmitted,
@@ -105,13 +89,14 @@ export type ProfileSupplier = Pick<
  * its stored value. Never touches the tax id the developer typed.
  */
 export async function saveStripeSupplier(
+  ownerId: string,
   account: StripeAccountRef,
   supplier: ProfileSupplier,
 ) {
   const known = Object.fromEntries(
     Object.entries(supplier).filter(([, value]) => value !== null),
   );
-  return updateProfile(account, {
+  return updateProfile(ownerId, account, {
     ...known,
     supplierSyncedAt: new Date().toISOString(),
   });
@@ -119,24 +104,9 @@ export async function saveStripeSupplier(
 
 /** Store the tax id the developer typed. */
 export async function saveSupplierTaxId(
+  ownerId: string,
   account: StripeAccountRef,
   taxId: string | null,
 ) {
-  return updateProfile(account, { supplierTaxId: taxId });
-}
-
-/**
- * Run `save` for an account `appId` uses. When older code stored the account
- * without a profile, make the profile and run it again.
- */
-export async function saveForApp(
-  appId: string,
-  save: () => Promise<ProfileUpdate | null>,
-): Promise<ProfileUpdate | null> {
-  const saved = await save();
-  if (saved?.appIds.includes(appId)) {
-    return saved;
-  }
-  await ensureAppProfiles(appId);
-  return save();
+  return updateProfile(ownerId, account, { supplierTaxId: taxId });
 }

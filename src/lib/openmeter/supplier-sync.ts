@@ -7,14 +7,12 @@
  */
 import { getHostedAdminClient } from "./admin-client";
 import { getAppMerchantAccount } from "@/lib/merchant-profiles/account";
-import { ensureAppProfiles } from "@/lib/merchant-profiles/app-link";
+import { getAppOwnerId } from "@/lib/merchant-profiles/owner-profiles";
 import {
-  saveForApp,
   saveStripeSupplier,
   saveSupplierTaxId,
-  type StripeAccountRef,
 } from "@/lib/merchant-profiles/profile-updates";
-import { getProfileByAccount } from "@/lib/merchant-profiles/profiles";
+import type { StripeAccountRef } from "@/lib/merchant-profiles/profiles";
 import {
   getAppBillingConfig,
   persistMerchantBillingProfileIdIfMissing,
@@ -119,22 +117,6 @@ export async function syncSupplierToOpenMeterProfile(input: {
   } as Parameters<typeof client.billing.profiles.update>[1]);
 }
 
-export type SyncSupplierResult = {
-  status: "synced" | "onboarding_incomplete" | "no_account" | "pushed_partial";
-  gaps: SupplierGap[];
-};
-
-function storedSupplierGaps(
-  row: Parameters<typeof resolveMerchantChargeModel>[0],
-): SupplierGap[] {
-  return supplierGaps({
-    country: row.supplierCountry,
-    name: row.supplierName,
-    taxId: row.supplierTaxId,
-    taxIdOnFileAtStripe: row.supplierTaxIdOnFileAtStripe,
-  });
-}
-
 /** The OpenMeter billing profile that sells for this app, if it has one. */
 async function openMeterSellerProfileId(
   config: NonNullable<Awaited<ReturnType<typeof getAppBillingConfig>>>,
@@ -157,46 +139,53 @@ async function openMeterSellerProfileId(
  */
 async function pushSupplier(appIds: string[], livemode: boolean): Promise<void> {
   const pushed = new Set<string>();
+  const failures: unknown[] = [];
   for (const appId of appIds) {
-    const config = await getAppBillingConfig(appId);
-    if (config?.stripeLivemode !== livemode) {
-      continue;
+    try {
+      const config = await getAppBillingConfig(appId);
+      if (config?.stripeLivemode !== livemode) {
+        continue;
+      }
+      const profileId = await openMeterSellerProfileId(config);
+      if (!profileId || pushed.has(profileId)) {
+        continue;
+      }
+      pushed.add(profileId);
+      await syncSupplierToOpenMeterProfile({
+        profileId,
+        name: supplierDisplayName(config),
+        supplier: supplierFromBillingConfig(config),
+      });
+    } catch (err) {
+      // One app's billing profile must not keep the others out of date.
+      failures.push(err);
     }
-    const profileId = await openMeterSellerProfileId(config);
-    if (!profileId || pushed.has(profileId)) {
-      continue;
-    }
-    pushed.add(profileId);
-    await syncSupplierToOpenMeterProfile({
-      profileId,
-      name: supplierDisplayName(config),
-      supplier: supplierFromBillingConfig(config),
-    });
+  }
+  if (failures.length > 0) {
+    throw failures[0];
   }
 }
 
+export type SyncSupplierStatus = "synced" | "onboarding_incomplete" | "no_account";
+
 /**
- * Read the account's seller details from Stripe, store them on its merchant
- * profile and push them to the billing profile of every app that uses it. Never
- * overwrites the tax id the developer typed.
+ * Read the account's seller details from Stripe, store them on the owner's
+ * merchant profile and push them to the billing profile of every app that uses
+ * it. Never overwrites the tax id the developer typed.
  */
 export async function syncSupplierFromStripe(
+  ownerId: string,
   account: StripeAccountRef,
-): Promise<SyncSupplierResult> {
-  const stored = await getProfileByAccount(account.accountId);
-  if (stored?.livemode !== account.livemode) {
-    return { status: "no_account", gaps: ["country", "name"] };
-  }
+): Promise<SyncSupplierStatus> {
   const identity = await fetchConnectedAccountIdentity(
     account.accountId,
     account.livemode,
   );
   // Onboarding has not produced a country yet.
   if (!identity.detailsSubmitted && !identity.country) {
-    return { status: "onboarding_incomplete", gaps: storedSupplierGaps(stored) };
+    return "onboarding_incomplete";
   }
-
-  const saved = await saveStripeSupplier(account, {
+  const saved = await saveStripeSupplier(ownerId, account, {
     supplierCountry: identity.country,
     supplierName: identity.legalName,
     supplierBusinessType: identity.businessType,
@@ -207,20 +196,11 @@ export async function syncSupplierFromStripe(
     supplierAddressPostalCode: identity.addressPostalCode,
     supplierTaxIdOnFileAtStripe: identity.taxIdProvided,
   });
-  await pushSupplier(saved?.appIds ?? [], account.livemode);
-  const gaps = storedSupplierGaps(saved?.profile ?? stored);
-  return { status: gaps.length === 0 ? "synced" : "pushed_partial", gaps };
-}
-
-/** {@link syncSupplierFromStripe} for an account known to be `appId`'s. */
-export async function syncAppSupplierFromStripe(
-  appId: string,
-  account: StripeAccountRef,
-): Promise<SyncSupplierResult> {
-  if (!(await getProfileByAccount(account.accountId))) {
-    await ensureAppProfiles(appId);
+  if (!saved) {
+    return "no_account";
   }
-  return syncSupplierFromStripe(account);
+  await pushSupplier(saved.appIds, account.livemode);
+  return "synced";
 }
 
 /**
@@ -238,10 +218,12 @@ export async function setAppSupplierTaxId(input: {
     await upsertAppBillingConfig(input.clientId, { supplierTaxId: taxId });
     return;
   }
-  const saved = await saveForApp(input.clientId, () =>
-    saveSupplierTaxId(account, taxId),
-  );
-  await pushSupplier(saved?.appIds ?? [], account.livemode);
+  const ownerId = await getAppOwnerId(input.clientId);
+  const saved = await saveSupplierTaxId(ownerId, account, taxId);
+  if (!saved) {
+    throw new Error("This Stripe account belongs to another developer account");
+  }
+  await pushSupplier(saved.appIds, account.livemode);
 }
 
 /** Prefer direct when supplier is complete; otherwise destination (platform MoR). */

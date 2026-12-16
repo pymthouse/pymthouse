@@ -5,7 +5,6 @@ import {
   apiKeys,
   appBillingOauthStates,
   appUsers,
-  merchantProfiles,
   ownerBillingConfig,
   ownerClearinghouseTenants,
   providerAdmins,
@@ -104,10 +103,6 @@ export async function purgeEmptyAccountUser(userId: string): Promise<void> {
     await tx.execute(
       sql`UPDATE subscriptions SET user_id = NULL WHERE user_id = ${trimmed}`,
     );
-    // No app is left to use them. The accounts stay at Stripe, with the merchant.
-    await tx
-      .delete(merchantProfiles)
-      .where(eq(merchantProfiles.ownerUserId, trimmed));
     // Superseded per-owner tenant rows (0058 moved each to an app); they would block the delete.
     await tx.delete(ownerClearinghouseTenants).where(eq(ownerClearinghouseTenants.ownerId, trimmed));
     await tx.delete(users).where(eq(users.id, trimmed));

@@ -1,39 +1,33 @@
 /**
- * Which merchant profile an app uses on each Stripe plane
- * (`app_stripe_connect_accounts`), and which plane is active.
- *
- * Every change goes through `changeAppInside`. It locks the app's billing row,
- * so changes to one app run one after another, and brings the old columns up to
- * date before it commits.
+ * Which merchant profile an app uses on each Stripe plane, and which plane is
+ * active.
  */
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray, ne } from "drizzle-orm";
 import { v4 as uuidv4 } from "uuid";
-import { db } from "@/db/index";
-import { appBillingConfig, appStripeConnectAccounts } from "@/db/schema";
+import {
+  appBillingConfig,
+  appStripeConnectAccounts,
+  developerApps,
+  merchantProfiles,
+} from "@/db/schema";
 import {
   platformDefaultApplicationFeeBps,
   platformDefaultEndUserCap,
 } from "@/lib/billing/platform-billing-defaults";
 import type { StripeOnboardingMethod } from "@/lib/stripe/connect-accounts";
 import type { ConnectDb } from "./account";
-import {
-  adoptLegacyAccounts,
-  copyProfilesToLegacyColumns,
-  type AppBillingRow,
-} from "./legacy-columns";
-import {
-  ensureMerchantProfile,
-  fillMissingTaxId,
-  setAppProfile,
-  type MerchantProfile,
-} from "./profiles";
+import { changeOwnerProfiles, getAppOwnerId } from "./owner-profiles";
+import { clearAppProfile, findOrCreateProfile, setAppProfile } from "./profiles";
 
-/** Lock the app's billing row, creating it when the app has none. */
-async function lockAppBillingRow(
-  exec: ConnectDb,
-  appId: string,
-): Promise<AppBillingRow> {
-  await exec
+type AppRow = {
+  ownerId: string;
+  name: string;
+  billing: typeof appBillingConfig.$inferSelect;
+};
+
+/** The app and its billing row, made when it has none. */
+async function loadApp(tx: ConnectDb, appId: string): Promise<AppRow> {
+  await tx
     .insert(appBillingConfig)
     .values({
       id: uuidv4(),
@@ -42,80 +36,34 @@ async function lockAppBillingRow(
       applicationFeeBps: platformDefaultApplicationFeeBps(),
     })
     .onConflictDoNothing({ target: appBillingConfig.clientId });
-  const [row] = await exec
-    .select()
-    .from(appBillingConfig)
-    .where(eq(appBillingConfig.clientId, appId))
-    .for("update")
-    .limit(1);
-  return row;
+  const [app] = await tx
+    .select({
+      ownerId: developerApps.ownerId,
+      name: developerApps.name,
+      billing: appBillingConfig,
+    })
+    .from(developerApps)
+    .innerJoin(appBillingConfig, eq(appBillingConfig.clientId, developerApps.id))
+    .where(eq(developerApps.id, appId));
+  return app;
 }
 
-type AppChange<T> = (tx: ConnectDb, app: AppBillingRow) => Promise<T>;
-
-async function changeAppInside<T>(
-  tx: ConnectDb,
+async function changeApp<T>(
   appId: string,
-  change: AppChange<T>,
+  change: (tx: ConnectDb, app: AppRow) => Promise<T>,
 ): Promise<T> {
-  const app = await lockAppBillingRow(tx, appId);
-  await adoptLegacyAccounts(tx, app);
-  const result = await change(tx, app);
-  await copyProfilesToLegacyColumns(tx, appId);
-  return result;
-}
-
-async function changeApp<T>(appId: string, change: AppChange<T>): Promise<T> {
-  return db.transaction((tx) => changeAppInside(tx, appId, change));
-}
-
-/** Bring the app's old columns up to date with its profiles. */
-export async function refreshAppConnect(
-  tx: ConnectDb,
-  appId: string,
-): Promise<void> {
-  await changeAppInside(tx, appId, async () => undefined);
-}
-
-/**
- * Make sure each account the app uses has a profile and a link. Older code can
- * have stored one without them.
- */
-export async function ensureAppProfiles(appId: string): Promise<void> {
-  await changeApp(appId, async () => undefined);
-}
-
-/**
- * Link the app to the account on that plane and make the plane active. Replaces
- * the plane's previous account.
- */
-export async function linkAppToAccount(input: {
-  appId: string;
-  accountId: string;
-  livemode: boolean;
-  onboardingMethod: StripeOnboardingMethod;
-}): Promise<MerchantProfile> {
-  const { appId, accountId, livemode } = input;
-  const link: AppChange<MerchantProfile> = async (tx, app) => {
-    const profile = await ensureMerchantProfile(tx, {
-      appId,
-      accountId,
-      livemode,
-      initial: {
-        stripeOnboardingMethod: input.onboardingMethod,
-        // Typed before there was an account, or for the app's other plane.
-        supplierTaxId: app.supplierTaxId,
-      },
-    });
-    await setAppProfile(tx, appId, profile);
-    await setActivePlane(tx, appId, livemode);
-    return profile;
-  };
-  return db.transaction(async (tx) => {
-    // First, because a profile is always locked before an app's billing row.
-    await fillMissingTaxId(tx, accountId, appId);
-    return changeAppInside(tx, appId, link);
-  });
+  const ownerId = await getAppOwnerId(appId);
+  return changeOwnerProfiles(
+    ownerId,
+    async (tx) => {
+      const app = await loadApp(tx, appId);
+      if (app.ownerId !== ownerId) {
+        throw new Error("The app changed owner meanwhile. Try again.");
+      }
+      return change(tx, app);
+    },
+    appId,
+  );
 }
 
 async function setActivePlane(
@@ -129,13 +77,45 @@ async function setActivePlane(
     .where(eq(appBillingConfig.clientId, appId));
 }
 
+/**
+ * Link the app to the account on that plane and make the plane active. Replaces
+ * the plane's previous account. Throws when the account is not the app owner's
+ * to use.
+ */
+export async function linkAppToAccount(input: {
+  appId: string;
+  accountId: string;
+  livemode: boolean;
+  onboardingMethod: StripeOnboardingMethod;
+}): Promise<void> {
+  const { appId, accountId, livemode } = input;
+  await changeApp(appId, async (tx, app) => {
+    const profile = await findOrCreateProfile(
+      tx,
+      { ownerId: app.ownerId, label: app.name },
+      { accountId, livemode },
+      {
+        stripeOnboardingMethod: input.onboardingMethod,
+        supplierTaxId: app.billing.supplierTaxId,
+      },
+    );
+    if (!profile) {
+      throw new Error(
+        "This Stripe account belongs to another developer account or the other Stripe mode",
+      );
+    }
+    await setAppProfile(tx, appId, profile);
+    await setActivePlane(tx, appId, livemode);
+  });
+}
+
 /** Make `livemode` the app's active plane. False when it already was. */
 export async function activateAppPlane(
   appId: string,
   livemode: boolean,
 ): Promise<boolean> {
   return changeApp(appId, async (tx, app) => {
-    if (app.stripeLivemode === livemode) {
+    if (app.billing.stripeLivemode === livemode) {
       return false;
     }
     await setActivePlane(tx, appId, livemode);
@@ -150,14 +130,48 @@ export async function activateAppPlane(
 export async function disconnectActiveMerchantAccount(
   appId: string,
 ): Promise<void> {
-  await changeApp(appId, async (tx, app) => {
-    await tx
-      .delete(appStripeConnectAccounts)
+  await changeApp(appId, (tx, app) =>
+    clearAppProfile(tx, appId, app.billing.stripeLivemode),
+  );
+}
+
+/**
+ * Give the app, and the profiles it uses, to a new owner. False, and nothing
+ * changed, when another app uses one of them too: it would be left collecting
+ * on somebody else's account.
+ */
+export async function handAppToOwner(
+  appId: string,
+  newOwnerId: string,
+): Promise<boolean> {
+  return changeApp(appId, async (tx) => {
+    const links = await tx
+      .select({ profileId: appStripeConnectAccounts.merchantProfileId })
+      .from(appStripeConnectAccounts)
+      .where(eq(appStripeConnectAccounts.clientId, appId));
+    const profileIds = links.flatMap(({ profileId }) => profileId ?? []);
+    const others = await tx
+      .select({ id: appStripeConnectAccounts.id })
+      .from(appStripeConnectAccounts)
       .where(
         and(
-          eq(appStripeConnectAccounts.clientId, appId),
-          eq(appStripeConnectAccounts.livemode, app.stripeLivemode),
+          inArray(appStripeConnectAccounts.merchantProfileId, profileIds),
+          ne(appStripeConnectAccounts.clientId, appId),
         ),
-      );
+      )
+      .limit(1);
+    if (others.length > 0) {
+      return false;
+    }
+    const updatedAt = new Date().toISOString();
+    await tx
+      .update(merchantProfiles)
+      .set({ ownerUserId: newOwnerId, updatedAt })
+      .where(inArray(merchantProfiles.id, profileIds));
+    await tx
+      .update(developerApps)
+      .set({ ownerId: newOwnerId, updatedAt })
+      .where(eq(developerApps.id, appId));
+    return true;
   });
 }

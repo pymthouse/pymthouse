@@ -766,7 +766,9 @@ export const merchantProfiles = pgTable(
   {
     id: text("id").primaryKey(),
     /** Null means platform-owned. */
-    ownerUserId: text("owner_user_id").references(() => users.id),
+    ownerUserId: text("owner_user_id").references(() => users.id, {
+      onDelete: "cascade",
+    }),
     /** true = live Stripe platform, false = sandbox. */
     livemode: boolean("livemode").notNull(),
     label: text("label").notNull(),

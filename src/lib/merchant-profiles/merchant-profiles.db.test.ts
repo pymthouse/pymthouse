@@ -31,10 +31,8 @@ import {
 } from "@/lib/merchant-profiles/account";
 import { startMerchantConnect } from "@/lib/merchant-profiles/onboarding";
 import { switchMerchantConnectPlane } from "@/lib/merchant-profiles/plane-switch";
-import {
-  saveAccountFlags,
-  saveForApp,
-} from "@/lib/merchant-profiles/profile-updates";
+import { getAppOwnerId } from "@/lib/merchant-profiles/owner-profiles";
+import { saveAccountFlags } from "@/lib/merchant-profiles/profile-updates";
 import { test } from "@/test-utils/db-guard";
 import {
   cleanupTestApp,
@@ -332,8 +330,10 @@ test("stale Connect flag persist after plane switch does not corrupt active acct
   assert.equal(activeBefore?.stripeConnectedAccountId, "acct_race_sandbox");
 
   // Flag refresh that started on live before the switch finishes afterward.
-  await saveForApp(app.clientId, () =>
-    saveAccountFlags({ accountId: "acct_race_live", livemode: true }, READY),
+  await saveAccountFlags(
+    await getAppOwnerId(app.clientId),
+    { accountId: "acct_race_live", livemode: true },
+    READY,
   );
 
   const activeAfter = await getAppBillingConfig(app.clientId);
@@ -787,9 +787,12 @@ test("disconnectActiveMerchantAccount keeps the other plane's account", async (t
   await upsertAppBillingConfig(clientId, {
     stripeConnectedAccountId: accountId("live"),
   });
+  const ownerId = await getAppOwnerId(clientId);
   const liveRefresh = () =>
-    saveForApp(clientId, () =>
-      saveAccountFlags({ accountId: accountId("live"), livemode: true }, READY),
+    saveAccountFlags(
+      ownerId,
+      { accountId: accountId("live"), livemode: true },
+      READY,
     );
   await liveRefresh();
   assert.ok(await getMerchantConnectPlane(clientId, true));

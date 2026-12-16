@@ -30,6 +30,7 @@ import {
   isMerchantAccountReady,
   type MerchantAccount,
 } from "@/lib/merchant-profiles/account";
+import { getAppOwnerId } from "@/lib/merchant-profiles/owner-profiles";
 import { sanitizeForLog } from "@/lib/sanitize-for-log";
 import type {
   MerchantConnectPlaneSwitch,
@@ -107,14 +108,14 @@ function parseIntegerField(
 }
 
 async function refreshSupplierFromStripe(
-  appId: string,
+  ownerId: string,
   account: MerchantAccount,
 ): Promise<void> {
   try {
-    const { syncAppSupplierFromStripe } = await import(
+    const { syncSupplierFromStripe } = await import(
       "@/lib/openmeter/supplier-sync"
     );
-    await syncAppSupplierFromStripe(appId, account);
+    await syncSupplierFromStripe(ownerId, account);
   } catch (err) {
     console.warn(
       "supplier sync before merchant mode switch failed",
@@ -175,7 +176,7 @@ async function ensureMerchantModeReady(
   }
   // Self-heal: Connect may be ready before webhook/status synced supplier
   // country/name into Neon. Refresh from Stripe before gating.
-  await refreshSupplierFromStripe(appId, account);
+  await refreshSupplierFromStripe(await getAppOwnerId(appId), account);
   return rejectIfSupplierIncomplete(await getAppBillingConfig(appId), fields);
 }
 

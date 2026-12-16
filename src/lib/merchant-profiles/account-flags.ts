@@ -4,15 +4,12 @@
 import { sanitizeForLog } from "@/lib/sanitize-for-log";
 import { refreshConnectedAccountStatus } from "@/lib/stripe/connect-accounts";
 import { getAppMerchantAccount } from "./account";
-import { ensureAppProfiles } from "./app-link";
-import { appsWithUnlinkedAccount } from "./legacy-columns";
 import {
-  saveAccountFlags,
-  saveForApp,
-  type AccountFlags,
-  type StripeAccountRef,
-} from "./profile-updates";
-import { getProfileByAccount } from "./profiles";
+  createProfileFromLegacyColumns,
+  getAppOwnerId,
+} from "./owner-profiles";
+import { saveAccountFlags, type AccountFlags } from "./profile-updates";
+import { getProfileByAccount, type StripeAccountRef } from "./profiles";
 
 /** Read the account's flags and seller details from Stripe and store them. */
 export async function syncConnectedAccountFlags(
@@ -27,20 +24,24 @@ export async function syncConnectedAccountFlags(
     detailsSubmitted: status.detailsSubmitted,
   };
   const account = { accountId, livemode };
-  await saveForApp(clientId, () => saveAccountFlags(account, flags));
+  const ownerId = await getAppOwnerId(clientId);
+  await saveAccountFlags(ownerId, account, flags);
   // Keep the invoice supplier in sync whenever flags are refreshed (return URL,
   // Account Link refresh, GET status). Without this, merchant mode sees an
   // empty country and name.
-  await syncSupplierBestEffort(account);
+  await syncSupplierBestEffort(ownerId, account);
   return flags;
 }
 
-async function syncSupplierBestEffort(account: StripeAccountRef): Promise<void> {
+async function syncSupplierBestEffort(
+  ownerId: string,
+  account: StripeAccountRef,
+): Promise<void> {
   try {
     const { syncSupplierFromStripe } = await import(
       "@/lib/openmeter/supplier-sync"
     );
-    await syncSupplierFromStripe(account);
+    await syncSupplierFromStripe(ownerId, account);
   } catch (err) {
     console.warn(
       "supplier sync after Connect flag refresh failed",
@@ -64,24 +65,28 @@ export async function applyConnectedAccountWebhookUpdate(
   },
 ): Promise<{ updated: boolean; clientIds: string[]; ignored?: string }> {
   const { accountId, expectedLivemode: livemode } = input;
-  for (const appId of await appsWithUnlinkedAccount(accountId)) {
-    await ensureAppProfiles(appId);
-  }
-  const profile = await getProfileByAccount(accountId);
+  let profile = await getProfileByAccount(accountId);
   if (!profile) {
+    await createProfileFromLegacyColumns(accountId);
+    profile = await getProfileByAccount(accountId);
+  }
+  if (!profile?.ownerUserId) {
     return { updated: false, clientIds: [] };
   }
   if (profile.livemode !== livemode) {
     return { updated: false, clientIds: [], ignored: "livemode_mismatch" };
   }
   const account = { accountId, livemode };
-  const saved = await saveAccountFlags(account, {
+  const saved = await saveAccountFlags(profile.ownerUserId, account, {
     chargesEnabled: input.chargesEnabled,
     payoutsEnabled: input.payoutsEnabled,
     detailsSubmitted: input.detailsSubmitted,
   });
-  await syncSupplierBestEffort(account);
-  return { updated: true, clientIds: saved?.appIds ?? [] };
+  if (!saved) {
+    return { updated: false, clientIds: [] };
+  }
+  await syncSupplierBestEffort(profile.ownerUserId, account);
+  return { updated: true, clientIds: saved.appIds };
 }
 
 export async function syncMerchantConnectStatus(clientId: string): Promise<void> {

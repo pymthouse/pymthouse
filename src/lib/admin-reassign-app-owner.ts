@@ -1,13 +1,13 @@
 import { eq } from "drizzle-orm";
 
 import { db } from "@/db/index";
-import { developerApps, users } from "@/db/schema";
+import { users } from "@/db/schema";
 import {
   fundedOwnerBlocksReassign,
   ownerHasPrepaidCredits,
 } from "@/lib/account-deletion";
 import { loadAppBalanceBinding } from "@/lib/clearinghouse/authority";
-import { handAppProfilesToOwner } from "@/lib/merchant-profiles/profiles";
+import { handAppToOwner } from "@/lib/merchant-profiles/app-link";
 import { getOwnerPrepaidCreditBalance } from "@/lib/openmeter/credit-allowance-summary";
 import { isPlatformDefaultAppRow } from "@/lib/platform-default-app";
 import {
@@ -76,20 +76,7 @@ export async function reassignAppOwner(input: {
   }
 
   const previousOwnerId = app.ownerId;
-  const moved = await db.transaction(async (tx) => {
-    if (!(await handAppProfilesToOwner(tx, app.id, newOwnerUserId))) {
-      return false;
-    }
-    await tx
-      .update(developerApps)
-      .set({
-        ownerId: newOwnerUserId,
-        updatedAt: new Date().toISOString(),
-      })
-      .where(eq(developerApps.id, app.id));
-    return true;
-  });
-  if (!moved) {
+  if (!(await handAppToOwner(app.id, newOwnerUserId))) {
     return {
       ok: false,
       status: 400,

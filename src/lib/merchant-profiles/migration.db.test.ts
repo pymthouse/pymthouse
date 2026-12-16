@@ -1,6 +1,6 @@
 /**
- * Runs `drizzle/0067_merchant_profiles.sql` on a private copy of the tables it
- * reads, in the states production data can be in. Delete it with the old
+ * Runs the merchant profile migrations on a private copy of the tables they
+ * read, in the states production data can be in. Delete it with the old
  * columns.
  */
 import assert from "node:assert/strict";
@@ -12,10 +12,14 @@ import postgres from "postgres";
 
 import { test } from "@/test-utils/db-guard";
 
-const MIGRATION = readFileSync(
-  path.join(process.cwd(), "drizzle/0067_merchant_profiles.sql"),
-  "utf8",
-).split("--> statement-breakpoint");
+const STATEMENTS = [
+  "0067_merchant_profiles.sql",
+  "0068_merchant_profiles_shared.sql",
+].flatMap((file) =>
+  readFileSync(path.join(process.cwd(), "drizzle", file), "utf8").split(
+    "--> statement-breakpoint",
+  ),
+);
 
 type Sql = postgres.ReservedSql;
 
@@ -50,7 +54,7 @@ async function beforeMigration(t: TestContext): Promise<Sql> {
 
 async function migrate(sql: Sql): Promise<void> {
   await sql`BEGIN`;
-  for (const statement of MIGRATION) {
+  for (const statement of STATEMENTS) {
     await sql.unsafe(statement);
   }
   await sql`COMMIT`;
@@ -171,6 +175,26 @@ test("0067 gives every account one profile and every app a link for each plane i
       ["acct_used", "dan", "Name of mismatch", true, null, null],
     ],
   );
+
+  // Apps on one account now agree with its profile.
+  const shared = await sql`
+    SELECT c.client_id AS app, c.supplier_tax_id AS tax, c.supplier_name AS supplier,
+      l.stripe_charges_enabled AS charges
+    FROM app_billing_config c
+    JOIN app_stripe_connect_accounts l ON l.client_id = c.client_id
+    WHERE c.client_id LIKE 'shared%' ORDER BY 1`;
+  assert.deepEqual(
+    shared.map((row) => Object.values(row)),
+    [
+      ["shared_1", "DE2", null, true],
+      ["shared_2", "DE2", null, true],
+    ],
+  );
+
+  await sql`DELETE FROM app_stripe_connect_accounts WHERE client_id = 'mismatch'`;
+  await sql`DELETE FROM users WHERE id = 'dan'`;
+  const left = await sql`SELECT 1 FROM merchant_profiles WHERE owner_user_id = 'dan'`;
+  assert.equal(left.length, 0);
 });
 
 const CONFLICTS: Array<[string, RegExp, (sql: Sql) => Promise<void>]> = [

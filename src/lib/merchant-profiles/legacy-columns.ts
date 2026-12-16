@@ -5,210 +5,238 @@
  * Readers still use them, and code older than merchant profiles still writes
  * them: production runs it while a deploy finishes or after a rollback, and
  * staging whenever an older branch is deployed. So for one release every change
- * takes in what older code wrote, then copies the profiles back. Delete this
- * file together with the columns, once `account.ts` reads profiles.
+ * first takes in what older code wrote, then copies the profiles back. Delete
+ * this file together with the columns, once `account.ts` reads profiles.
+ *
+ * The copies always equal the profile, so one that differs was written by older
+ * code.
  */
-import { and, desc, eq, ne, sql } from "drizzle-orm";
-import { db } from "@/db/index";
+import { asc, eq } from "drizzle-orm";
 import {
   appBillingConfig,
   appStripeConnectAccounts,
+  developerApps,
   merchantProfiles,
 } from "@/db/schema";
 import type { ConnectDb } from "./account";
 import {
-  ensureMerchantProfile,
+  findOrCreateProfile,
   setAppProfile,
   type MerchantProfile,
 } from "./profiles";
 
-export type AppBillingRow = typeof appBillingConfig.$inferSelect;
+const NO_ACCOUNT = {
+  stripeOnboardingMethod: null,
+  stripeChargesEnabled: false,
+  stripePayoutsEnabled: false,
+  stripeDetailsSubmitted: false,
+  connectedAt: null,
+} as const;
 
-async function appLinks(exec: ConnectDb, appId: string) {
-  return exec
+const NO_SUPPLIER = {
+  supplierCountry: null,
+  supplierName: null,
+  supplierBusinessType: null,
+  supplierAddressLine1: null,
+  supplierAddressLine2: null,
+  supplierAddressCity: null,
+  supplierAddressState: null,
+  supplierAddressPostalCode: null,
+  supplierTaxIdOnFileAtStripe: false,
+  supplierSyncedAt: null,
+} as const;
+
+type AccountColumns = Pick<MerchantProfile, keyof typeof NO_ACCOUNT>;
+type SupplierColumns = Pick<MerchantProfile, keyof typeof NO_SUPPLIER>;
+
+/** The columns of `row` that `shape` names. */
+function pick<K extends string>(
+  shape: Readonly<Record<K, unknown>>,
+  row: Record<K, unknown>,
+) {
+  const keys = Object.keys(shape) as K[];
+  return Object.fromEntries(keys.map((key) => [key, row[key]]));
+}
+
+function accountColumns(row: AccountColumns) {
+  return pick(NO_ACCOUNT, row) as AccountColumns;
+}
+
+function supplierColumns(row: SupplierColumns) {
+  return pick(NO_SUPPLIER, row) as SupplierColumns;
+}
+
+/** Whether `row` already holds every value in `values`. */
+function holds(row: object, values: object): boolean {
+  const current = row as Record<string, unknown>;
+  return Object.entries(values).every(([key, value]) => current[key] === value);
+}
+
+function accountIdOf(
+  row: { stripeConnectedAccountId: string | null } | null | undefined,
+): string {
+  return row?.stripeConnectedAccountId?.trim() || "";
+}
+
+/** The owner's apps with their billing row, locked, and their links. */
+async function loadOwnerApps(tx: ConnectDb, ownerId: string) {
+  const apps = await tx
+    .select({
+      id: developerApps.id,
+      name: developerApps.name,
+      config: appBillingConfig,
+    })
+    .from(developerApps)
+    .innerJoin(appBillingConfig, eq(appBillingConfig.clientId, developerApps.id))
+    .where(eq(developerApps.ownerId, ownerId))
+    .orderBy(asc(developerApps.id))
+    .for("update", { of: appBillingConfig });
+  const links = await tx
     .select({ link: appStripeConnectAccounts, profile: merchantProfiles })
     .from(appStripeConnectAccounts)
+    .innerJoin(
+      developerApps,
+      eq(developerApps.id, appStripeConnectAccounts.clientId),
+    )
     .leftJoin(
       merchantProfiles,
       eq(merchantProfiles.id, appStripeConnectAccounts.merchantProfileId),
     )
-    .where(eq(appStripeConnectAccounts.clientId, appId));
+    .where(eq(developerApps.ownerId, ownerId));
+  return apps.map((app) => ({
+    ...app,
+    links: links.filter(({ link }) => link.clientId === app.id),
+  }));
 }
 
-/**
- * Give each account in the old columns a profile and a link. On the active
- * plane the billing row wins: it is what readers use.
- */
-export async function adoptLegacyAccounts(
-  tx: ConnectDb,
-  app: AppBillingRow,
-): Promise<void> {
-  const links = await appLinks(tx, app.clientId);
-  const activeAccountId = app.stripeConnectedAccountId?.trim() || "";
+type OwnerApp = Awaited<ReturnType<typeof loadOwnerApps>>[number];
 
-  for (const livemode of [true, false]) {
-    const { link, profile } =
-      links.find((row) => row.link.livemode === livemode) ?? {};
-    const isActive = Boolean(
-      activeAccountId && app.stripeLivemode === livemode,
-    );
-    const source = isActive ? app : link;
-    const accountId = source?.stripeConnectedAccountId?.trim();
-    if (!source || !accountId || profile?.stripeConnectedAccountId === accountId) {
-      continue;
-    }
-    const adopted = await ensureMerchantProfile(tx, {
-      appId: app.clientId,
-      accountId,
-      livemode,
-      initial: {
-        stripeOnboardingMethod: source.stripeOnboardingMethod,
-        stripeChargesEnabled: source.stripeChargesEnabled,
-        stripePayoutsEnabled: source.stripePayoutsEnabled,
-        stripeDetailsSubmitted: source.stripeDetailsSubmitted,
-        connectedAt: source.connectedAt,
-        ...(isActive ? supplierColumns(app) : {}),
-        supplierTaxId: app.supplierTaxId,
-      },
-    });
-    await setAppProfile(tx, app.clientId, adopted);
-  }
-}
-
-/** Seller details read from Stripe. */
-function supplierColumns(
-  row: Pick<
-    MerchantProfile,
-    | "supplierCountry"
-    | "supplierName"
-    | "supplierBusinessType"
-    | "supplierAddressLine1"
-    | "supplierAddressLine2"
-    | "supplierAddressCity"
-    | "supplierAddressState"
-    | "supplierAddressPostalCode"
-    | "supplierTaxIdOnFileAtStripe"
-    | "supplierSyncedAt"
-  > | null,
-) {
-  return {
-    supplierCountry: row?.supplierCountry ?? null,
-    supplierName: row?.supplierName ?? null,
-    supplierBusinessType: row?.supplierBusinessType ?? null,
-    supplierAddressLine1: row?.supplierAddressLine1 ?? null,
-    supplierAddressLine2: row?.supplierAddressLine2 ?? null,
-    supplierAddressCity: row?.supplierAddressCity ?? null,
-    supplierAddressState: row?.supplierAddressState ?? null,
-    supplierAddressPostalCode: row?.supplierAddressPostalCode ?? null,
-    supplierTaxIdOnFileAtStripe: row?.supplierTaxIdOnFileAtStripe ?? false,
-    supplierSyncedAt: row?.supplierSyncedAt ?? null,
-  };
-}
-
-function accountColumns(profile: MerchantProfile | null) {
-  return {
-    stripeOnboardingMethod: profile?.stripeOnboardingMethod ?? null,
-    stripeChargesEnabled: profile?.stripeChargesEnabled ?? false,
-    stripePayoutsEnabled: profile?.stripePayoutsEnabled ?? false,
-    stripeDetailsSubmitted: profile?.stripeDetailsSubmitted ?? false,
-    connectedAt: profile?.connectedAt ?? null,
-  };
-}
-
-/** Make the old columns say what the app's links and profiles say. */
-export async function copyProfilesToLegacyColumns(
-  tx: ConnectDb,
-  appId: string,
-): Promise<void> {
-  const [app] = await tx
-    .select({ livemode: appBillingConfig.stripeLivemode })
-    .from(appBillingConfig)
-    .where(eq(appBillingConfig.clientId, appId))
-    .limit(1);
-  const links = await appLinks(tx, appId);
-  const updatedAt = new Date().toISOString();
-  for (const { link, profile } of links) {
-    if (profile) {
-      await tx
-        .update(appStripeConnectAccounts)
-        .set({ ...accountColumns(profile), updatedAt })
-        .where(eq(appStripeConnectAccounts.id, link.id));
-    }
-  }
+/** What the older columns say about the app's account on one plane. */
+function legacyAccount(app: OwnerApp, livemode: boolean) {
+  const { config, links } = app;
+  const linked = links.find(({ link }) => link.livemode === livemode);
+  // On the active plane the billing row wins: it is what readers use.
   const active =
-    links.find(({ link }) => link.livemode === app.livemode)?.profile ?? null;
-  await tx
-    .update(appBillingConfig)
-    .set({
-      stripeConnectedAccountId: active?.stripeConnectedAccountId ?? null,
-      ...accountColumns(active),
-      ...supplierColumns(active),
-      // With no account, keep what the developer typed for the next one.
-      ...(active ? { supplierTaxId: active.supplierTaxId } : {}),
-      updatedAt,
-    })
-    .where(eq(appBillingConfig.clientId, appId));
+    config.stripeLivemode === livemode && Boolean(accountIdOf(config));
+  const row = active ? config : linked?.link;
+  const accountId = accountIdOf(row);
+  if (!row || !accountId) {
+    return null;
+  }
+  return {
+    app,
+    accountId,
+    livemode,
+    profile: linked?.profile ?? null,
+    updatedAt: row.updatedAt,
+    values: {
+      ...accountColumns(row),
+      ...(active
+        ? {
+            // Older code blanks these on a plane switch, until it has read Stripe.
+            ...(config.supplierSyncedAt ? supplierColumns(config) : {}),
+            // Older code has one tax id per app and keeps it across a switch.
+            supplierTaxId: config.supplierTaxId?.trim() || null,
+          }
+        : {}),
+    },
+  };
 }
 
+type LegacyAccount = NonNullable<ReturnType<typeof legacyAccount>>;
+
 /**
- * Take in a tax id older code saved on an app of this profile. Unlike the other
- * columns, Stripe cannot give it back. Call with the profile locked, before
- * changing it: until then a linked app's tax id differs from the profile's only
- * if older code wrote it.
+ * Give each account older code stored a profile and a link, and bring linked
+ * profiles up to date with what it wrote. Returns the apps whose account is not
+ * this owner's to use.
  */
-export async function adoptLegacyTaxId(
+export async function takeInLegacyWrites(
   tx: ConnectDb,
-  profile: MerchantProfile,
-): Promise<void> {
-  const [typed] = await tx
-    .select({ taxId: appBillingConfig.supplierTaxId })
-    .from(appBillingConfig)
-    .innerJoin(
-      appStripeConnectAccounts,
-      and(
-        eq(appStripeConnectAccounts.clientId, appBillingConfig.clientId),
-        eq(appStripeConnectAccounts.livemode, appBillingConfig.stripeLivemode),
-      ),
-    )
-    .where(
-      and(
-        eq(appStripeConnectAccounts.merchantProfileId, profile.id),
-        ne(appBillingConfig.supplierTaxId, profile.supplierTaxId ?? ""),
-      ),
-    )
-    .orderBy(desc(appBillingConfig.updatedAt))
-    .limit(1);
-  if (typed) {
+  ownerId: string,
+): Promise<string[]> {
+  const apps = await loadOwnerApps(tx, ownerId);
+  const stored = apps.flatMap((app) =>
+    [legacyAccount(app, true), legacyAccount(app, false)].flatMap(
+      (account) => account ?? [],
+    ),
+  );
+  const isLinked = ({ profile, accountId }: LegacyAccount) =>
+    profile?.stripeConnectedAccountId === accountId;
+
+  // Oldest first, so the latest of several differing copies wins.
+  const changed = stored
+    .filter((account) => isLinked(account) && !holds(account.profile ?? {}, account.values))
+    .sort((a, b) => a.updatedAt.localeCompare(b.updatedAt));
+  for (const { accountId, values } of changed) {
     await tx
       .update(merchantProfiles)
-      .set({ supplierTaxId: typed.taxId })
-      .where(eq(merchantProfiles.id, profile.id));
+      .set({ ...values, updatedAt: new Date().toISOString() })
+      .where(eq(merchantProfiles.stripeConnectedAccountId, accountId));
+  }
+
+  const unusable: string[] = [];
+  for (const account of stored.filter((item) => !isLinked(item))) {
+    const { app } = account;
+    const profile = await findOrCreateProfile(
+      tx,
+      { ownerId, label: app.name },
+      account,
+      { supplierTaxId: app.config.supplierTaxId, ...account.values },
+    );
+    if (profile) {
+      await setAppProfile(tx, app.id, profile);
+    } else {
+      unusable.push(app.id);
+    }
+  }
+  return unusable;
+}
+
+/** Make the older columns of the owner's apps say what their profiles say. */
+export async function copyProfilesToLegacyColumns(
+  tx: ConnectDb,
+  ownerId: string,
+  exceptAppIds: string[],
+): Promise<void> {
+  const updatedAt = new Date().toISOString();
+  for (const app of await loadOwnerApps(tx, ownerId)) {
+    if (exceptAppIds.includes(app.id)) {
+      continue;
+    }
+    for (const { link, profile } of app.links) {
+      if (profile && !holds(link, accountColumns(profile))) {
+        await tx
+          .update(appStripeConnectAccounts)
+          .set({ ...accountColumns(profile), updatedAt })
+          .where(eq(appStripeConnectAccounts.id, link.id));
+      }
+    }
+    const values = activeColumns(app);
+    if (values && !holds(app.config, values)) {
+      await tx
+        .update(appBillingConfig)
+        .set({ ...values, updatedAt })
+        .where(eq(appBillingConfig.clientId, app.id));
+    }
   }
 }
 
-/** Apps that older code stored `accountId` on, without linking its profile. */
-export async function appsWithUnlinkedAccount(
-  accountId: string,
-): Promise<string[]> {
-  const rows = await db
-    .select({ appId: appBillingConfig.clientId })
-    .from(appBillingConfig)
-    .leftJoin(
-      appStripeConnectAccounts,
-      and(
-        eq(appStripeConnectAccounts.clientId, appBillingConfig.clientId),
-        eq(appStripeConnectAccounts.livemode, appBillingConfig.stripeLivemode),
-      ),
-    )
-    .leftJoin(
-      merchantProfiles,
-      eq(merchantProfiles.id, appStripeConnectAccounts.merchantProfileId),
-    )
-    .where(
-      and(
-        eq(appBillingConfig.stripeConnectedAccountId, accountId),
-        sql`${merchantProfiles.stripeConnectedAccountId} IS DISTINCT FROM ${accountId}`,
-      ),
-    );
-  return rows.map((row) => row.appId);
+/** What the app's billing row should say, or null when it has no account to show or clear. */
+function activeColumns({ config, links }: OwnerApp) {
+  const active = links.find(
+    ({ link }) => link.livemode === config.stripeLivemode,
+  )?.profile;
+  if (active) {
+    return {
+      stripeConnectedAccountId: active.stripeConnectedAccountId,
+      ...accountColumns(active),
+      ...supplierColumns(active),
+      supplierTaxId: active.supplierTaxId,
+    };
+  }
+  if (!accountIdOf(config)) {
+    return null;
+  }
+  // Keeps the tax id the developer typed, for the next account.
+  return { stripeConnectedAccountId: null, ...NO_ACCOUNT, ...NO_SUPPLIER };
 }

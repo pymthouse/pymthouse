@@ -385,18 +385,19 @@ export async function disconnectStripeConnect(clientId: string): Promise<void> {
       /* best effort */
     }
   }
-  await upsertAppBillingConfig(clientId, {
-    stripeConnectStatus: "disconnected",
-    openmeterStripeAppId: null,
-    openmeterBillingProfileId: null,
-    connectPaymentsOnly: false,
-  });
   // Disconnect drops the plane the operator was looking at. The other plane's
   // parked onboarding survives, so switching to it still restores an account.
   const { disconnectActiveMerchantAccount } = await import(
     "@/lib/merchant-profiles/app-link"
   );
   await disconnectActiveMerchantAccount(clientId);
+  await upsertAppBillingConfig(clientId, {
+    stripeConnectStatus: "disconnected",
+    openmeterStripeAppId: null,
+    openmeterBillingProfileId: null,
+    connectPaymentsOnly: false,
+    connectedAt: null,
+  });
 }
 
 export async function purgeExpiredOAuthStates(): Promise<void> {

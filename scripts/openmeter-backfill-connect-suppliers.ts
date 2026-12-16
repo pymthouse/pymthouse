@@ -17,6 +17,7 @@ async function main() {
     .select({
       accountId: merchantProfiles.stripeConnectedAccountId,
       livemode: merchantProfiles.livemode,
+      ownerId: merchantProfiles.ownerUserId,
     })
     .from(merchantProfiles);
 
@@ -25,20 +26,19 @@ async function main() {
   );
 
   let failures = 0;
-  for (const profile of profiles) {
+  for (const { ownerId, ...account } of profiles) {
+    if (!ownerId) continue;
     if (dryRun) {
-      console.log(`would sync ${profile.accountId}`);
+      console.log(`would sync ${account.accountId}`);
       continue;
     }
     try {
-      const result = await syncSupplierFromStripe(profile);
-      console.log(
-        `${profile.accountId}: ${result.status} gaps=${result.gaps.join(",") || "none"}`,
-      );
+      const status = await syncSupplierFromStripe(ownerId, account);
+      console.log(`${account.accountId}: ${status}`);
     } catch (err) {
       failures += 1;
       console.error(
-        `${profile.accountId}: FAILED`,
+        `${account.accountId}: FAILED`,
         err instanceof Error ? err.message : String(err),
       );
     }
