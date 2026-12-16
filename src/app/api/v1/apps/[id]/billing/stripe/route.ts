@@ -28,6 +28,7 @@ import { resetBillingIdentityCache } from "@/lib/openmeter/billing-identity";
 import {
   getAppMerchantAccount,
   isMerchantAccountReady,
+  type MerchantAccount,
 } from "@/lib/merchant-profiles/account";
 import { sanitizeForLog } from "@/lib/sanitize-for-log";
 import type {
@@ -107,7 +108,7 @@ function parseIntegerField(
 
 async function refreshSupplierFromStripe(
   appId: string,
-  accountId: string,
+  account: MerchantAccount,
 ): Promise<void> {
   try {
     const { syncTenantSupplierFromConnect } = await import(
@@ -115,7 +116,8 @@ async function refreshSupplierFromStripe(
     );
     await syncTenantSupplierFromConnect({
       clientId: appId,
-      accountId,
+      accountId: account.accountId,
+      livemode: account.livemode,
     });
   } catch (err) {
     console.warn(
@@ -177,7 +179,7 @@ async function ensureMerchantModeReady(
   }
   // Self-heal: Connect may be ready before webhook/status synced supplier
   // country/name into Neon. Refresh from Stripe before gating.
-  await refreshSupplierFromStripe(appId, account.accountId);
+  await refreshSupplierFromStripe(appId, account);
   return rejectIfSupplierIncomplete(await getAppBillingConfig(appId), fields);
 }
 

@@ -24,10 +24,6 @@ import {
 } from "./konnect-billing-profiles";
 import { shouldUseKonnectRoutes } from "./route-mode";
 import {
-  appStripeLivemode,
-  getAppMerchantAccount,
-} from "@/lib/merchant-profiles/account";
-import {
   type ConnectedAccountIdentity,
   fetchConnectedAccountIdentity,
 } from "@/lib/stripe/connect-accounts";
@@ -136,29 +132,24 @@ export type SyncTenantSupplierResult = {
 /**
  * Fetch Connect identity, persist columns, push to the billing profile.
  * Never overwrites developer-supplied supplierTaxId.
+ *
+ * `livemode` is the plane `accountId` belongs to. Read both together: it picks
+ * the Stripe key.
  */
 export async function syncTenantSupplierFromConnect(input: {
   clientId: string;
-  accountId?: string;
+  accountId: string;
+  livemode: boolean;
   identity?: ConnectedAccountIdentity;
-  livemode?: boolean;
 }): Promise<SyncTenantSupplierResult> {
   const config = await getAppBillingConfig(input.clientId);
   if (!config) {
     return { status: "no_account", gaps: ["country", "name"] };
   }
 
-  const accountId =
-    input.accountId?.trim() ||
-    (await getAppMerchantAccount(input.clientId))?.accountId;
-  if (!accountId) {
-    return { status: "no_account", gaps: ["country", "name"] };
-  }
-
-  const livemode = input.livemode ?? appStripeLivemode(config);
   const identity =
     input.identity ??
-    (await fetchConnectedAccountIdentity(accountId, livemode));
+    (await fetchConnectedAccountIdentity(input.accountId, input.livemode));
 
   // Bail when onboarding has not produced a country yet — avoid blanking a
   // good supplier during re-onboarding.
