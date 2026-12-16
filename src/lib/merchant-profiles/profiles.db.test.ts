@@ -192,6 +192,27 @@ test("an account older code stored gets its profile from the first webhook", asy
   assert.equal((await getAppMerchantAccount(two))?.chargesEnabled, true);
 });
 
+test("an account older code connected and moved away from still gets webhooks", async (t) => {
+  const { one, account } = await seedTwoApps(t);
+  mockStripe(t, GERMAN_SELLER);
+  await upsertAppBillingConfig(one, { stripeLivemode: false });
+  await db.insert(appStripeConnectAccounts).values({
+    id: randomUUID(),
+    clientId: one,
+    livemode: true,
+    stripeConnectedAccountId: account("parked"),
+  });
+
+  const result = await applyConnectedAccountWebhookUpdate({
+    accountId: account("parked"),
+    ...READY,
+    expectedLivemode: true,
+  });
+
+  assert.deepEqual(result.clientIds, [one]);
+  assert.equal((await getAppMerchantAccount(one, true))?.chargesEnabled, true);
+});
+
 test("an account older code put in place of the linked one is kept", async (t) => {
   const { one, account } = await seedTwoApps(t);
   mockStripe(t, {});
@@ -256,6 +277,67 @@ test("older code's changes to different apps on one account are all kept", async
   const profile = await getProfileByAccount(account("live"));
   assert.equal(profile?.supplierTaxId, "DE2");
   assert.equal(profile?.stripePayoutsEnabled, true);
+});
+
+test("a plane switch by older code does not carry the tax id over", async (t) => {
+  const { one, two, account } = await seedTwoApps(t);
+  mockStripe(t, GERMAN_SELLER);
+  await link(two, account("live"), true);
+  await link(one, account("live"), true);
+  await setAppSupplierTaxId({ clientId: one, taxId: "DE-LIVE" });
+  await link(one, account("sandbox"), false);
+
+  for (const sandboxTaxId of [null, "DE-TEST"]) {
+    await setAppSupplierTaxId({ clientId: one, taxId: sandboxTaxId });
+    // What older code writes when it moves the app back to live.
+    await upsertAppBillingConfig(one, {
+      stripeLivemode: true,
+      stripeConnectedAccountId: account("live"),
+      supplierSyncedAt: null,
+    });
+    await syncConnectedAccountFlags(one, account("live"), true);
+
+    for (const appId of [one, two]) {
+      assert.equal((await getAppBillingConfig(appId))?.supplierTaxId, "DE-LIVE");
+    }
+    const sandbox = await getProfileByAccount(account("sandbox"));
+    assert.equal(sandbox?.supplierTaxId, sandboxTaxId);
+    await switchMerchantConnectPlane({ clientId: one, livemode: false });
+  }
+});
+
+test("a restriction reaches an app whose other plane belongs to a previous owner", async (t) => {
+  const { one, two, account } = await seedTwoApps(t);
+  const previousOwner = await seedDeveloperAppWithClient();
+  t.after(() => cleanupTestApp(previousOwner));
+  mockStripe(t, GERMAN_SELLER);
+  const live = { accountId: account("live"), expectedLivemode: true };
+  await link(one, live.accountId, true);
+  await link(two, live.accountId, true);
+  await applyConnectedAccountWebhookUpdate({ ...live, ...READY });
+  assert.equal((await getAppMerchantAccount(one))?.chargesEnabled, true);
+  await link(previousOwner.clientId, account("sandbox"), false);
+  const foreign = await getProfileByAccount(account("sandbox"));
+  // Older code gave `one` to this owner and left its sandbox profile behind.
+  await db.insert(appStripeConnectAccounts).values({
+    id: randomUUID(),
+    clientId: one,
+    livemode: false,
+    stripeConnectedAccountId: account("sandbox"),
+    merchantProfileId: foreign?.id,
+  });
+  await applyConnectedAccountWebhookUpdate({
+    ...live,
+    ...READY,
+    chargesEnabled: false,
+  });
+
+  const profile = await getProfileByAccount(live.accountId);
+  assert.equal(profile?.stripeChargesEnabled, false);
+  for (const appId of [one, two]) {
+    assert.equal((await getAppMerchantAccount(appId))?.chargesEnabled, false);
+  }
+  assert.deepEqual(await getProfileByAccount(account("sandbox")), foreign);
 });
 
 test("a tax id meant for one plane never lands on the other", async (t) => {

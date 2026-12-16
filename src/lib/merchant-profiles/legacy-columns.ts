@@ -142,6 +142,12 @@ function legacyAccount(app: OwnerApp, livemode: boolean) {
     linked?.profile?.stripeConnectedAccountId === accountId
       ? linked.profile
       : null;
+  const taxId = config.supplierTaxId?.trim() || null;
+  // Older code has one tax id per app and keeps it across a plane switch, so
+  // the other plane's tax id here was carried over, not typed.
+  const otherPlane = links.find(({ link }) => link.livemode !== livemode);
+  const carriedOver =
+    profile && otherPlane?.profile?.supplierTaxId === taxId;
   return {
     app,
     accountId,
@@ -157,8 +163,7 @@ function legacyAccount(app: OwnerApp, livemode: boolean) {
         ? {
             // Older code blanks these on a plane switch, until it has read Stripe.
             ...(config.supplierSyncedAt ? supplierColumns(config) : {}),
-            // Older code has one tax id per app and keeps it across a switch.
-            supplierTaxId: config.supplierTaxId?.trim() || null,
+            ...(carriedOver ? {} : { supplierTaxId: taxId }),
           }
         : {}),
     },
@@ -169,8 +174,8 @@ type LegacyAccount = NonNullable<ReturnType<typeof legacyAccount>>;
 
 /**
  * Give each account older code stored a profile and a link, and bring linked
- * profiles up to date with what it wrote. Returns the apps whose account is not
- * this owner's to use.
+ * profiles up to date with what it wrote. Returns the apps whose active account
+ * is not this owner's to use.
  */
 export async function takeInLegacyWrites(
   tx: ConnectDb,
@@ -210,7 +215,7 @@ export async function takeInLegacyWrites(
     );
     if (profile) {
       await setAppProfile(tx, app.id, profile);
-    } else {
+    } else if (account.livemode === app.config.stripeLivemode) {
       unusable.push(app.id);
     }
   }

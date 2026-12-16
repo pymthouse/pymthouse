@@ -3,9 +3,14 @@
  * owner's apps use. A profile and every app on it have the same owner, so one
  * lock per owner keeps them all consistent.
  */
-import { asc, eq, inArray } from "drizzle-orm";
+import { asc, eq, inArray, or } from "drizzle-orm";
 import { db } from "@/db/index";
-import { appBillingConfig, developerApps, users } from "@/db/schema";
+import {
+  appBillingConfig,
+  appStripeConnectAccounts,
+  developerApps,
+  users,
+} from "@/db/schema";
 import type { ConnectDb } from "./account";
 import {
   copyProfilesToLegacyColumns,
@@ -29,8 +34,8 @@ export async function getAppOwnerId(appId: string): Promise<string> {
  * and copying the result to the older columns. Name every owner whose profiles
  * or apps it touches.
  *
- * `unusable` holds the apps that store an account their owner cannot use. Their
- * columns are left alone, so a change that replaces such an app's account must
+ * `unusable` holds the apps whose active account is not their owner's to use.
+ * Their active columns are left alone, so a change that replaces such an app's account must
  * take it out of the set.
  */
 export async function changeOwnerProfiles<T>(
@@ -68,9 +73,18 @@ export async function createProfileFromLegacyColumns(
 ): Promise<void> {
   const rows = await db
     .selectDistinct({ ownerId: developerApps.ownerId })
-    .from(appBillingConfig)
-    .innerJoin(developerApps, eq(developerApps.id, appBillingConfig.clientId))
-    .where(eq(appBillingConfig.stripeConnectedAccountId, accountId));
+    .from(developerApps)
+    .leftJoin(appBillingConfig, eq(appBillingConfig.clientId, developerApps.id))
+    .leftJoin(
+      appStripeConnectAccounts,
+      eq(appStripeConnectAccounts.clientId, developerApps.id),
+    )
+    .where(
+      or(
+        eq(appBillingConfig.stripeConnectedAccountId, accountId),
+        eq(appStripeConnectAccounts.stripeConnectedAccountId, accountId),
+      ),
+    );
   for (const { ownerId } of rows) {
     await changeOwnerProfiles([ownerId], async () => undefined);
   }
