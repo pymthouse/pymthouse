@@ -102,6 +102,12 @@ function mockStripe(t: TestContext, account: object) {
   );
 }
 
+function requestedUrls(network: ReturnType<typeof mockStripe>): string[] {
+  return network.mock.calls.map(({ arguments: [request] }) =>
+    request instanceof Request ? request.url : String(request),
+  );
+}
+
 function useSelfHostedOpenMeter(t: TestContext) {
   const previous = process.env.OPENMETER_ROUTE_MODE;
   process.env.OPENMETER_ROUTE_MODE = "self_hosted";
@@ -636,6 +642,52 @@ test("a plane switch tells OpenMeter who sells even when Stripe is down", async 
   await switchMerchantConnectPlane({ clientId: one, livemode: true });
 
   assert.ok(requested.some((url) => url.includes("/prof_seller")));
+});
+
+test("a sandbox merchant is never written to an OpenMeter profile", async (t) => {
+  const { one, account } = await seedTwoApps(t);
+  const network = mockStripe(t, GERMAN_SELLER);
+  useSelfHostedOpenMeter(t);
+  await upsertAppBillingConfig(one, {
+    billingMode: "merchant",
+    openmeterMerchantBillingProfileId: "prof_seller",
+  });
+  await link(one, account("sandbox"), false);
+  await syncConnectedAccountFlags(one, account("sandbox"), false);
+  await link(one, account("live"), true);
+  network.mock.resetCalls();
+
+  await switchMerchantConnectPlane({ clientId: one, livemode: false });
+  await setAppSupplierTaxId({ clientId: one, taxId: "DE-TEST" });
+
+  assert.equal((await getAppBillingConfig(one))?.supplierName, "Acme GmbH");
+  assert.deepEqual(
+    requestedUrls(network).filter((url) => !url.includes("api.stripe.com")),
+    [],
+  );
+});
+
+test("a tax id is not written to an OpenMeter profile the app has not saved", async (t) => {
+  const { one, account } = await seedTwoApps(t);
+  const network = mockStripe(t, GERMAN_SELLER);
+  useSelfHostedOpenMeter(t);
+  const previous = process.env.OPENMETER_MERCHANT_BILLING_PROFILE_ID;
+  process.env.OPENMETER_MERCHANT_BILLING_PROFILE_ID = "prof_shared";
+  t.after(() => {
+    if (previous === undefined) {
+      delete process.env.OPENMETER_MERCHANT_BILLING_PROFILE_ID;
+    } else {
+      process.env.OPENMETER_MERCHANT_BILLING_PROFILE_ID = previous;
+    }
+  });
+  await upsertAppBillingConfig(one, { billingMode: "merchant" });
+  await link(one, account("live"), true);
+
+  await setAppSupplierTaxId({ clientId: one, taxId: "DE1" });
+
+  assert.deepEqual(requestedUrls(network), []);
+  const config = await getAppBillingConfig(one);
+  assert.equal(config?.openmeterMerchantBillingProfileId, null);
 });
 
 test("a supplier sync reaches an app only older code put on the account", async (t) => {

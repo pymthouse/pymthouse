@@ -11,6 +11,20 @@
  * The copies always equal the profile, so one that differs was written by older
  * code. Older code has one tax id per app and leaves it there when it switches
  * plane or disconnects; `copiedFromProfileId` says whose it was.
+ *
+ * Known limits. Older code does not record which account a value was for, so
+ * these sequences, run on older code after this code has run, are misread:
+ * - a tax id changed on one plane, then a switch: it goes to the plane now active;
+ * - a seller read from Stripe, then another account put in its place, before that
+ *   one is read: the new account gets the old seller until the next read;
+ * - the same account disconnected and connected again, then a new tax id: the
+ *   profile keeps the one it had;
+ * - an app given to another owner: it misses webhooks for its account until it
+ *   is handed over again with this code;
+ * - apps on one account that read different sellers: the one whose row changed
+ *   last wins, field by field.
+ * So after a rollback, do not change tax ids, Stripe accounts or app owners
+ * until this code runs again.
  */
 import { and, asc, eq, sql } from "drizzle-orm";
 import {

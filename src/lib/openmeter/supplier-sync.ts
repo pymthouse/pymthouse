@@ -13,7 +13,6 @@ import {
 import type { StripeAccountRef } from "@/lib/merchant-profiles/profiles";
 import {
   getAppBillingConfig,
-  persistMerchantBillingProfileIdIfMissing,
 } from "./billing-profiles";
 import {
   type BillingProfileSupplierInput,
@@ -114,27 +113,28 @@ export async function syncSupplierToOpenMeterProfile(input: {
   } as Parameters<typeof client.billing.profiles.update>[1]);
 }
 
-/** The OpenMeter billing profile that sells for this app, if it has one. */
-async function openMeterSellerProfileId(
-  config: NonNullable<Awaited<ReturnType<typeof getAppBillingConfig>>>,
-): Promise<string | null> {
-  const merchantProfileId = config.openmeterMerchantBillingProfileId?.trim();
-  if (merchantProfileId) {
-    return merchantProfileId;
-  }
-  const shared = process.env.OPENMETER_MERCHANT_BILLING_PROFILE_ID?.trim();
-  if (config.billingMode === "merchant" && shared) {
-    await persistMerchantBillingProfileIdIfMissing(config.clientId, null, shared);
-    return shared;
-  }
-  return config.openmeterBillingProfileId?.trim() || null;
+/** The OpenMeter billing profile saved for this app's merchant, if any. */
+function savedSellerProfileId(config: {
+  openmeterMerchantBillingProfileId: string | null;
+  openmeterBillingProfileId: string | null;
+}): string | null {
+  return (
+    config.openmeterMerchantBillingProfileId?.trim() ||
+    config.openmeterBillingProfileId?.trim() ||
+    null
+  );
 }
 
 /**
  * Push the stored supplier of each app to its OpenMeter billing profile. Apps
- * whose active plane is not `livemode` sell as another merchant now.
+ * whose active plane is not `livemode` sell as another merchant now. A sandbox
+ * merchant is never pushed: real invoices are made from these profiles, and its
+ * customers are on the free one.
  */
 async function pushSupplier(appIds: string[], livemode: boolean): Promise<void> {
+  if (!livemode) {
+    return;
+  }
   const pushed = new Set<string>();
   const failures: unknown[] = [];
   for (const appId of appIds) {
@@ -143,7 +143,7 @@ async function pushSupplier(appIds: string[], livemode: boolean): Promise<void> 
       if (config?.stripeLivemode !== livemode) {
         continue;
       }
-      const profileId = await openMeterSellerProfileId(config);
+      const profileId = savedSellerProfileId(config);
       if (!profileId || pushed.has(profileId)) {
         continue;
       }
