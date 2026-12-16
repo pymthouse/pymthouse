@@ -13,7 +13,11 @@ import PaymentsStatusCard from "./PaymentsStatusCard";
 import SandboxStrip from "./SandboxStrip";
 import { SECONDARY_BUTTON_CLASS } from "./styles";
 import type { StripeStatus } from "./types";
-import { useStripeStatus, type SaveSettings } from "./useStripeStatus";
+import {
+  useStripeStatus,
+  type SaveSettings,
+  type StripeSetupActions,
+} from "./useStripeStatus";
 import WhoPaysCard from "./WhoPaysCard";
 
 type Props = Readonly<{ appId: string; canManageBilling: boolean }>;
@@ -28,7 +32,8 @@ function returnErrorFromUrl(): string | null {
 }
 
 export default function PaymentsTab({ appId, canManageBilling }: Props) {
-  const { status, loadError, load, save, disconnect } = useStripeStatus(appId);
+  const { status, loadError, load, save, disconnect, startSetup, continueSetup } =
+    useStripeStatus(appId);
   const [returnError, setReturnError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -61,6 +66,7 @@ export default function PaymentsTab({ appId, canManageBilling }: Props) {
       returnError={returnError}
       save={save}
       disconnect={disconnect}
+      setup={{ startSetup, continueSetup }}
     />
   );
 }
@@ -70,8 +76,10 @@ export function PaymentsPage(props: Props & Readonly<{
   returnError: string | null;
   save: SaveSettings;
   disconnect: () => Promise<void>;
+  setup: StripeSetupActions;
 }>) {
-  const { appId, canManageBilling, status, returnError, save, disconnect } = props;
+  const { appId, canManageBilling, status, returnError, save, disconnect, setup } =
+    props;
   const [whoPays, setWhoPays] = useState<WhoPaysForm>(() => ({
     billingMode: savedBillingMode(status),
     taxId: "",
@@ -116,6 +124,7 @@ export function PaymentsPage(props: Props & Readonly<{
         appId={appId}
         canManageBilling={canManageBilling}
         status={status}
+        setup={setup}
         onLetUsersPay={() => {
           setWhoPays({ ...whoPays, billingMode: "merchant" });
           usersPayRef.current?.focus();

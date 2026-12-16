@@ -4,15 +4,11 @@ import Link from "next/link";
 import { formatBillingUtcDate } from "@/lib/billing-format";
 import CardError from "./CardError";
 import { summarizePayments, type PaymentsNextStep } from "./connect-status";
-import {
-  continueStripeSetup,
-  openStripeDashboard,
-  startStripeSetup,
-  supplierGapLabels,
-} from "./requests";
+import { openStripeDashboard, supplierGapLabels } from "./requests";
 import { CARD_CLASS, PRIMARY_BUTTON_CLASS } from "./styles";
 import type { ActivationInfo, StripeStatus } from "./types";
 import { useCardAction } from "./useCardAction";
+import type { StripeSetupActions } from "./useStripeStatus";
 
 const NEXT_STEP_LABEL: Record<PaymentsNextStep, string> = {
   set_up: "Set up payments",
@@ -86,9 +82,10 @@ export default function PaymentsStatusCard(props: Readonly<{
   appId: string;
   canManageBilling: boolean;
   status: StripeStatus;
+  setup: StripeSetupActions;
   onLetUsersPay: () => void;
 }>) {
-  const { appId, canManageBilling, status, onLetUsersPay } = props;
+  const { appId, canManageBilling, status, setup, onLetUsersPay } = props;
   const { busy, error, run } = useCardAction();
   const summary = summarizePayments(status);
   const identitiesHref = `/apps/${encodeURIComponent(appId)}/identities`;
@@ -97,9 +94,8 @@ export default function PaymentsStatusCard(props: Readonly<{
   const { activation } = status;
 
   const nextStep: Record<PaymentsNextStep, () => void> = {
-    set_up: () =>
-      void run(() => startStripeSetup(appId, status.stripeLivemode === true)),
-    continue_setup: () => void run(() => continueStripeSetup(appId)),
+    set_up: () => void run(() => setup.startSetup(status.stripeLivemode === true)),
+    continue_setup: () => void run(setup.continueSetup),
     let_users_pay: onLetUsersPay,
     manage_in_stripe: () => void run(() => openStripeDashboard(appId)),
   };
