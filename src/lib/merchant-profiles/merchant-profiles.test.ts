@@ -283,13 +283,13 @@ test("connectPaymentsOnlyEnabled honors env override and config flag", (t) => {
   delete process.env.STRIPE_CONNECT_PAYMENTS_ONLY;
   assert.equal(connectPaymentsOnlyEnabled(null), false);
   assert.equal(
-    connectPaymentsOnlyEnabled({ connectPaymentsOnly: true } as never),
+    connectPaymentsOnlyEnabled({ connectPaymentsOnly: true }),
     true,
   );
 
   process.env.STRIPE_CONNECT_PAYMENTS_ONLY = "1";
   assert.equal(
-    connectPaymentsOnlyEnabled({ connectPaymentsOnly: false } as never),
+    connectPaymentsOnlyEnabled({ connectPaymentsOnly: false }),
     true,
   );
 });
