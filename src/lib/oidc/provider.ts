@@ -16,7 +16,7 @@ import { loadExistingGrant } from "@/lib/oidc/load-existing-grant";
 import { OIDC_ID_TOKEN_TTL_SECONDS, resolveOidcProviderTtls } from "@/lib/oidc/ttl";
 import { PostgresOidcAdapter } from "./adapter";
 import { findAccount } from "./account";
-import { getIssuer } from "./issuer-urls";
+import { getBuilderApiResource, getIssuer } from "./issuer-urls";
 import { hashClientSecret } from "./clients";
 import { toProviderScopeMetadata } from "./scopes";
 import { parseGrantTypes } from "./grants";
@@ -262,6 +262,40 @@ async function buildCorsSnapshot(): Promise<{
 }
 
 /**
+ * The token-endpoint answer for an RFC 8707 `resource` parameter: the issuer
+ * and the Builder/payments API's resource identifier are known; anything else
+ * is `invalid_target`. A token minted for the resource names it as `aud` and
+ * is the only kind the Builder/billing/end-user surfaces accept once the
+ * migration window closes (docs/adr-resource-server.md). Exported for tests.
+ */
+export async function resolveResourceServerInfo(
+  resourceIndicator: string,
+  accessTokenTTL: number,
+): Promise<{
+  scope: string;
+  audience: string;
+  accessTokenFormat: "jwt";
+  accessTokenTTL: number;
+  jwt: { sign: { alg: "RS256" } };
+}> {
+  const issuer = getIssuer();
+  const builderResource = getBuilderApiResource();
+  const known = resourceIndicator === issuer || resourceIndicator === builderResource;
+  if (!known) {
+    throw new oidcErrors.InvalidTarget(`Unknown resource indicator: ${resourceIndicator}`);
+  }
+  return {
+    scope: "openid email profile sign:job users:read users:write users:token device:approve admin",
+    audience: resourceIndicator,
+    accessTokenFormat: "jwt",
+    accessTokenTTL,
+    jwt: {
+      sign: { alg: "RS256" as const },
+    },
+  };
+}
+
+/**
  * Single-flight wrapper. Concurrent requests arriving on a cold instance used to
  * each build their own provider, multiplying the init queries.
  */
@@ -432,22 +466,8 @@ async function buildProvider(): Promise<Provider> {
           if (Array.isArray(oneOf) && oneOf.length === 1) return oneOf[0];
           return issuer;
         },
-        getResourceServerInfo: async (_ctx, resourceIndicator, _client) => {
-          if (resourceIndicator !== issuer) {
-            throw new oidcErrors.InvalidTarget(
-              `Unknown resource indicator: ${resourceIndicator}`,
-            );
-          }
-          return {
-            scope: "openid email profile sign:job users:read users:write users:token device:approve admin",
-            audience: issuer,
-            accessTokenFormat: "jwt" as const,
-            accessTokenTTL: oidcTtls.accessToken,
-            jwt: {
-              sign: { alg: "RS256" as const },
-            },
-          };
-        },
+        getResourceServerInfo: async (_ctx, resourceIndicator, _client) =>
+          resolveResourceServerInfo(resourceIndicator, oidcTtls.accessToken),
         useGrantedResource: async () => true,
       },
     },

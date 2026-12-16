@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { docsOidcUrl } from "@/lib/docs-base-url";
-import { getIssuer } from "@/lib/oidc/issuer-urls";
+import { getBuilderApiResource, getIssuer, getResourceIndicators } from "@/lib/oidc/issuer-urls";
 import { PROVIDER_ENDPOINT_PATHS } from "@/lib/oidc/routes";
 
 export async function GET(): Promise<NextResponse> {
@@ -56,6 +56,13 @@ export async function GET(): Promise<NextResponse> {
       "name",
     ],
     code_challenge_methods_supported: ["S256"],
+    // RFC 8707: the token endpoint takes a `resource` parameter. The
+    // Builder/payments API's identifier (BUILDER_API_RESOURCE, default the
+    // issuer) mints tokens whose `aud` these surfaces accept — see
+    // docs/adr-resource-server.md.
+    resource_indicators_supported: true,
+    resources_supported: getResourceIndicators(),
+    builder_api_resource: getBuilderApiResource(),
     service_documentation: docsOidcUrl(),
   };
 

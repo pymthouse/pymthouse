@@ -95,6 +95,27 @@ export function getCanonicalIssuer(): string {
 }
 
 /**
+ * The Builder/payments API's OAuth 2.0 resource identifier (RFC 8707), the
+ * audience a token must carry to be presented to the Builder, billing and
+ * end-user surfaces after the migration window (docs/adr-resource-server.md).
+ * Defaults to the issuer until an operator sets `BUILDER_API_RESOURCE` to a
+ * distinct URL; tokens minted with `resource=<this>` name it as `aud`.
+ */
+export function getBuilderApiResource(): string {
+  const configured = process.env.BUILDER_API_RESOURCE?.trim();
+  if (configured) return trimTrailingSlash(configured);
+  return getIssuer();
+}
+
+/** Every resource indicator this issuer mints tokens for. */
+export function getResourceIndicators(): string[] {
+  const indicators = [getIssuer()];
+  const resource = getBuilderApiResource();
+  if (!indicators.includes(resource)) indicators.push(resource);
+  return indicators;
+}
+
+/**
  * Canonical JWKS URL this app serves at GET (issuer)/jwks — same origin as the
  * OIDC issuer. Tokens and discovery reference this URL; audience matches issuer.
  */
