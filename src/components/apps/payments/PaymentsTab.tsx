@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { paymentsTabErrorMessage } from "@/lib/stripe/payments-tab-errors";
 import { savedBillingMode, type WhoPaysForm } from "./billing-settings-form";
 import CardError from "./CardError";
@@ -10,10 +10,10 @@ import InvoicesCard from "./InvoicesCard";
 import ModeSwitch from "./ModeSwitch";
 import OverageCard from "./OverageCard";
 import PaymentsStatusCard from "./PaymentsStatusCard";
-import { fetchStripeStatus } from "./requests";
 import SandboxStrip from "./SandboxStrip";
 import { SECONDARY_BUTTON_CLASS } from "./styles";
 import type { StripeStatus } from "./types";
+import { useStripeStatus, type SaveSettings } from "./useStripeStatus";
 import WhoPaysCard from "./WhoPaysCard";
 
 type Props = Readonly<{ appId: string; canManageBilling: boolean }>;
@@ -28,18 +28,8 @@ function returnErrorFromUrl(): string | null {
 }
 
 export default function PaymentsTab({ appId, canManageBilling }: Props) {
-  const [status, setStatus] = useState<StripeStatus | null>(null);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const { status, loadError, load, save, disconnect } = useStripeStatus(appId);
   const [returnError, setReturnError] = useState<string | null>(null);
-
-  const load = useCallback(async () => {
-    setLoadError(null);
-    try {
-      setStatus(await fetchStripeStatus(appId));
-    } catch (err) {
-      setLoadError(err instanceof Error ? err.message : String(err));
-    }
-  }, [appId]);
 
   useEffect(() => {
     setReturnError(returnErrorFromUrl());
@@ -69,8 +59,8 @@ export default function PaymentsTab({ appId, canManageBilling }: Props) {
       canManageBilling={canManageBilling}
       status={status}
       returnError={returnError}
-      onStatus={setStatus}
-      reload={load}
+      save={save}
+      disconnect={disconnect}
     />
   );
 }
@@ -78,10 +68,10 @@ export default function PaymentsTab({ appId, canManageBilling }: Props) {
 export function PaymentsPage(props: Props & Readonly<{
   status: StripeStatus;
   returnError: string | null;
-  onStatus: (status: StripeStatus) => void;
-  reload: () => Promise<void>;
+  save: SaveSettings;
+  disconnect: () => Promise<void>;
 }>) {
-  const { appId, canManageBilling, status, returnError, onStatus, reload } = props;
+  const { appId, canManageBilling, status, returnError, save, disconnect } = props;
   const [whoPays, setWhoPays] = useState<WhoPaysForm>(() => ({
     billingMode: savedBillingMode(status),
     taxId: "",
@@ -104,7 +94,7 @@ export function PaymentsPage(props: Props & Readonly<{
             </span>
           ) : null}
           {canManageBilling ? (
-            <ModeSwitch appId={appId} status={status} onStatus={onStatus} />
+            <ModeSwitch status={status} save={save} />
           ) : (
             <span className="text-xs text-zinc-400">
               {livemode ? "Live" : "Sandbox"} mode
@@ -115,7 +105,11 @@ export function PaymentsPage(props: Props & Readonly<{
 
       <CardError message={returnError} />
       {livemode ? null : (
-        <SandboxStrip appId={appId} canManageBilling={canManageBilling} />
+        <SandboxStrip
+          appId={appId}
+          canManageBilling={canManageBilling}
+          usesTestKey={status.liveUsesTestKey === true}
+        />
       )}
 
       <PaymentsStatusCard
@@ -128,29 +122,26 @@ export function PaymentsPage(props: Props & Readonly<{
         }}
       />
       <WhoPaysCard
-        appId={appId}
         canManageBilling={canManageBilling}
         status={status}
         form={whoPays}
         onFormChange={setWhoPays}
-        onStatus={onStatus}
+        save={save}
         usersPayRef={usersPayRef}
       />
       {flags.merchantReady ? (
         <OverageCard
-          appId={appId}
           canManageBilling={canManageBilling}
           status={status}
-          onStatus={onStatus}
+          save={save}
         />
       ) : null}
       <InvoicesCard appId={appId} />
       {canManageBilling && flags.canDisconnect ? (
         <DisconnectStripe
-          appId={appId}
           livemode={livemode}
           hasAccount={flags.hasAccount}
-          onDisconnected={reload}
+          disconnect={disconnect}
         />
       ) : null}
     </div>

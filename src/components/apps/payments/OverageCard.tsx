@@ -9,7 +9,6 @@ import {
   parseOverageLimit,
 } from "./billing-settings-form";
 import CardError from "./CardError";
-import { saveBillingSettings } from "./requests";
 import {
   CARD_CLASS,
   CARD_TITLE_CLASS,
@@ -18,15 +17,15 @@ import {
 } from "./styles";
 import type { StripeStatus } from "./types";
 import { useCardAction } from "./useCardAction";
+import type { SaveSettings } from "./useStripeStatus";
 
 /** How much a user may owe once their credit runs out. */
 export default function OverageCard(props: Readonly<{
-  appId: string;
   canManageBilling: boolean;
   status: StripeStatus;
-  onStatus: (status: StripeStatus) => void;
+  save: SaveSettings;
 }>) {
-  const { appId, canManageBilling, status, onStatus } = props;
+  const { canManageBilling, status, save } = props;
   const [form, setForm] = useState(() => overageFormFromStatus(status));
   const { busy, error, run } = useCardAction();
   const limit = parseOverageLimit(form.limitDisplay);
@@ -36,12 +35,10 @@ export default function OverageCard(props: Readonly<{
   const changes = overageChanges(status, form);
   const disabled = !canManageBilling || busy;
 
-  const save = () => {
+  const submit = () => {
     if (!changes) return;
     void run(async () => {
-      const next = await saveBillingSettings(appId, changes);
-      onStatus(next);
-      setForm(overageFormFromStatus(next));
+      setForm(overageFormFromStatus(await save(changes)));
     });
   };
 
@@ -114,7 +111,7 @@ export default function OverageCard(props: Readonly<{
           type="button"
           className={PRIMARY_BUTTON_CLASS}
           disabled={busy || previewError !== null}
-          onClick={save}
+          onClick={submit}
         >
           Save
         </button>

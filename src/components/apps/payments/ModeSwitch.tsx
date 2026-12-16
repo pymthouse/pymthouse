@@ -4,9 +4,9 @@ import { useState } from "react";
 import { savedBillingMode } from "./billing-settings-form";
 import ConfirmDialog from "./ConfirmDialog";
 import { modeSwitchEffects, planeLabel } from "./connect-status";
-import { saveBillingSettings } from "./requests";
 import type { StripeStatus } from "./types";
 import { useCardAction } from "./useCardAction";
+import type { SaveSettings } from "./useStripeStatus";
 
 const SELECTED_CLASS = {
   live: "bg-emerald-500/20 text-emerald-300",
@@ -15,11 +15,10 @@ const SELECTED_CLASS = {
 
 /** Live or Sandbox, for the whole page. */
 export default function ModeSwitch(props: Readonly<{
-  appId: string;
   status: StripeStatus;
-  onStatus: (status: StripeStatus) => void;
+  save: SaveSettings;
 }>) {
-  const { appId, status, onStatus } = props;
+  const { status, save } = props;
   const [target, setTarget] = useState<boolean | null>(null);
   const { busy, error, run, clearError } = useCardAction();
   const livemode = status.stripeLivemode === true;
@@ -30,7 +29,7 @@ export default function ModeSwitch(props: Readonly<{
   };
   const confirm = async (stripeLivemode: boolean) => {
     const saved = await run(async () => {
-      onStatus(await saveBillingSettings(appId, { stripeLivemode }));
+      await save({ stripeLivemode });
     });
     if (saved) close();
   };

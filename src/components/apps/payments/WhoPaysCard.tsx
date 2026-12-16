@@ -1,6 +1,6 @@
 "use client";
 
-import type { RefObject } from "react";
+import { useId, type RefObject } from "react";
 import {
   needsTaxId,
   savedBillingMode,
@@ -9,7 +9,6 @@ import {
 } from "./billing-settings-form";
 import CardError from "./CardError";
 import { connectUiFlags } from "./connect-status";
-import { saveBillingSettings } from "./requests";
 import {
   CARD_CLASS,
   CARD_TITLE_CLASS,
@@ -19,6 +18,7 @@ import {
 } from "./styles";
 import type { BillingMode, StripeStatus } from "./types";
 import { useCardAction } from "./useCardAction";
+import type { SaveSettings } from "./useStripeStatus";
 
 const OPTIONS: { value: BillingMode; title: string; detail: string }[] = [
   {
@@ -35,35 +35,33 @@ const OPTIONS: { value: BillingMode; title: string; detail: string }[] = [
 ];
 
 export default function WhoPaysCard(props: Readonly<{
-  appId: string;
   canManageBilling: boolean;
   status: StripeStatus;
   form: WhoPaysForm;
   onFormChange: (form: WhoPaysForm) => void;
-  onStatus: (status: StripeStatus) => void;
+  save: SaveSettings;
   /** Focused when the status card sends the owner here. */
   usersPayRef: RefObject<HTMLInputElement | null>;
 }>) {
   const {
-    appId,
     canManageBilling,
     status,
     form,
     onFormChange,
-    onStatus,
+    save,
     usersPayRef,
   } = props;
+  const taxIdField = useId();
   const { busy, error, run, clearError } = useCardAction();
   const { merchantReady } = connectUiFlags(status);
   const saved = savedBillingMode(status);
   const changes = whoPaysChanges(status, form);
   const askTaxId = form.billingMode === "merchant" && needsTaxId(status);
 
-  const save = () => {
+  const submit = () => {
     if (!changes) return;
     void run(async () => {
-      const next = await saveBillingSettings(appId, changes);
-      onStatus(next);
+      const next = await save(changes);
       onFormChange({ billingMode: savedBillingMode(next), taxId: "" });
     });
   };
@@ -83,7 +81,7 @@ export default function WhoPaysCard(props: Readonly<{
             return (
               <label
                 key={option.value}
-                className="flex cursor-pointer items-start gap-3 rounded-lg border border-white/10 p-3 text-sm transition-colors hover:border-white/20 has-checked:border-emerald-500/40 has-checked:bg-emerald-500/10 has-disabled:cursor-not-allowed has-focus-visible:ring-1 has-focus-visible:ring-emerald-400"
+                className="grid cursor-pointer grid-cols-[auto_1fr] gap-x-3 rounded-lg border border-white/10 p-3 text-sm transition-colors hover:border-white/20 has-checked:border-emerald-500/40 has-checked:bg-emerald-500/10 has-disabled:cursor-not-allowed has-focus-visible:ring-1 has-focus-visible:ring-emerald-400"
               >
                 <input
                   ref={option.value === "merchant" ? usersPayRef : undefined}
@@ -94,27 +92,28 @@ export default function WhoPaysCard(props: Readonly<{
                   disabled={unavailable}
                   onChange={() => onFormChange({ ...form, billingMode: option.value })}
                 />
-                <span>
-                  <span className="block font-medium text-zinc-100">{option.title}</span>
-                  <span className="mt-0.5 block text-xs text-zinc-400">
-                    {unavailable ? "Finish Stripe setup first." : option.detail}
-                  </span>
+                <span className="font-medium text-zinc-100">{option.title}</span>
+                <span className="col-start-2 mt-0.5 text-xs text-zinc-400">
+                  {unavailable ? "Finish Stripe setup first." : option.detail}
                 </span>
               </label>
             );
           })}
         </div>
         {askTaxId ? (
-          <label className="mt-3 block text-xs text-zinc-400">
-            Tax id for your invoices
+          <div className="mt-3">
+            <label htmlFor={taxIdField} className="text-xs text-zinc-400">
+              Tax id for your invoices
+            </label>
             <input
+              id={taxIdField}
               type="text"
               className={`mt-1 ${INPUT_CLASS}`}
               placeholder="e.g. DE123456789"
               value={form.taxId}
               onChange={(event) => onFormChange({ ...form, taxId: event.target.value })}
             />
-          </label>
+          </div>
         ) : null}
       </fieldset>
 
@@ -130,7 +129,7 @@ export default function WhoPaysCard(props: Readonly<{
             type="button"
             className={PRIMARY_BUTTON_CLASS}
             disabled={busy}
-            onClick={save}
+            onClick={submit}
           >
             Save
           </button>

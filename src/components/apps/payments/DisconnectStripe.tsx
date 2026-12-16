@@ -3,18 +3,16 @@
 import { useState } from "react";
 import ConfirmDialog from "./ConfirmDialog";
 import { planeLabel } from "./connect-status";
-import { disconnectStripe } from "./requests";
 import { useCardAction } from "./useCardAction";
 
 /** Rare and costly to undo, so a quiet link at the end of the page. */
 export default function DisconnectStripe(props: Readonly<{
-  appId: string;
   livemode: boolean;
   /** False when only an older OpenMeter link is left to remove. */
   hasAccount: boolean;
-  onDisconnected: () => Promise<void>;
+  disconnect: () => Promise<void>;
 }>) {
-  const { appId, livemode, hasAccount, onDisconnected } = props;
+  const { livemode, hasAccount, disconnect } = props;
   const [open, setOpen] = useState(false);
   const { busy, error, run, clearError } = useCardAction();
   const mode = planeLabel(livemode);
@@ -24,10 +22,7 @@ export default function DisconnectStripe(props: Readonly<{
     clearError();
   };
   const confirm = async () => {
-    if (await run(() => disconnectStripe(appId))) {
-      close();
-      await onDisconnected();
-    }
+    if (await run(disconnect)) close();
   };
 
   return (

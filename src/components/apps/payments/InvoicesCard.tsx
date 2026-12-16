@@ -34,6 +34,12 @@ function InvoiceItem({ invoice }: Readonly<{ invoice: InvoiceRow }>) {
   );
 }
 
+/** A new invoice can push one we already show onto the next page, so skip repeats. */
+function appendPage(shown: InvoiceRow[] | null, items: InvoiceRow[]): InvoiceRow[] {
+  const known = new Set(shown?.map(({ id }) => id));
+  return [...(shown ?? []), ...items.filter(({ id }) => !known.has(id))];
+}
+
 /** Invoices sent to this app's users, newest page first. */
 export default function InvoicesCard({ appId }: Readonly<{ appId: string }>) {
   const [invoices, setInvoices] = useState<InvoiceRow[] | null>(null);
@@ -45,12 +51,7 @@ export default function InvoicesCard({ appId }: Readonly<{ appId: string }>) {
     (page: number) =>
       run(async () => {
         const result = await fetchInvoicePage(appId, page);
-        setInvoices((shown) => {
-          const earlier = page === 1 ? [] : (shown ?? []);
-          // A new invoice can push one we already show onto the next page.
-          const known = new Set(earlier.map((invoice) => invoice.id));
-          return [...earlier, ...result.items.filter(({ id }) => !known.has(id))];
-        });
+        setInvoices((shown) => appendPage(page === 1 ? null : shown, result.items));
         setPagesLoaded(page);
         setTotalCount(result.totalCount);
       }),

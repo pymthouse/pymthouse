@@ -4,8 +4,9 @@ import SandboxGrantCheckout from "./SandboxGrantCheckout";
 export default function SandboxStrip(props: Readonly<{
   appId: string;
   canManageBilling: boolean;
+  usesTestKey: boolean;
 }>) {
-  const { appId, canManageBilling } = props;
+  const { appId, canManageBilling, usesTestKey } = props;
   return (
     <section className="rounded-xl border border-amber-500/20 bg-amber-500/10 px-4 py-3 text-sm">
       <p className="text-amber-200">
@@ -15,10 +16,10 @@ export default function SandboxStrip(props: Readonly<{
       {canManageBilling ? (
         <details className="mt-1">
           <summary className="w-fit cursor-pointer text-xs text-amber-300/90 hover:text-amber-200">
-            Add test credit
+            Add sandbox credit
           </summary>
           <div className="mt-3">
-            <SandboxGrantCheckout appId={appId} />
+            <SandboxGrantCheckout appId={appId} usesTestKey={usesTestKey} />
           </div>
         </details>
       ) : null}
