@@ -128,8 +128,12 @@ export async function saveAppTaxId(
   taxId: string | null,
   livemode?: boolean,
 ): Promise<ProfileUpdate | null> {
-  return changeApp(appId, async (tx, app) => {
+  return changeApp(appId, async (tx, app, unusable) => {
     const plane = livemode ?? app.billing.stripeLivemode;
+    const isActive = app.billing.stripeLivemode === plane;
+    if (isActive && unusable.has(appId)) {
+      throw new Error("This Stripe account belongs to another developer account");
+    }
     const [link] = await tx
       .select({ profileId: merchantProfiles.id })
       .from(appStripeConnectAccounts)
@@ -142,6 +146,10 @@ export async function saveAppTaxId(
           eq(appStripeConnectAccounts.clientId, appId),
           eq(appStripeConnectAccounts.livemode, plane),
           eq(merchantProfiles.ownerUserId, app.ownerId),
+          eq(
+            merchantProfiles.stripeConnectedAccountId,
+            appStripeConnectAccounts.stripeConnectedAccountId,
+          ),
         ),
       );
     if (link) {
@@ -149,11 +157,8 @@ export async function saveAppTaxId(
         supplierTaxId: taxId,
       });
     }
-    if (app.billing.stripeLivemode !== plane) {
+    if (!isActive) {
       throw new Error("The app moved to the other Stripe mode. Try again.");
-    }
-    if (app.billing.stripeConnectedAccountId) {
-      throw new Error("This Stripe account belongs to another developer account");
     }
     await tx
       .update(appBillingConfig)

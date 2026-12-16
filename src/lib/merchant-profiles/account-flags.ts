@@ -83,7 +83,8 @@ export async function applyConnectedAccountWebhookUpdate(
     detailsSubmitted: input.detailsSubmitted,
   });
   if (!saved) {
-    return { updated: false, clientIds: [] };
+    // Never acknowledge it unsaved: Stripe sends it again after an error.
+    throw new Error("The account changed owner meanwhile");
   }
   await syncSupplierBestEffort(profile.ownerUserId, account);
   return { updated: true, clientIds: saved.appIds };

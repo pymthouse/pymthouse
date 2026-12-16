@@ -9,9 +9,10 @@
  * this file together with the columns, once `account.ts` reads profiles.
  *
  * The copies always equal the profile, so one that differs was written by older
- * code.
+ * code. Older code has one tax id per app and leaves it there when it switches
+ * plane or disconnects; `copiedFromProfileId` says whose it is.
  */
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, sql } from "drizzle-orm";
 import {
   appBillingConfig,
   appStripeConnectAccounts,
@@ -44,6 +45,15 @@ const NO_SUPPLIER = {
   supplierAddressPostalCode: null,
   supplierTaxIdOnFileAtStripe: false,
   supplierSyncedAt: null,
+} as const;
+
+/** A billing row with no merchant, and no tax id, which was the merchant's. */
+const NO_MERCHANT = {
+  stripeConnectedAccountId: null,
+  ...NO_ACCOUNT,
+  ...NO_SUPPLIER,
+  supplierTaxId: null,
+  copiedFromProfileId: null,
 } as const;
 
 type AccountColumns = Pick<MerchantProfile, keyof typeof NO_ACCOUNT>;
@@ -87,8 +97,9 @@ function accountIdOf(
 
 /**
  * The owner's apps with their billing row, locked, and their links. `profile`
- * is null where a link has none of this owner's on its plane: older code can
- * give an app to a new owner and leave the profile behind.
+ * is null where the linked one is not this owner's, or not for the stored
+ * account: older code can give an app to a new owner, or store another account,
+ * and leave the link to the profile as it was.
  */
 async function loadOwnerApps(tx: ConnectDb, ownerId: string) {
   const apps = await tx
@@ -115,6 +126,10 @@ async function loadOwnerApps(tx: ConnectDb, ownerId: string) {
         eq(merchantProfiles.id, appStripeConnectAccounts.merchantProfileId),
         eq(merchantProfiles.ownerUserId, ownerId),
         eq(merchantProfiles.livemode, appStripeConnectAccounts.livemode),
+        eq(
+          merchantProfiles.stripeConnectedAccountId,
+          sql`btrim(${appStripeConnectAccounts.stripeConnectedAccountId})`,
+        ),
       ),
     )
     .where(eq(developerApps.ownerId, ownerId));
@@ -125,6 +140,23 @@ async function loadOwnerApps(tx: ConnectDb, ownerId: string) {
 }
 
 type OwnerApp = Awaited<ReturnType<typeof loadOwnerApps>>[number];
+
+/** The tax id on the billing row, where it belongs to the account. */
+function typedTaxId(
+  config: OwnerApp["config"],
+  active: boolean,
+  profile: MerchantProfile | null,
+): Partial<Pick<MerchantProfile, "supplierTaxId">> {
+  const supplierTaxId = config.supplierTaxId?.trim() || null;
+  if (profile) {
+    return active && config.copiedFromProfileId === profile.id
+      ? { supplierTaxId }
+      : {};
+  }
+  // A new account gets one typed while the app had none.
+  const pending = !config.copiedFromProfileId && (active || !accountIdOf(config));
+  return pending ? { supplierTaxId } : {};
+}
 
 /** What the older columns say about the app's account on one plane. */
 function legacyAccount(app: OwnerApp, livemode: boolean) {
@@ -142,12 +174,6 @@ function legacyAccount(app: OwnerApp, livemode: boolean) {
     linked?.profile?.stripeConnectedAccountId === accountId
       ? linked.profile
       : null;
-  const taxId = config.supplierTaxId?.trim() || null;
-  // Older code has one tax id per app and keeps it across a plane switch, so
-  // the other plane's tax id here was carried over, not typed.
-  const otherPlane = links.find(({ link }) => link.livemode !== livemode);
-  const carriedOver =
-    profile && otherPlane?.profile?.supplierTaxId === taxId;
   return {
     app,
     accountId,
@@ -163,9 +189,9 @@ function legacyAccount(app: OwnerApp, livemode: boolean) {
         ? {
             // Older code blanks these on a plane switch, until it has read Stripe.
             ...(config.supplierSyncedAt ? supplierColumns(config) : {}),
-            ...(carriedOver ? {} : { supplierTaxId: taxId }),
           }
         : {}),
+      ...typedTaxId(config, active, profile),
     },
   };
 }
@@ -204,6 +230,16 @@ export async function takeInLegacyWrites(
       .where(eq(merchantProfiles.id, profileId));
   }
 
+  for (const { id, config } of apps) {
+    if (config.copiedFromProfileId && !accountIdOf(config)) {
+      // Older code disconnected that merchant, or moved to a plane without one.
+      await tx
+        .update(appBillingConfig)
+        .set(NO_MERCHANT)
+        .where(eq(appBillingConfig.clientId, id));
+    }
+  }
+
   const unusable: string[] = [];
   for (const account of stored.filter(({ profile }) => !profile)) {
     const { app } = account;
@@ -211,7 +247,7 @@ export async function takeInLegacyWrites(
       tx,
       { ownerId, label: app.name },
       account,
-      { supplierTaxId: app.config.supplierTaxId, ...account.values },
+      account.values,
     );
     if (profile) {
       await setAppProfile(tx, app.id, profile);
@@ -222,7 +258,10 @@ export async function takeInLegacyWrites(
   return unusable;
 }
 
-/** Make the older columns of the owner's apps say what their profiles say. */
+/**
+ * Make the older columns of the owner's apps say what their profiles say.
+ * Leaves the billing rows of `exceptAppIds` alone.
+ */
 export async function copyProfilesToLegacyColumns(
   tx: ConnectDb,
   ownerId: string,
@@ -230,9 +269,6 @@ export async function copyProfilesToLegacyColumns(
 ): Promise<void> {
   const updatedAt = new Date().toISOString();
   for (const app of await loadOwnerApps(tx, ownerId)) {
-    if (exceptAppIds.has(app.id)) {
-      continue;
-    }
     for (const { link, profile } of app.links) {
       if (profile && !holds(link, accountColumns(profile))) {
         await tx
@@ -241,7 +277,7 @@ export async function copyProfilesToLegacyColumns(
           .where(eq(appStripeConnectAccounts.id, link.id));
       }
     }
-    const values = activeColumns(app);
+    const values = exceptAppIds.has(app.id) ? null : activeColumns(app);
     if (values && !holds(app.config, values)) {
       await tx
         .update(appBillingConfig)
@@ -262,17 +298,9 @@ function activeColumns({ config, links }: OwnerApp) {
       ...accountColumns(active),
       ...supplierColumns(active),
       supplierTaxId: active.supplierTaxId,
+      copiedFromProfileId: active.id,
     };
   }
-  if (!accountIdOf(config)) {
-    return null;
-  }
-  // The tax id was that merchant's too. One typed while the app has no account
-  // is kept, above, for the account it connects.
-  return {
-    stripeConnectedAccountId: null,
-    ...NO_ACCOUNT,
-    ...NO_SUPPLIER,
-    supplierTaxId: null,
-  };
+  // A tax id typed while the app has no account is for the one it connects.
+  return accountIdOf(config) ? NO_MERCHANT : null;
 }

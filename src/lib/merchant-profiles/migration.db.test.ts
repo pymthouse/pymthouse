@@ -15,6 +15,7 @@ import { test } from "@/test-utils/db-guard";
 const STATEMENTS = [
   "0067_merchant_profiles.sql",
   "0068_merchant_profiles_shared.sql",
+  "0069_merchant_profile_copied_from.sql",
 ].flatMap((file) =>
   readFileSync(path.join(process.cwd(), "drizzle", file), "utf8").split(
     "--> statement-breakpoint",
@@ -49,6 +50,7 @@ async function beforeMigration(t: TestContext): Promise<Sql> {
     );
   }
   await sql`ALTER TABLE app_stripe_connect_accounts DROP COLUMN merchant_profile_id`;
+  await sql`ALTER TABLE app_billing_config DROP COLUMN copied_from_profile_id`;
   return sql;
 }
 
@@ -195,6 +197,24 @@ test("0067 gives every account one profile and every app a link for each plane i
     [
       ["shared_1", "DE2", "Cat LLC", true],
       ["shared_2", "DE2", "Cat LLC", true],
+    ],
+  );
+
+  // Each billing row names the merchant its details are from.
+  const copied = await sql`
+    SELECT c.client_id AS app, p.stripe_connected_account_id AS account
+    FROM app_billing_config c LEFT JOIN merchant_profiles p ON p.id = c.copied_from_profile_id
+    ORDER BY 1`;
+  assert.deepEqual(
+    copied.map((row) => Object.values(row)),
+    [
+      ["active_only", "acct_active"],
+      ["blank", null],
+      ["both", "acct_both_live"],
+      ["mismatch", "acct_used"],
+      ["parked_only", null],
+      ["shared_1", "acct_shared"],
+      ["shared_2", "acct_shared"],
     ],
   );
 
