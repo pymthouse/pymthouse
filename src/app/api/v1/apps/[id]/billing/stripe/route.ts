@@ -482,17 +482,18 @@ async function persistBillingPatch(
         })
       : {};
 
+  const planeSwitch =
+    stripeLivemode !== undefined
+      ? await persistStripeLivemodePatch(appId, stripeLivemode)
+      : null;
+
+  // After the switch: each plane's merchant has its own tax id.
   if (supplierTaxId !== undefined) {
     const { setAppSupplierTaxId } = await import(
       "@/lib/openmeter/supplier-sync"
     );
     await setAppSupplierTaxId({ clientId: appId, taxId: supplierTaxId });
   }
-
-  const planeSwitch =
-    stripeLivemode !== undefined
-      ? await persistStripeLivemodePatch(appId, stripeLivemode)
-      : null;
 
   if (billingMode !== undefined || endUserCap !== undefined) {
     const merchantProfileId =

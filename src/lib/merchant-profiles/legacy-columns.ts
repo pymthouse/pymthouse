@@ -11,7 +11,7 @@
  * The copies always equal the profile, so one that differs was written by older
  * code.
  */
-import { asc, eq } from "drizzle-orm";
+import { and, asc, eq } from "drizzle-orm";
 import {
   appBillingConfig,
   appStripeConnectAccounts,
@@ -78,7 +78,11 @@ function accountIdOf(
   return row?.stripeConnectedAccountId?.trim() || "";
 }
 
-/** The owner's apps with their billing row, locked, and their links. */
+/**
+ * The owner's apps with their billing row, locked, and their links. `profile`
+ * is null where a link has none of this owner's on its plane: older code can
+ * give an app to a new owner and leave the profile behind.
+ */
 async function loadOwnerApps(tx: ConnectDb, ownerId: string) {
   const apps = await tx
     .select({
@@ -100,7 +104,11 @@ async function loadOwnerApps(tx: ConnectDb, ownerId: string) {
     )
     .leftJoin(
       merchantProfiles,
-      eq(merchantProfiles.id, appStripeConnectAccounts.merchantProfileId),
+      and(
+        eq(merchantProfiles.id, appStripeConnectAccounts.merchantProfileId),
+        eq(merchantProfiles.ownerUserId, ownerId),
+        eq(merchantProfiles.livemode, appStripeConnectAccounts.livemode),
+      ),
     )
     .where(eq(developerApps.ownerId, ownerId));
   return apps.map((app) => ({
@@ -242,6 +250,12 @@ function activeColumns({ config, links }: OwnerApp) {
   if (!accountIdOf(config)) {
     return null;
   }
-  // Keeps the tax id the developer typed, for the next account.
-  return { stripeConnectedAccountId: null, ...NO_ACCOUNT, ...NO_SUPPLIER };
+  // The tax id was that merchant's too. One typed while the app has no account
+  // is kept, above, for the account it connects.
+  return {
+    stripeConnectedAccountId: null,
+    ...NO_ACCOUNT,
+    ...NO_SUPPLIER,
+    supplierTaxId: null,
+  };
 }

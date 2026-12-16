@@ -250,9 +250,9 @@ export function resolveMerchantChargeModel(config: {
  * Charge model for settlement metadata.
  * Omit `accountIdentity` for the active plane (supplier columns on
  * `app_billing_config`). Pass the parked Connected Account's identity when
- * those columns describe the other plane — they are not parked. `null` means
- * that identity is unknown, so the model is destination rather than the
- * active plane's supplier. Developer-supplied `supplierTaxId` is shared.
+ * those columns describe the other plane — they are not parked — with that
+ * account's own `supplierTaxId` in `config`. `null` means that identity is
+ * unknown, so the model is destination rather than the active plane's supplier.
  */
 export function chargeModelForConnectPlane(input: {
   config: {

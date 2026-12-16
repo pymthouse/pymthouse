@@ -3,6 +3,8 @@ import { randomUUID } from "node:crypto";
 import type { Session } from "next-auth";
 
 import { platformControlledFieldsError } from "@/lib/billing/platform-controlled-fields";
+import { linkAppToAccount } from "@/lib/merchant-profiles/app-link";
+import { getProfileByAccount } from "@/lib/merchant-profiles/profiles";
 import {
   resetBillingIdentityCache,
   resolveOpenMeterBillingIdentity,
@@ -12,6 +14,7 @@ import {
   buildSandboxEndUserCustomerKey,
   isSandboxEndUserCustomerKey,
 } from "@/lib/openmeter/customer-key";
+import { setAppSupplierTaxId } from "@/lib/openmeter/supplier-sync";
 import { setProviderAppSessionResolverForTests } from "@/lib/provider-apps";
 import { test } from "@/test-utils/db-guard";
 import {
@@ -223,6 +226,45 @@ test("PATCH stripeLivemode parks the linked account and restores it on the way b
   };
   assert.equal(liveJson.stripeLivemode, true);
   assert.equal(liveJson.stripeConnectedAccountId, "acct_linked_live");
+});
+
+test("PATCH with a tax id and a plane saves the tax id for the plane it moves to", async (t) => {
+  const app = await seedDeveloperAppWithClient({ status: "approved" });
+  installSession(app, "developer");
+  t.after(async () => {
+    setProviderAppSessionResolverForTests(null);
+    await cleanupTestApp(app);
+  });
+  t.mock.method(globalThis, "fetch", async () => {
+    throw new Error("offline");
+  });
+  const account = (name: string) => `acct_${name}_${app.clientId}`;
+  for (const livemode of [false, true]) {
+    await linkAppToAccount({
+      appId: app.clientId,
+      accountId: account(livemode ? "live" : "sandbox"),
+      livemode,
+      onboardingMethod: "account_link",
+    });
+  }
+  await setAppSupplierTaxId({ clientId: app.clientId, taxId: "DE-LIVE" });
+
+  const { PATCH } = await import("./route");
+  const response = await PATCH(
+    new Request(`http://localhost/api/v1/apps/${app.clientId}/billing/stripe`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ stripeLivemode: false, supplierTaxId: "DE-TEST" }),
+    }) as never,
+    { params: Promise.resolve({ id: app.clientId }) },
+  );
+
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).supplierTaxId, "DE-TEST");
+  const taxId = async (name: string) =>
+    (await getProfileByAccount(account(name)))?.supplierTaxId;
+  assert.equal(await taxId("sandbox"), "DE-TEST");
+  assert.equal(await taxId("live"), "DE-LIVE");
 });
 
 test("PATCH rejects billingMode and stripeLivemode in the same body", async (t) => {

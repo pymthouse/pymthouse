@@ -306,6 +306,46 @@ test("an app older code put on another owner's account cannot change it", async 
   assert.deepEqual(await getProfileByAccount(account("theirs")), before);
 });
 
+test("an app older code gave to a new owner cannot change the profile left behind", async (t) => {
+  const { one, account } = await seedTwoApps(t);
+  const nextOwner = await createTestUser();
+  t.after(() => deleteTestUser(nextOwner));
+  mockStripe(t, GERMAN_SELLER);
+  await link(one, account("live"), true);
+  const before = await getProfileByAccount(account("live"));
+  await db
+    .update(developerApps)
+    .set({ ownerId: nextOwner })
+    .where(eq(developerApps.id, one));
+  await upsertAppBillingConfig(one, {
+    stripeChargesEnabled: true,
+    supplierTaxId: "XX1",
+  });
+
+  await syncConnectedAccountFlags(one, account("live"), true);
+
+  assert.deepEqual(await getProfileByAccount(account("live")), before);
+  // The app itself is left as it was.
+  const config = await getAppBillingConfig(one);
+  assert.equal(config?.stripeConnectedAccountId, account("live"));
+  assert.equal(config?.supplierTaxId, "XX1");
+});
+
+test("a merchant's tax id does not follow the app to another account", async (t) => {
+  const { one, account } = await seedTwoApps(t);
+  await link(one, account("live"), true);
+  await setAppSupplierTaxId({ clientId: one, taxId: "DE1" });
+
+  await switchMerchantConnectPlane({ clientId: one, livemode: false });
+  assert.equal((await getAppBillingConfig(one))?.supplierTaxId, null);
+  await link(one, account("sandbox"), false);
+  assert.equal((await getProfileByAccount(account("sandbox")))?.supplierTaxId, null);
+
+  mockStripe(t, GERMAN_SELLER);
+  await switchMerchantConnectPlane({ clientId: one, livemode: true });
+  assert.equal((await getAppBillingConfig(one))?.supplierTaxId, "DE1");
+});
+
 test("an app cannot use another owner's account, and keeps its own", async (t) => {
   const { one, account } = await seedTwoApps(t);
   const stranger = await seedDeveloperAppWithClient();

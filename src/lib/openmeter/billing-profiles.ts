@@ -6,6 +6,7 @@ import {
   appStripeLivemode,
   getAppMerchantAccount,
 } from "@/lib/merchant-profiles/account";
+import { getProfileByAccount } from "@/lib/merchant-profiles/profiles";
 import { sanitizeForLog } from "@/lib/sanitize-for-log";
 import { eq } from "drizzle-orm";
 import { v4 as uuidv4 } from "uuid";
@@ -409,7 +410,12 @@ async function stampMerchantSettlementMetadata(input: {
   let accountIdentity: Awaited<
     ReturnType<typeof fetchConnectedAccountIdentity>
   > | null | undefined;
+  let supplierTaxId = input.config.supplierTaxId;
   if (input.parked) {
+    // `config` has the active merchant's tax id. An account only code older
+    // than merchant profiles knows has no profile, and shared that one.
+    const profile = await getProfileByAccount(input.accountId);
+    supplierTaxId = profile ? profile.supplierTaxId : supplierTaxId;
     try {
       accountIdentity = await fetchConnectedAccountIdentity(
         input.accountId,
@@ -425,7 +431,7 @@ async function stampMerchantSettlementMetadata(input: {
     }
   }
   const chargeModel = chargeModelForConnectPlane({
-    config: input.config,
+    config: { ...input.config, supplierTaxId },
     accountIdentity,
   });
   if (chargeModel !== "direct") {
