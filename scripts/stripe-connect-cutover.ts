@@ -121,6 +121,7 @@ async function listAppCustomerKeys(
 async function cutoverCustomer(input: {
   clientId: string;
   accountId: string;
+  livemode: boolean;
   apply: boolean;
   customer: { key: string; id: string };
 }): Promise<"migrated" | "error"> {
@@ -138,6 +139,7 @@ async function cutoverCustomer(input: {
       clientId: input.clientId,
       externalUserId,
       accountId: input.accountId,
+      livemode: input.livemode,
       openmeterCustomerId: input.customer.id,
       openmeterCustomerKey:
         input.customer.key ||
@@ -164,10 +166,10 @@ async function cutoverApp(input: {
     console.error(`[${input.clientId}] skip: no connected account`);
     return { migrated: 0, skipped: 1, needsCheckout: 0, errors: 1 };
   }
-  const { accountId } = account;
+  const { accountId, livemode } = account;
 
   await syncMerchantConnectStatus(input.clientId);
-  const status = await refreshConnectedAccountStatus(accountId);
+  const status = await refreshConnectedAccountStatus(accountId, livemode);
   if (!status.chargesEnabled) {
     console.error(
       `[${input.clientId}] skip: charges_enabled=false (complete Account Link / OAuth onboarding)`,
@@ -205,6 +207,7 @@ async function cutoverApp(input: {
     const result = await cutoverCustomer({
       clientId: input.clientId,
       accountId,
+      livemode,
       apply: input.apply,
       customer,
     });

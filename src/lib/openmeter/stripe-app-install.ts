@@ -3,6 +3,7 @@ import { v4 as uuidv4 } from "uuid";
 import { db } from "@/db/index";
 import { appBillingConfig, appBillingOauthStates } from "@/db/schema";
 import {
+  appStripeLivemode,
   getAppMerchantAccount,
   isMerchantAccountReady,
   type MerchantAccount,
@@ -444,7 +445,13 @@ export async function getStripeConnectStatus(clientId: string) {
     .where(eq(appBillingConfig.clientId, clientId))
     .limit(1);
   const config = row[0];
-  const account = await getAppMerchantAccount(clientId);
+  // Both planes, so Payments can say which one a switch would land on without
+  // the operator having to switch to find out.
+  const [livePlane, sandboxPlane] = await Promise.all([
+    getAppMerchantAccount(clientId, true),
+    getAppMerchantAccount(clientId, false),
+  ]);
+  const account = appStripeLivemode(config) ? livePlane : sandboxPlane;
   // Merchant Connect only — do not treat legacy OpenMeter Stripe-app installs
   // (stripe_connect_status=connected, no acct_…) as merchant-ready.
   let status: "connected" | "pending" | "disconnected";
@@ -479,13 +486,6 @@ export async function getStripeConnectStatus(clientId: string) {
   const { supplierStatusPayload } = await import(
     "@/lib/openmeter/supplier-sync"
   );
-
-  // Per-plane onboarding, so Payments can say which plane a switch would land
-  // on without the operator having to switch to find out.
-  const [livePlane, sandboxPlane] = await Promise.all([
-    getAppMerchantAccount(clientId, true),
-    getAppMerchantAccount(clientId, false),
-  ]);
 
   return {
     status,

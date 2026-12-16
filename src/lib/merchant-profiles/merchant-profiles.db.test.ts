@@ -782,19 +782,23 @@ test("disconnectActiveMerchantAccount keeps the other plane's account", async (t
     stripeConnectedAccountId: accountId("sandbox"),
   });
   await switchMerchantConnectPlane({ clientId, livemode: true });
-  await __persistConnectedAccountFlagsForTests({
+  await upsertAppBillingConfig(clientId, {
+    stripeConnectedAccountId: accountId("live"),
+  });
+  const liveRefresh = {
     clientId,
     accountId: accountId("live"),
     livemode: true,
     chargesEnabled: true,
     payoutsEnabled: true,
     detailsSubmitted: true,
-  });
-  await upsertAppBillingConfig(clientId, {
-    stripeConnectedAccountId: accountId("live"),
-  });
+  };
+  await __persistConnectedAccountFlagsForTests(liveRefresh);
+  assert.ok(await getMerchantConnectPlane(clientId, true));
 
   await disconnectActiveMerchantAccount(clientId);
+  // A status refresh that started before the disconnect finishes after it.
+  await __persistConnectedAccountFlagsForTests(liveRefresh);
 
   assert.equal(await getAppMerchantAccount(clientId), null);
   assert.equal(await getMerchantConnectPlane(clientId, true), null);

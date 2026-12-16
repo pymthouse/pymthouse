@@ -181,6 +181,14 @@ async function persistConnectedAccountFlags(input: {
     const parkedBefore = writeActive
       ? null
       : await getMerchantConnectPlane(input.clientId, input.livemode, tx);
+    // The app disconnected this account while Stripe was answering: a plane
+    // switch always parks the account first, so it would still be stored here.
+    if (
+      !writeActive &&
+      parkedBefore?.stripeConnectedAccountId.trim() !== input.accountId
+    ) {
+      return;
+    }
     const merchantProfileId =
       existing?.openmeterMerchantBillingProfileId?.trim() ||
       process.env.OPENMETER_MERCHANT_BILLING_PROFILE_ID?.trim() ||

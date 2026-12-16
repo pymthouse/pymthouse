@@ -9,20 +9,20 @@
  */
 import "./load-env-first";
 import { closeDb } from "../src/db/index";
-import { getAppBillingConfig } from "../src/lib/openmeter/billing-profiles";
-import { isMerchantConnectPaymentsReady, syncMerchantConnectStatus } from "../src/lib/stripe/merchant-connect";
+import { getAppMerchantAccount, isMerchantAccountReady } from "../src/lib/merchant-profiles/account";
+import { syncMerchantConnectStatus } from "../src/lib/merchant-profiles/account-flags";
 
 async function main() {
   const appId = process.argv[2]?.trim();
   if (!appId) throw new Error("usage: e2e-dev-connect-sync.ts <app id>");
   await syncMerchantConnectStatus(appId);
-  const config = await getAppBillingConfig(appId);
+  const account = await getAppMerchantAccount(appId);
   const summary = {
-    account: config?.stripeConnectedAccountId ?? null,
-    livemode: config?.stripeLivemode ?? null,
-    chargesEnabled: config?.stripeChargesEnabled ?? false,
-    detailsSubmitted: config?.stripeDetailsSubmitted ?? false,
-    ready: isMerchantConnectPaymentsReady(config),
+    account: account?.accountId ?? null,
+    livemode: account?.livemode ?? null,
+    chargesEnabled: account?.chargesEnabled ?? false,
+    detailsSubmitted: account?.detailsSubmitted ?? false,
+    ready: isMerchantAccountReady(account),
   };
   console.log(JSON.stringify(summary));
   if (!summary.ready) process.exitCode = 1;
