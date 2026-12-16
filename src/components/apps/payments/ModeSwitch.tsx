@@ -16,9 +16,11 @@ const SELECTED_CLASS = {
 /** Live or Sandbox, for the whole page. */
 export default function ModeSwitch(props: Readonly<{
   status: StripeStatus;
+  /** Off while other changes are saving: the warnings below depend on them. */
+  disabled: boolean;
   save: SaveSettings;
 }>) {
-  const { status, save } = props;
+  const { status, disabled, save } = props;
   const [target, setTarget] = useState<boolean | null>(null);
   const { busy, error, run, clearError } = useCardAction();
   const livemode = status.stripeLivemode === true;
@@ -46,10 +48,12 @@ export default function ModeSwitch(props: Readonly<{
               key={planeLabel(option)}
               type="button"
               aria-pressed={selected}
+              // Not `disabled`: that would drop focus when the dialog closes.
+              aria-disabled={disabled}
               onClick={() => {
-                if (!selected) setTarget(option);
+                if (!selected && !disabled) setTarget(option);
               }}
-              className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+              className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors aria-disabled:cursor-not-allowed ${
                 selected ? selectedClass : "text-zinc-400 hover:text-zinc-200"
               }`}
             >

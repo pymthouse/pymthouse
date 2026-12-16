@@ -19,9 +19,22 @@ export type SaveSettings = (patch: BillingSettingsPatch) => Promise<StripeStatus
 
 /** The app's payment status, and every request that can change it, in order. */
 export function useStripeStatus(appId: string) {
-  const [enqueue] = useState(createSerialQueue);
+  const [queue] = useState(createSerialQueue);
+  const [pending, setPending] = useState(0);
   const [status, setStatus] = useState<StripeStatus | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+
+  const enqueue = useCallback(
+    async <T>(task: () => Promise<T>): Promise<T> => {
+      setPending((count) => count + 1);
+      try {
+        return await queue(task);
+      } finally {
+        setPending((count) => count - 1);
+      }
+    },
+    [queue],
+  );
 
   const load = useCallback(
     () =>
@@ -72,6 +85,8 @@ export function useStripeStatus(appId: string) {
   return {
     status,
     loadError,
+    /** A request is running, so `status` may be about to change. */
+    changing: pending > 0,
     load,
     save,
     disconnect,

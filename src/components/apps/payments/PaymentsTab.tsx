@@ -32,8 +32,16 @@ function returnErrorFromUrl(): string | null {
 }
 
 export default function PaymentsTab({ appId, canManageBilling }: Props) {
-  const { status, loadError, load, save, disconnect, startSetup, continueSetup } =
-    useStripeStatus(appId);
+  const {
+    status,
+    loadError,
+    changing,
+    load,
+    save,
+    disconnect,
+    startSetup,
+    continueSetup,
+  } = useStripeStatus(appId);
   const [returnError, setReturnError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -64,6 +72,7 @@ export default function PaymentsTab({ appId, canManageBilling }: Props) {
       canManageBilling={canManageBilling}
       status={status}
       returnError={returnError}
+      changing={changing}
       save={save}
       disconnect={disconnect}
       setup={{ startSetup, continueSetup }}
@@ -74,12 +83,21 @@ export default function PaymentsTab({ appId, canManageBilling }: Props) {
 export function PaymentsPage(props: Props & Readonly<{
   status: StripeStatus;
   returnError: string | null;
+  changing: boolean;
   save: SaveSettings;
   disconnect: () => Promise<void>;
   setup: StripeSetupActions;
 }>) {
-  const { appId, canManageBilling, status, returnError, save, disconnect, setup } =
-    props;
+  const {
+    appId,
+    canManageBilling,
+    status,
+    returnError,
+    changing,
+    save,
+    disconnect,
+    setup,
+  } = props;
   const [whoPays, setWhoPays] = useState<WhoPaysForm>(() => ({
     billingMode: savedBillingMode(status),
     taxId: "",
@@ -102,7 +120,7 @@ export function PaymentsPage(props: Props & Readonly<{
             </span>
           ) : null}
           {canManageBilling ? (
-            <ModeSwitch status={status} save={save} />
+            <ModeSwitch status={status} disabled={changing} save={save} />
           ) : (
             <span className="text-xs text-zinc-400">
               {livemode ? "Live" : "Sandbox"} mode
