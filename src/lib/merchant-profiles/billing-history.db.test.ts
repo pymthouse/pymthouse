@@ -13,7 +13,9 @@ import {
   getMerchantPaidDebtThisCycleUsdMicros,
   listMerchantConnectInvoicesForAppUser,
 } from "./billing-history";
+import { disconnectActiveMerchantAccount, linkAppToAccount } from "./app-link";
 import { upsertAppUserStripeCustomer } from "./customers";
+import { switchMerchantConnectPlane } from "./plane-switch";
 
 const SANDBOX_KEY = "sk_test_billing_history";
 const CUSTOMER = "cus_history";
@@ -179,20 +181,193 @@ test("invoice links are only given for the user's own invoice", async (t) => {
   assert.equal(await links(" "), null);
 });
 
-test("billing history never calls Stripe before the account can take payments", async (t) => {
+/**
+ * An app whose user has one $10 invoice on each account they have been a customer
+ * on: `first`, then `second`, which replaced it. Accounts in `failing` answer
+ * with that status instead.
+ */
+async function seedReplacedAccount(
+  t: TestContext,
+  failing: Record<string, number> = {},
+) {
+  setEnv(t, {
+    STRIPE_SECRET_KEY: "sk_live_billing_history",
+    STRIPE_SANDBOX_SECRET_KEY: SANDBOX_KEY,
+    OPENMETER_URL: undefined,
+    OPENMETER_API_KEY: undefined,
+  });
+  const app = await seedDeveloperAppWithClient();
+  t.after(() => cleanupTestApp(app));
+  await upsertAppBillingConfig(app.clientId, { billingMode: "merchant" });
+  const user = { clientId: app.clientId, externalUserId: "user_1" };
+  const suffix = randomUUID().slice(0, 8);
+  const nameOf = (accountId: string | null) => accountId?.split("_")[1] ?? "";
+  const now = Math.floor(Date.now() / 1000);
+
+  t.mock.method(
+    globalThis,
+    "fetch",
+    async (input: RequestInfo | URL, init?: RequestInit) => {
+      const name = nameOf(new Headers(init?.headers).get("stripe-account"));
+      const url = new URL(String(input));
+      if (failing[name]) {
+        return Response.json(
+          { error: { message: "refused" } },
+          { status: failing[name] },
+        );
+      }
+      const invoice = {
+        id: `in_${name}`,
+        status: "paid",
+        total: 1000,
+        created: now - (name === "first" ? 60 : 0),
+        customer: `cus_${name}`,
+        hosted_invoice_url: `https://invoice.example/${name}`,
+      };
+      if (url.pathname === "/v1/invoices") {
+        assert.equal(url.searchParams.get("customer"), `cus_${name}`);
+        return Response.json({ data: [invoice] });
+      }
+      if (url.pathname === "/v1/payment_intents") {
+        return Response.json({ data: [] });
+      }
+      if (url.pathname === `/v1/invoices/${invoice.id}`) {
+        return Response.json(invoice);
+      }
+      if (url.pathname.startsWith("/v1/invoices/")) {
+        return Response.json(
+          { error: { message: "No such invoice" } },
+          { status: 404 },
+        );
+      }
+      return Response.json({});
+    },
+  );
+
+  const connect = async (name: string, livemode: boolean) => {
+    const accountId = `acct_${name}_${suffix}`;
+    await linkAppToAccount({
+      appId: app.clientId,
+      accountId,
+      livemode,
+      onboardingMethod: "account_link",
+    });
+    await upsertAppUserStripeCustomer({
+      ...user,
+      stripeConnectedAccountId: accountId,
+      stripeCustomerId: `cus_${name}`,
+    });
+  };
+  await connect("first", true);
+  await connect("second", true);
+
+  return {
+    user,
+    connect,
+    ids: async () => {
+      const { items } = await listMerchantConnectInvoicesForAppUser({
+        ...user,
+        page: 1,
+        pageSize: 10,
+      });
+      return items.map(({ id }) => id);
+    },
+    link: async (invoiceId: string) => {
+      const links = await getMerchantConnectInvoiceLinksForAppUser({
+        ...user,
+        invoiceId,
+      });
+      return links?.hostedInvoiceUrl ?? null;
+    },
+  };
+}
+
+test("invoices from an account the app replaced stay in the history", async (t) => {
+  const { user, ids, link } = await seedReplacedAccount(t);
+
+  assert.deepEqual(await ids(), ["in_second", "in_first"]);
+  assert.equal(await link("in_first"), "https://invoice.example/first");
+  assert.equal(await link("in_second"), "https://invoice.example/second");
+  assert.equal(await link("in_unknown"), null);
+  // $10 paid on each this month.
+  assert.equal(await getMerchantPaidDebtThisCycleUsdMicros(user), 20_000_000n);
+});
+
+test("invoices stay when the app disconnects its account", async (t) => {
+  const { user, ids, link } = await seedReplacedAccount(t);
+
+  await disconnectActiveMerchantAccount(user.clientId);
+
+  assert.deepEqual(await ids(), ["in_second", "in_first"]);
+  assert.equal(await link("in_second"), "https://invoice.example/second");
+});
+
+test("sandbox and live invoices are never mixed", async (t) => {
+  const { user, connect, ids, link } = await seedReplacedAccount(t);
+  await connect("sandbox", false);
+
+  assert.deepEqual(await ids(), ["in_sandbox"]);
+  assert.equal(await link("in_first"), null);
+
+  await switchMerchantConnectPlane({ clientId: user.clientId, livemode: true });
+  assert.deepEqual(await ids(), ["in_second", "in_first"]);
+});
+
+test("a former account that revoked our access does not hide the other invoices", async (t) => {
+  const { ids, link } = await seedReplacedAccount(t, { first: 403 });
+
+  assert.deepEqual(await ids(), ["in_second"]);
+  assert.equal(await link("in_second"), "https://invoice.example/second");
+  assert.equal(await link("in_first"), null);
+});
+
+test("an account that cannot answer is an error, not a missing invoice", async (t) => {
+  const { ids, link } = await seedReplacedAccount(t, { second: 503 });
+
+  await assert.rejects(ids(), /503/);
+  await assert.rejects(link("in_second"), /503/);
+  assert.equal(await link("in_first"), "https://invoice.example/first");
+});
+
+test("an account Stripe restricted still shows its invoices", async (t) => {
   const { user } = await seedMerchantUser(t, false);
+  stubStripe(t, (url) =>
+    url.pathname === "/v1/invoices"
+      ? { data: [{ id: "in_1", status: "open", total: 500, created: 1 }] }
+      : { data: [] },
+  );
+
+  const { items } = await listMerchantConnectInvoicesForAppUser({
+    ...user,
+    page: 1,
+    pageSize: 10,
+  });
+
+  assert.deepEqual(
+    items.map(({ id }) => id),
+    ["in_1"],
+  );
+});
+
+test("billing history does not call Stripe for a user who was never a customer", async (t) => {
+  const { user } = await seedMerchantUser(t, true);
+  const stranger = { ...user, externalUserId: "never_paid" };
   const requests = stubStripe(t, () => ({}));
+
   assert.deepEqual(
     await listMerchantConnectInvoicesForAppUser({
-      ...user,
+      ...stranger,
       page: 1,
       pageSize: 10,
     }),
     { items: [], page: 1, pageSize: 10, totalCount: 0 },
   );
-  assert.equal(await getMerchantPaidDebtThisCycleUsdMicros(user), 0n);
+  assert.equal(await getMerchantPaidDebtThisCycleUsdMicros(stranger), 0n);
   assert.equal(
-    await getMerchantConnectInvoiceLinksForAppUser({ ...user, invoiceId: "in_1" }),
+    await getMerchantConnectInvoiceLinksForAppUser({
+      ...stranger,
+      invoiceId: "in_1",
+    }),
     null,
   );
   assert.equal(requests.length, 0);

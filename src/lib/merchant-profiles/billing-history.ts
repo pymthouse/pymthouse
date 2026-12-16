@@ -1,13 +1,14 @@
 /**
- * An app user's invoices and payments on the merchant's connected account.
+ * An app user's invoices and payments on the merchant's connected accounts: the
+ * one the app uses now and those it used before.
  */
 import { formatUsdMicrosForDisplay } from "@/lib/billing/pay-per-use-threshold";
 import { getUnbilledDebtDetails } from "@/lib/billing/unbilled-debt";
 import { calendarMonthBoundsUtc } from "@/lib/billing-utils";
 import { isLegacyAutoTopUpPaymentIntentMetadata } from "@/lib/stripe/legacy-auto-topup";
 import { resolveStripePlatformSecretKey } from "@/lib/stripe/connect-accounts";
-import { getAppMerchantAccount, isMerchantAccountReady } from "./account";
-import { getAppUserStripeCustomer } from "./customers";
+import { sanitizeForLog } from "@/lib/sanitize-for-log";
+import { listAppUserStripeAccounts, type AppUserStripeAccount } from "./customers";
 
 /** Shape of a Stripe PaymentIntent/Invoice decline — same fields either way. */
 type StripePaymentError = {
@@ -147,6 +148,15 @@ function invoiceDate(seconds: number | null | undefined): string | undefined {
     : undefined;
 }
 
+class StripeConnectRequestError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+  }
+}
+
 async function stripeConnectInvoiceRequest<T>(
   accountId: string,
   path: string,
@@ -163,10 +173,11 @@ async function stripeConnectInvoiceRequest<T>(
     error?: { message?: string };
   };
   if (!response.ok) {
-    throw new Error(
+    throw new StripeConnectRequestError(
       `Stripe Connect invoice request failed (${response.status}): ${
         body.error?.message ?? "unknown error"
       }`,
+      response.status,
     );
   }
   return body;
@@ -398,8 +409,51 @@ function billingHistorySortKey(item: MerchantBillingHistoryItem): number {
 }
 
 /**
+ * Everything Stripe has for the user, on every account. An account the app no
+ * longer uses can have revoked our access, which must not hide the others.
+ */
+async function readStripeHistory(input: {
+  clientId: string;
+  externalUserId: string;
+}): Promise<{
+  invoices: StripeConnectInvoice[];
+  paymentIntents: StripeConnectPaymentIntent[];
+}> {
+  const accounts = await listAppUserStripeAccounts(input);
+  const histories = await Promise.all(
+    accounts.map(async ({ accountId, stripeCustomerId, livemode, current }) => {
+      try {
+        const [invoices, paymentIntents] = await Promise.all([
+          listAllMerchantConnectInvoices(accountId, stripeCustomerId, livemode),
+          listAllMerchantConnectPaymentIntents(
+            accountId,
+            stripeCustomerId,
+            livemode,
+          ),
+        ]);
+        return { invoices, paymentIntents };
+      } catch (err) {
+        if (current) {
+          throw err;
+        }
+        console.warn(
+          "billing history: an account the app used before could not be read",
+          sanitizeForLog(accountId),
+          err instanceof Error ? sanitizeForLog(err.message) : "",
+        );
+        return { invoices: [], paymentIntents: [] };
+      }
+    }),
+  );
+  return {
+    invoices: histories.flatMap(({ invoices }) => invoices),
+    paymentIntents: histories.flatMap(({ paymentIntents }) => paymentIntents),
+  };
+}
+
+/**
  * List invoices + standalone succeeded PaymentIntents from the merchant's
- * Connected Account for one app user (newest first). Invoice-backed intents
+ * connected accounts for one app user (newest first). Invoice-backed intents
  * are omitted so the same charge is not listed twice.
  * Merchant billing never reads OpenMeter owner-rollup invoices.
  */
@@ -414,28 +468,9 @@ export async function listMerchantConnectInvoicesForAppUser(input: {
   pageSize: number;
   totalCount: number;
 }> {
-  const account = await getAppMerchantAccount(input.clientId);
-  if (!isMerchantAccountReady(account)) {
-    return { items: [], page: input.page, pageSize: input.pageSize, totalCount: 0 };
-  }
-  const { accountId, livemode } = account;
-  const customer = await getAppUserStripeCustomer({
-    clientId: input.clientId,
-    externalUserId: input.externalUserId,
-    stripeConnectedAccountId: accountId,
-  });
-  if (!customer?.stripeCustomerId?.trim()) {
-    return { items: [], page: input.page, pageSize: input.pageSize, totalCount: 0 };
-  }
   const offset = (input.page - 1) * input.pageSize;
-  const [invoiceRows, paymentIntentRows] = await Promise.all([
-    listAllMerchantConnectInvoices(accountId, customer.stripeCustomerId, livemode),
-    listAllMerchantConnectPaymentIntents(
-      accountId,
-      customer.stripeCustomerId,
-      livemode,
-    ),
-  ]);
+  const { invoices: invoiceRows, paymentIntents: paymentIntentRows } =
+    await readStripeHistory(input);
   const paidBrands = paymentBrandByInvoiceId(paymentIntentRows);
   const invoices = invoiceRows
     .map((invoice) => {
@@ -592,68 +627,30 @@ export async function getMerchantPaidDebtThisCycleUsdMicros(input: {
   clientId: string;
   externalUserId: string;
 }): Promise<bigint> {
-  const account = await getAppMerchantAccount(input.clientId);
-  if (!isMerchantAccountReady(account)) {
-    return 0n;
-  }
-  const { accountId, livemode } = account;
-  const customer = await getAppUserStripeCustomer({
-    clientId: input.clientId,
-    externalUserId: input.externalUserId,
-    stripeConnectedAccountId: accountId,
-  });
-  if (!customer?.stripeCustomerId?.trim()) {
-    return 0n;
-  }
-
   const cycle = calendarMonthBoundsUtc(new Date());
   const cycleStartSeconds = Math.floor(new Date(cycle.start).getTime() / 1000);
 
-  const [invoices, paymentIntents] = await Promise.all([
-    listAllMerchantConnectInvoices(accountId, customer.stripeCustomerId, livemode),
-    listAllMerchantConnectPaymentIntents(
-      accountId,
-      customer.stripeCustomerId,
-      livemode,
-    ),
-  ]);
+  const { invoices, paymentIntents } = await readStripeHistory(input);
   return centsToUsdMicros(
     sumPaidInvoiceCentsSince(invoices, cycleStartSeconds) +
       sumSucceededStandalonePaymentCentsSince(paymentIntents, cycleStartSeconds),
   );
 }
 
-/** Resolve hosted invoice / receipt links only after proving ownership. */
-export async function getMerchantConnectInvoiceLinksForAppUser(input: {
-  clientId: string;
-  externalUserId: string;
-  invoiceId: string;
-}): Promise<{ hostedInvoiceUrl: string | null; invoicePdf: string | null } | null> {
-  const account = await getAppMerchantAccount(input.clientId);
-  if (!isMerchantAccountReady(account)) {
-    return null;
-  }
-  const { accountId, livemode } = account;
-  const invoiceId = input.invoiceId.trim();
-  if (!invoiceId) {
-    return null;
-  }
-  const customer = await getAppUserStripeCustomer({
-    clientId: input.clientId,
-    externalUserId: input.externalUserId,
-    stripeConnectedAccountId: accountId,
-  });
-  if (!customer?.stripeCustomerId?.trim()) {
-    return null;
-  }
+type InvoiceLinks = { hostedInvoiceUrl: string | null; invoicePdf: string | null };
 
+/** The links, or null when the invoice is not this customer's. */
+async function readInvoiceLinks(
+  { accountId, livemode, stripeCustomerId }: AppUserStripeAccount,
+  invoiceId: string,
+): Promise<InvoiceLinks | null> {
   if (invoiceId.startsWith("pi_")) {
     const pi = await stripeConnectInvoiceRequest<StripeConnectPaymentIntent>(
       accountId,
       `/v1/payment_intents/${encodeURIComponent(invoiceId)}?expand[]=latest_charge`,
       livemode,
     );
-    if (pi.customer !== customer.stripeCustomerId) {
+    if (pi.customer !== stripeCustomerId) {
       return null;
     }
     if (!isLegacyAutoTopUpPaymentIntentMetadata(pi.metadata)) {
@@ -672,11 +669,49 @@ export async function getMerchantConnectInvoiceLinksForAppUser(input: {
     `/v1/invoices/${encodeURIComponent(invoiceId)}`,
     livemode,
   );
-  if (invoice.customer !== customer.stripeCustomerId) {
+  if (invoice.customer !== stripeCustomerId) {
     return null;
   }
   return {
     hostedInvoiceUrl: invoice.hosted_invoice_url ?? null,
     invoicePdf: invoice.invoice_pdf ?? null,
   };
+}
+
+/** Whether Stripe answered that this account does not have it, or is not ours to read. */
+function isNotOnAccount(err: unknown): boolean {
+  return (
+    err instanceof StripeConnectRequestError && [403, 404].includes(err.status)
+  );
+}
+
+/**
+ * Resolve hosted invoice / receipt links only after proving ownership. An id
+ * does not say which account it is on, so ask each one the user has been on.
+ */
+export async function getMerchantConnectInvoiceLinksForAppUser(input: {
+  clientId: string;
+  externalUserId: string;
+  invoiceId: string;
+}): Promise<InvoiceLinks | null> {
+  const invoiceId = input.invoiceId.trim();
+  if (!invoiceId) {
+    return null;
+  }
+  const accounts = await listAppUserStripeAccounts(input);
+  const answers = await Promise.allSettled(
+    accounts.map((account) => readInvoiceLinks(account, invoiceId)),
+  );
+  for (const answer of answers) {
+    if (answer.status === "fulfilled" && answer.value) {
+      return answer.value;
+    }
+  }
+  // Not found is only certain when every account could answer.
+  for (const answer of answers) {
+    if (answer.status === "rejected" && !isNotOnAccount(answer.reason)) {
+      throw answer.reason;
+    }
+  }
+  return null;
 }

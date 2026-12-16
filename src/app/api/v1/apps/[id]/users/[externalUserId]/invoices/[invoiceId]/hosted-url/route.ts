@@ -18,7 +18,7 @@ import { getMerchantConnectInvoiceLinksForAppUser } from "@/lib/merchant-profile
 /**
  * GET /api/v1/apps/{clientId}/users/{externalUserId}/invoices/{invoiceId}/hosted-url
  *
- * Resolve Stripe hosted invoice URL / PDF on the app's active billing plane.
+ * Resolve Stripe hosted invoice URL / PDF, on whichever account billed the user.
  * Auth: `authorizeAppForBilling`.
  */
 export async function GET(
@@ -95,8 +95,25 @@ async function getOwnerRollupInvoiceLinks(input: {
     client: getHostedAdminClient(),
     ...input,
   });
-  if (!invoice?.externalInvoicingId?.trim()) {
+  const stripeInvoiceId = invoice?.externalInvoicingId?.trim();
+  if (!stripeInvoiceId) {
     return null;
   }
-  return retrievePlatformInvoiceLinks(invoice.externalInvoicingId);
+  // It is on the platform's account, or on the merchant's when it is from when
+  // the app's users paid the merchant. Failing to read one must not hide the other.
+  const [merchant, platform] = await Promise.allSettled([
+    getMerchantConnectInvoiceLinksForAppUser({
+      clientId: input.clientId,
+      externalUserId: input.externalUserId,
+      invoiceId: stripeInvoiceId,
+    }),
+    retrievePlatformInvoiceLinks(stripeInvoiceId),
+  ]);
+  if (merchant.status === "fulfilled" && merchant.value) {
+    return merchant.value;
+  }
+  if (platform.status === "rejected") {
+    throw platform.reason;
+  }
+  return platform.value;
 }
