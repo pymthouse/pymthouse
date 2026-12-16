@@ -5,7 +5,7 @@ import { sanitizeForLog } from "@/lib/sanitize-for-log";
 import { refreshConnectedAccountStatus } from "@/lib/stripe/connect-accounts";
 import { getAppMerchantAccount } from "./account";
 import { ensureAppProfiles } from "./app-link";
-import { appsStoringAccount } from "./legacy-columns";
+import { appsWithUnlinkedAccount } from "./legacy-columns";
 import {
   saveAccountFlags,
   saveForApp,
@@ -64,13 +64,10 @@ export async function applyConnectedAccountWebhookUpdate(
   },
 ): Promise<{ updated: boolean; clientIds: string[]; ignored?: string }> {
   const { accountId, expectedLivemode: livemode } = input;
-  let profile = await getProfileByAccount(accountId);
-  if (!profile) {
-    for (const appId of await appsStoringAccount(accountId)) {
-      await ensureAppProfiles(appId);
-    }
-    profile = await getProfileByAccount(accountId);
+  for (const appId of await appsWithUnlinkedAccount(accountId)) {
+    await ensureAppProfiles(appId);
   }
+  const profile = await getProfileByAccount(accountId);
   if (!profile) {
     return { updated: false, clientIds: [] };
   }

@@ -131,7 +131,7 @@ test("account.updated reaches every app on the profile, on any plane, with one S
 });
 
 test("an account older code stored gets its profile from the first webhook", async (t) => {
-  const { ownerId, one, account } = await seedTwoApps(t);
+  const { ownerId, one, two, account } = await seedTwoApps(t);
   mockStripe(t, GERMAN_SELLER);
   const accountId = account("old");
   // What code older than merchant profiles writes.
@@ -154,6 +154,19 @@ test("an account older code stored gets its profile from the first webhook", asy
   assert.equal(profile?.stripeOnboardingMethod, "account_link");
   assert.equal(profile?.supplierTaxId, "DE123");
   assert.equal((await getAppBillingConfig(one))?.supplierTaxId, "DE123");
+
+  // The profile exists now; a second app stored the same way still joins it.
+  await upsertAppBillingConfig(two, {
+    stripeLivemode: true,
+    stripeConnectedAccountId: accountId,
+  });
+  const again = await applyConnectedAccountWebhookUpdate({
+    accountId,
+    ...READY,
+    expectedLivemode: true,
+  });
+  assert.deepEqual(new Set(again.clientIds), new Set([one, two]));
+  assert.equal((await getAppMerchantAccount(two))?.chargesEnabled, true);
 });
 
 test("an account older code put in place of the linked one is kept", async (t) => {

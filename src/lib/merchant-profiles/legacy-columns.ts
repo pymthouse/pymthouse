@@ -8,7 +8,7 @@
  * takes in what older code wrote, then copies the profiles back. Delete this
  * file together with the columns, once `account.ts` reads profiles.
  */
-import { eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { db } from "@/db/index";
 import {
   appBillingConfig,
@@ -150,17 +150,29 @@ export async function copyProfilesToLegacyColumns(
     .where(eq(appBillingConfig.clientId, appId));
 }
 
-/** Apps that name `accountId` in the old columns, with or without a profile. */
-export async function appsStoringAccount(accountId: string): Promise<string[]> {
-  const [active, linked] = await Promise.all([
-    db
-      .select({ appId: appBillingConfig.clientId })
-      .from(appBillingConfig)
-      .where(eq(appBillingConfig.stripeConnectedAccountId, accountId)),
-    db
-      .select({ appId: appStripeConnectAccounts.clientId })
-      .from(appStripeConnectAccounts)
-      .where(eq(appStripeConnectAccounts.stripeConnectedAccountId, accountId)),
-  ]);
-  return [...new Set([...active, ...linked].map((row) => row.appId))];
+/** Apps that older code stored `accountId` on, without linking its profile. */
+export async function appsWithUnlinkedAccount(
+  accountId: string,
+): Promise<string[]> {
+  const rows = await db
+    .select({ appId: appBillingConfig.clientId })
+    .from(appBillingConfig)
+    .leftJoin(
+      appStripeConnectAccounts,
+      and(
+        eq(appStripeConnectAccounts.clientId, appBillingConfig.clientId),
+        eq(appStripeConnectAccounts.livemode, appBillingConfig.stripeLivemode),
+      ),
+    )
+    .leftJoin(
+      merchantProfiles,
+      eq(merchantProfiles.id, appStripeConnectAccounts.merchantProfileId),
+    )
+    .where(
+      and(
+        eq(appBillingConfig.stripeConnectedAccountId, accountId),
+        sql`${merchantProfiles.stripeConnectedAccountId} IS DISTINCT FROM ${accountId}`,
+      ),
+    );
+  return rows.map((row) => row.appId);
 }
