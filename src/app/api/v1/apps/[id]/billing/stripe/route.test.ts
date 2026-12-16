@@ -290,3 +290,47 @@ test("POST /billing/stripe/connect rejects non-boolean stripeLivemode", async (t
   const json = (await res.json()) as { error?: string };
   assert.equal(json.error, "stripeLivemode must be a boolean");
 });
+
+test("POST /billing/stripe/dashboard-link needs an account and a billing manager", async (t) => {
+  const app = await seedDeveloperAppWithClient({ status: "approved" });
+  t.after(async () => {
+    setProviderAppSessionResolverForTests(null);
+    await cleanupTestApp(app);
+  });
+  const { POST } = await import("./dashboard-link/route");
+  const post = () =>
+    POST(
+      new Request(
+        `http://localhost/api/v1/apps/${app.clientId}/billing/stripe/dashboard-link`,
+        { method: "POST" },
+      ) as never,
+      { params: Promise.resolve({ id: app.clientId }) },
+    );
+
+  setProviderAppSessionResolverForTests(async () => null);
+  assert.equal((await post()).status, 404);
+
+  installSession(app, "developer");
+  assert.equal((await post()).status, 409);
+
+  await upsertAppBillingConfig(app.clientId, {
+    stripeLivemode: false,
+    stripeConnectedAccountId: "acct_sandbox",
+  });
+  const savedKey = process.env.STRIPE_SANDBOX_SECRET_KEY;
+  process.env.STRIPE_SANDBOX_SECRET_KEY = "sk_test_sandbox";
+  t.after(() => {
+    if (savedKey === undefined) delete process.env.STRIPE_SANDBOX_SECRET_KEY;
+    else process.env.STRIPE_SANDBOX_SECRET_KEY = savedKey;
+  });
+  t.mock.method(globalThis, "fetch", async (_url: string, init?: RequestInit) => {
+    assert.equal(
+      new Headers(init?.headers).get("Authorization"),
+      "Bearer sk_test_sandbox",
+    );
+    return Response.json({ type: "standard" });
+  });
+  const res = await post();
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { url: "https://dashboard.stripe.com/" });
+});

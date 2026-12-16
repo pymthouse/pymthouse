@@ -38,7 +38,7 @@ export function classifyConnectCutoverFindings(input: {
       severity: "error",
       clientId: input.clientId,
       message: "Connected Account exists but charges_enabled is false",
-      remediation: "Refresh Account Link / finish Stripe onboarding",
+      remediation: "Finish Stripe setup: Payments → Continue setup",
     });
   }
   if (input.connectPaymentsOnly && input.mappedCustomerCount === 0) {

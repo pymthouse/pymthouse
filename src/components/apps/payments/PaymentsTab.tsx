@@ -1,99 +1,158 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { paymentsTabErrorMessage } from "@/lib/stripe/payments-tab-errors";
-import { applyStatusToForm } from "./billing-settings-form";
-import PaymentsTabLoaded from "./PaymentsTabLoaded";
-import type { InvoiceRow, StripeStatus } from "./types";
+import { savedBillingMode, type WhoPaysForm } from "./billing-settings-form";
+import CardError from "./CardError";
+import { connectUiFlags } from "./connect-status";
+import DisconnectStripe from "./DisconnectStripe";
+import InvoicesCard from "./InvoicesCard";
+import ModeSwitch from "./ModeSwitch";
+import OverageCard from "./OverageCard";
+import PaymentsStatusCard from "./PaymentsStatusCard";
+import { fetchStripeStatus } from "./requests";
+import SandboxStrip from "./SandboxStrip";
+import { SECONDARY_BUTTON_CLASS } from "./styles";
+import type { StripeStatus } from "./types";
+import WhoPaysCard from "./WhoPaysCard";
 
-type Props = {
-  appId: string;
-  canManageBilling: boolean;
-};
+type Props = Readonly<{ appId: string; canManageBilling: boolean }>;
 
-export default function PaymentsTab({ appId, canManageBilling }: Readonly<Props>) {
-  const [status, setStatus] = useState<StripeStatus | null>(null);
-  const [invoices, setInvoices] = useState<InvoiceRow[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [progressiveBilling, setProgressiveBilling] = useState(true);
-  const [thresholdDisplay, setThresholdDisplay] = useState("");
-  const [billingMode, setBillingMode] = useState<"owner_rollup" | "merchant">(
-    "owner_rollup",
+/** Why Stripe sent the owner back here, when it sent them back with an error. */
+function returnErrorFromUrl(): string | null {
+  const code = new URLSearchParams(globalThis.location.search).get("error");
+  if (!code) return null;
+  return (
+    paymentsTabErrorMessage(code) ?? "Stripe Connect returned an error. Try again."
   );
-  const [settingsSaved, setSettingsSaved] = useState<string | null>(null);
+}
+
+export default function PaymentsTab({ appId, canManageBilling }: Props) {
+  const [status, setStatus] = useState<StripeStatus | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [returnError, setReturnError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
-    setLoading(true);
-    setError(null);
+    setLoadError(null);
     try {
-      const [statusRes, invoicesRes] = await Promise.all([
-        fetch(`/api/v1/apps/${appId}/billing/stripe`),
-        fetch(`/api/v1/apps/${appId}/billing/invoices?pageSize=10`),
-      ]);
-      if (!statusRes.ok) {
-        throw new Error("Failed to load billing status");
-      }
-      const nextStatus = (await statusRes.json()) as StripeStatus;
-      setStatus(nextStatus);
-      applyStatusToForm(nextStatus, {
-        progressiveBilling: setProgressiveBilling,
-        billingMode: setBillingMode,
-        thresholdDisplay: setThresholdDisplay,
-      });
-      if (invoicesRes.ok) {
-        const body = await invoicesRes.json();
-        setInvoices(body.items ?? []);
-      }
+      setStatus(await fetchStripeStatus(appId));
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setLoading(false);
+      setLoadError(err instanceof Error ? err.message : String(err));
     }
   }, [appId]);
 
   useEffect(() => {
-    if (globalThis.window === undefined) {
-      void load().catch(() => undefined);
-      return;
-    }
-    const params = new URLSearchParams(globalThis.location.search);
-    const errorCode = params.get("error");
-    if (errorCode) {
-      setError(
-        paymentsTabErrorMessage(errorCode) ??
-          "Stripe Connect returned an error. Try again.",
-      );
-    }
-    // Single load: return-from-onboarding and initial mount share one fetch.
-    void load().catch(() => undefined);
+    setReturnError(returnErrorFromUrl());
+    void load();
   }, [load]);
 
-  if (loading) {
+  if (loadError) {
+    return (
+      <div className="space-y-3">
+        <CardError message={loadError} />
+        <button
+          type="button"
+          className={SECONDARY_BUTTON_CLASS}
+          onClick={() => void load()}
+        >
+          Try again
+        </button>
+      </div>
+    );
+  }
+  if (!status) {
     return <p className="text-sm text-zinc-500">Loading payments…</p>;
   }
-
   return (
-    <PaymentsTabLoaded
+    <PaymentsPage
       appId={appId}
       canManageBilling={canManageBilling}
       status={status}
-      invoices={invoices}
-      error={error}
-      busy={busy}
-      progressiveBilling={progressiveBilling}
-      thresholdDisplay={thresholdDisplay}
-      billingMode={billingMode}
-      settingsSaved={settingsSaved}
-      setBusy={setBusy}
-      setError={setError}
-      setStatus={setStatus}
-      setSettingsSaved={setSettingsSaved}
-      setBillingMode={setBillingMode}
-      setProgressiveBilling={setProgressiveBilling}
-      setThresholdDisplay={setThresholdDisplay}
+      returnError={returnError}
+      onStatus={setStatus}
       reload={load}
     />
+  );
+}
+
+export function PaymentsPage(props: Props & Readonly<{
+  status: StripeStatus;
+  returnError: string | null;
+  onStatus: (status: StripeStatus) => void;
+  reload: () => Promise<void>;
+}>) {
+  const { appId, canManageBilling, status, returnError, onStatus, reload } = props;
+  const [whoPays, setWhoPays] = useState<WhoPaysForm>(() => ({
+    billingMode: savedBillingMode(status),
+    taxId: "",
+  }));
+  const usersPayRef = useRef<HTMLInputElement>(null);
+  const flags = connectUiFlags(status);
+  const livemode = status.stripeLivemode === true;
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h2 className="text-lg font-semibold text-zinc-100">Payments</h2>
+        <div className="flex items-center gap-2">
+          {livemode && status.liveUsesTestKey ? (
+            <span
+              className="rounded bg-amber-500/15 px-2 py-1 text-xs font-medium text-amber-300"
+              title="This server's live key is a Stripe test key, so your users are not charged real money."
+            >
+              Test key
+            </span>
+          ) : null}
+          {canManageBilling ? (
+            <ModeSwitch appId={appId} status={status} onStatus={onStatus} />
+          ) : (
+            <span className="text-xs text-zinc-400">
+              {livemode ? "Live" : "Sandbox"} mode
+            </span>
+          )}
+        </div>
+      </div>
+
+      <CardError message={returnError} />
+      {livemode ? null : (
+        <SandboxStrip appId={appId} canManageBilling={canManageBilling} />
+      )}
+
+      <PaymentsStatusCard
+        appId={appId}
+        canManageBilling={canManageBilling}
+        status={status}
+        onLetUsersPay={() => {
+          setWhoPays({ ...whoPays, billingMode: "merchant" });
+          usersPayRef.current?.focus();
+        }}
+      />
+      <WhoPaysCard
+        appId={appId}
+        canManageBilling={canManageBilling}
+        status={status}
+        form={whoPays}
+        onFormChange={setWhoPays}
+        onStatus={onStatus}
+        usersPayRef={usersPayRef}
+      />
+      {flags.merchantReady ? (
+        <OverageCard
+          appId={appId}
+          canManageBilling={canManageBilling}
+          status={status}
+          onStatus={onStatus}
+        />
+      ) : null}
+      <InvoicesCard appId={appId} />
+      {canManageBilling && flags.canDisconnect ? (
+        <DisconnectStripe
+          appId={appId}
+          livemode={livemode}
+          hasAccount={flags.hasAccount}
+          onDisconnected={reload}
+        />
+      ) : null}
+    </div>
   );
 }

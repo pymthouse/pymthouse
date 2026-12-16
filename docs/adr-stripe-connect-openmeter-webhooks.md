@@ -264,7 +264,7 @@ and keep the same OM metering + Connect readiness model.
 - [x] Connected Checkout helpers (#322)
 - [x] Activation gate separating cost / revenue (#325)
 - [x] Rename OM install module → `stripe-app-install.ts`; expose `billingReady`
-- [x] Payments tab copy: “Merchant Stripe Connect” vs OpenMeter Stripe billing
+- [x] Payments tab separates the merchant's Stripe account from OpenMeter Stripe billing
 - [x] Owner Stripe payment-method attach on `/billing` (Plane A)
 - [x] MoonPay gated to platform admin only
 - [x] Merchant Custom Invoicing (Konnect) + settlement metadata + Connect supplier sync

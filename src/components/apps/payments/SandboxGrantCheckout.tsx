@@ -1,6 +1,8 @@
 "use client";
 
 import { useRef, useState, type SubmitEvent } from "react";
+import CardError from "./CardError";
+import { INPUT_CLASS, SECONDARY_BUTTON_CLASS } from "./styles";
 
 export default function SandboxGrantCheckout({ appId }: Readonly<{ appId: string }>) {
   const [amount, setAmount] = useState("5.00");
@@ -35,21 +37,31 @@ export default function SandboxGrantCheckout({ appId }: Readonly<{ appId: string
   }
 
   return (
-    <form onSubmit={checkout} className="space-y-2 rounded-lg border border-white/10 p-3">
-      <h4 className="text-sm font-medium">Fund sandbox grant</h4>
+    <form onSubmit={checkout} className="space-y-2">
       <p className="text-xs text-zinc-400">
-        The owner pays once through Stripe. Sandbox users can then draw on this grant when testing credit purchases.
+        Pay once with a test card. Your sandbox users can then draw on this credit
+        when they test buying.
       </p>
-      <label className="block text-sm">
-        <span>Amount in USD</span>
-        <input type="number" min="1" max="10000" step="0.01" required disabled={busy}
-          className="ml-2 w-24 rounded bg-white/10 px-2 py-1"
-          value={amount} onChange={event => setAmount(event.target.value)} />
-      </label>
-      <button type="submit" disabled={busy} className="rounded bg-white/10 px-3 py-2 text-sm">
-        {busy ? "Opening Stripe…" : "Continue to Stripe Checkout"}
-      </button>
-      {error && <p role="alert" className="text-sm text-red-400">{error}</p>}
+      <div className="flex flex-wrap items-end gap-2">
+        <label className="text-xs text-zinc-400">
+          Amount in USD
+          <input
+            type="number"
+            min="1"
+            max="10000"
+            step="0.01"
+            required
+            disabled={busy}
+            className={`mt-1 block max-w-28 ${INPUT_CLASS}`}
+            value={amount}
+            onChange={(event) => setAmount(event.target.value)}
+          />
+        </label>
+        <button type="submit" disabled={busy} className={SECONDARY_BUTTON_CLASS}>
+          {busy ? "Opening Stripe…" : "Continue to Stripe"}
+        </button>
+      </div>
+      <CardError message={error || null} />
     </form>
   );
 }

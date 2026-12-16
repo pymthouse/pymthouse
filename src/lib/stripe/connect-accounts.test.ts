@@ -10,8 +10,10 @@ import {
   createConnectedCustomer,
   createConnectedInvoice,
   createConnectedOffSessionPaymentIntent,
+  createConnectedAccountDashboardUrl,
   createMerchantConnectedAccount,
   exchangeConnectOAuthCode,
+  livePlaneUsesTestKey,
   refreshConnectedAccountStatus,
 } from "./connect-accounts";
 import {
@@ -784,4 +786,41 @@ test("stripeFormRequest surfaces Stripe error messages", async (t) => {
     () => refreshConnectedAccountStatus("acct_1"),
     /failed \(400\): bad request/,
   );
+});
+
+test("express merchants get a login link; others go to the Stripe Dashboard", async (t) => {
+  withEnv(t, { STRIPE_SECRET_KEY: "sk_test_unit" });
+  let account: unknown = { type: "express" };
+  const calls: string[] = [];
+  t.mock.method(globalThis, "fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    calls.push(`${init?.method} ${String(input)}`);
+    return String(input).endsWith("/login_links")
+      ? jsonResponse({ url: "https://connect.stripe.com/express/one-time" })
+      : jsonResponse(account);
+  });
+
+  assert.equal(
+    await createConnectedAccountDashboardUrl("acct_1"),
+    "https://connect.stripe.com/express/one-time",
+  );
+  assert.deepEqual(calls, [
+    "GET https://api.stripe.com/v1/accounts/acct_1",
+    "POST https://api.stripe.com/v1/accounts/acct_1/login_links",
+  ]);
+
+  account = { type: "none", controller: { stripe_dashboard: { type: "full" } } };
+  assert.equal(
+    await createConnectedAccountDashboardUrl("acct_1"),
+    "https://dashboard.stripe.com/",
+  );
+  assert.equal(calls.length, 3);
+});
+
+test("a test key in the live slot is reported", (t) => {
+  withEnv(t, { STRIPE_SECRET_KEY: "rk_test_unit" });
+  assert.equal(livePlaneUsesTestKey(), true);
+  process.env.STRIPE_SECRET_KEY = "sk_live_unit";
+  assert.equal(livePlaneUsesTestKey(), false);
+  delete process.env.STRIPE_SECRET_KEY;
+  assert.equal(livePlaneUsesTestKey(), false);
 });
