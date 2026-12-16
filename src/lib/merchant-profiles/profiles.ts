@@ -3,10 +3,11 @@
  * (`app_stripe_connect_accounts`). To change one, use `app-link.ts` (one app)
  * or `profile-updates.ts` (the profile, for every app on it).
  */
-import { and, asc, eq, inArray, ne } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, ne } from "drizzle-orm";
 import { v4 as uuidv4 } from "uuid";
 import { db } from "@/db/index";
 import {
+  appBillingConfig,
   appStripeConnectAccounts,
   developerApps,
   merchantProfiles,
@@ -77,6 +78,31 @@ export async function getProfileByAccount(
     .where(eq(merchantProfiles.stripeConnectedAccountId, accountId))
     .limit(1);
   return rows[0] ?? null;
+}
+
+/** Give a profile with no tax id the one typed on an app about to use it. */
+export async function fillMissingTaxId(
+  tx: ConnectDb,
+  accountId: string,
+  appId: string,
+): Promise<void> {
+  const [app] = await tx
+    .select({ taxId: appBillingConfig.supplierTaxId })
+    .from(appBillingConfig)
+    .where(eq(appBillingConfig.clientId, appId))
+    .limit(1);
+  if (!app?.taxId) {
+    return;
+  }
+  await tx
+    .update(merchantProfiles)
+    .set({ supplierTaxId: app.taxId })
+    .where(
+      and(
+        eq(merchantProfiles.stripeConnectedAccountId, accountId),
+        isNull(merchantProfiles.supplierTaxId),
+      ),
+    );
 }
 
 /** Point one plane of the app at `profile`. */

@@ -782,6 +782,8 @@ export const merchantProfiles = pgTable(
     stripeDetailsSubmitted: boolean("stripe_details_submitted")
       .notNull()
       .default(false),
+    /** Stripe's `crypto_payments` capability. Null until something reads it. */
+    stripeCryptoPaymentsStatus: text("stripe_crypto_payments_status"),
     /** When the account could first take payments. */
     connectedAt: text("connected_at"),
     /** Invoice supplier. See the same columns on `app_billing_config`. */

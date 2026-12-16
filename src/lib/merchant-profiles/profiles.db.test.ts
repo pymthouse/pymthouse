@@ -223,6 +223,32 @@ test("a tax id belongs to the merchant, and waits for one when there is none", a
   assert.equal((await getAppBillingConfig(one))?.supplierTaxId, "DE2");
 });
 
+test("a tax id older code saved, or typed before joining a merchant, is kept", async (t) => {
+  const { one, two, account } = await seedTwoApps(t);
+  mockStripe(t, GERMAN_SELLER);
+  const live = { accountId: account("live"), ...READY, expectedLivemode: true };
+  await link(one, live.accountId, true);
+
+  // Typed on an app with no account, which then joins a merchant without one.
+  await setAppSupplierTaxId({ clientId: two, taxId: "DE1" });
+  await link(two, live.accountId, true);
+  await applyConnectedAccountWebhookUpdate(live);
+  assert.equal((await getAppBillingConfig(one))?.supplierTaxId, "DE1");
+
+  // Older code changes one app's column only.
+  await upsertAppBillingConfig(one, { supplierTaxId: "DE2" });
+  await applyConnectedAccountWebhookUpdate(live);
+  for (const appId of [one, two]) {
+    assert.equal((await getAppBillingConfig(appId))?.supplierTaxId, "DE2");
+  }
+
+  await setAppSupplierTaxId({ clientId: one, taxId: null });
+  await applyConnectedAccountWebhookUpdate(live);
+  for (const appId of [one, two]) {
+    assert.equal((await getAppBillingConfig(appId))?.supplierTaxId, null);
+  }
+});
+
 test("switching planes brings back that merchant's details; disconnecting drops only the link", async (t) => {
   const { one, two, account } = await seedTwoApps(t);
   const stripe = mockStripe(t, GERMAN_SELLER);

@@ -6,6 +6,7 @@ import type { PgUpdateSetSource } from "drizzle-orm/pg-core";
 import { db } from "@/db/index";
 import { appStripeConnectAccounts, merchantProfiles } from "@/db/schema";
 import { ensureAppProfiles, refreshAppConnect } from "./app-link";
+import { adoptLegacyTaxId } from "./legacy-columns";
 import type { MerchantProfile } from "./profiles";
 
 /** A Stripe connected account and the plane it is on. */
@@ -30,19 +31,25 @@ async function updateProfile(
   values: PgUpdateSetSource<typeof merchantProfiles>,
 ): Promise<ProfileUpdate | null> {
   return db.transaction(async (tx) => {
-    const [profile] = await tx
-      .update(merchantProfiles)
-      .set({ ...values, updatedAt: new Date().toISOString() })
+    const [current] = await tx
+      .select()
+      .from(merchantProfiles)
       .where(
         and(
           eq(merchantProfiles.stripeConnectedAccountId, account.accountId),
           eq(merchantProfiles.livemode, account.livemode),
         ),
       )
-      .returning();
-    if (!profile) {
+      .for("no key update");
+    if (!current) {
       return null;
     }
+    await adoptLegacyTaxId(tx, current);
+    const [profile] = await tx
+      .update(merchantProfiles)
+      .set({ ...values, updatedAt: new Date().toISOString() })
+      .where(eq(merchantProfiles.id, current.id))
+      .returning();
     const links = await tx
       .select({ appId: appStripeConnectAccounts.clientId })
       .from(appStripeConnectAccounts)

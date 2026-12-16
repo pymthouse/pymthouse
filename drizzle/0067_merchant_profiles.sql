@@ -16,6 +16,8 @@ CREATE TABLE IF NOT EXISTS "merchant_profiles" (
   "stripe_charges_enabled" boolean NOT NULL DEFAULT false,
   "stripe_payouts_enabled" boolean NOT NULL DEFAULT false,
   "stripe_details_submitted" boolean NOT NULL DEFAULT false,
+  -- Stripe's crypto_payments capability. NULL until something reads it.
+  "stripe_crypto_payments_status" text,
   "connected_at" text,
   "supplier_country" text,
   "supplier_name" text,

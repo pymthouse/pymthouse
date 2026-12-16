@@ -8,7 +8,7 @@
  * takes in what older code wrote, then copies the profiles back. Delete this
  * file together with the columns, once `account.ts` reads profiles.
  */
-import { and, eq, sql } from "drizzle-orm";
+import { and, desc, eq, ne, sql } from "drizzle-orm";
 import { db } from "@/db/index";
 import {
   appBillingConfig,
@@ -148,6 +148,42 @@ export async function copyProfilesToLegacyColumns(
       updatedAt,
     })
     .where(eq(appBillingConfig.clientId, appId));
+}
+
+/**
+ * Take in a tax id older code saved on an app of this profile. Unlike the other
+ * columns, Stripe cannot give it back. Call with the profile locked, before
+ * changing it: until then a linked app's tax id differs from the profile's only
+ * if older code wrote it.
+ */
+export async function adoptLegacyTaxId(
+  tx: ConnectDb,
+  profile: MerchantProfile,
+): Promise<void> {
+  const [typed] = await tx
+    .select({ taxId: appBillingConfig.supplierTaxId })
+    .from(appBillingConfig)
+    .innerJoin(
+      appStripeConnectAccounts,
+      and(
+        eq(appStripeConnectAccounts.clientId, appBillingConfig.clientId),
+        eq(appStripeConnectAccounts.livemode, appBillingConfig.stripeLivemode),
+      ),
+    )
+    .where(
+      and(
+        eq(appStripeConnectAccounts.merchantProfileId, profile.id),
+        ne(appBillingConfig.supplierTaxId, profile.supplierTaxId ?? ""),
+      ),
+    )
+    .orderBy(desc(appBillingConfig.updatedAt))
+    .limit(1);
+  if (typed) {
+    await tx
+      .update(merchantProfiles)
+      .set({ supplierTaxId: typed.taxId })
+      .where(eq(merchantProfiles.id, profile.id));
+  }
 }
 
 /** Apps that older code stored `accountId` on, without linking its profile. */

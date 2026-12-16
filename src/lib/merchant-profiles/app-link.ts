@@ -23,6 +23,7 @@ import {
 } from "./legacy-columns";
 import {
   ensureMerchantProfile,
+  fillMissingTaxId,
   setAppProfile,
   type MerchantProfile,
 } from "./profiles";
@@ -95,7 +96,7 @@ export async function linkAppToAccount(input: {
   onboardingMethod: StripeOnboardingMethod;
 }): Promise<MerchantProfile> {
   const { appId, accountId, livemode } = input;
-  return changeApp(appId, async (tx, app) => {
+  const link: AppChange<MerchantProfile> = async (tx, app) => {
     const profile = await ensureMerchantProfile(tx, {
       appId,
       accountId,
@@ -109,6 +110,11 @@ export async function linkAppToAccount(input: {
     await setAppProfile(tx, appId, profile);
     await setActivePlane(tx, appId, livemode);
     return profile;
+  };
+  return db.transaction(async (tx) => {
+    // First, because a profile is always locked before an app's billing row.
+    await fillMissingTaxId(tx, accountId, appId);
+    return changeAppInside(tx, appId, link);
   });
 }
 
