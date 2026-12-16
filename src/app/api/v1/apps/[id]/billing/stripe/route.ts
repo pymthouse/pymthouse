@@ -483,9 +483,9 @@ async function persistBillingPatch(
       : {};
 
   const planeSwitch =
-    stripeLivemode !== undefined
-      ? await persistStripeLivemodePatch(appId, stripeLivemode)
-      : null;
+    stripeLivemode === undefined
+      ? null
+      : await persistStripeLivemodePatch(appId, stripeLivemode);
 
   // After the switch: each plane's merchant has its own tax id.
   if (supplierTaxId !== undefined) {

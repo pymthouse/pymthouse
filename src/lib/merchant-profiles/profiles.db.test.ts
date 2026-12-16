@@ -25,6 +25,7 @@ import {
   handAppToOwner,
   linkAppToAccount,
 } from "@/lib/merchant-profiles/app-link";
+import { getAppOwnerId } from "@/lib/merchant-profiles/owner-profiles";
 import { switchMerchantConnectPlane } from "@/lib/merchant-profiles/plane-switch";
 import { getProfileByAccount } from "@/lib/merchant-profiles/profiles";
 import {
@@ -307,7 +308,7 @@ test("an app older code put on another owner's account cannot change it", async 
 });
 
 test("an app older code gave to a new owner cannot change the profile left behind", async (t) => {
-  const { one, account } = await seedTwoApps(t);
+  const { ownerId, one, account } = await seedTwoApps(t);
   const nextOwner = await createTestUser();
   t.after(() => deleteTestUser(nextOwner));
   mockStripe(t, GERMAN_SELLER);
@@ -329,6 +330,15 @@ test("an app older code gave to a new owner cannot change the profile left behin
   const config = await getAppBillingConfig(one);
   assert.equal(config?.stripeConnectedAccountId, account("live"));
   assert.equal(config?.supplierTaxId, "XX1");
+
+  // It cannot take the profile to a third owner, only go back to it.
+  const third = await createTestUser();
+  t.after(() => deleteTestUser(third));
+  assert.equal(await handAppToOwner(one, third), false);
+  assert.deepEqual(await getProfileByAccount(account("live")), before);
+  assert.equal(await handAppToOwner(one, ownerId), true);
+  assert.equal(await getAppOwnerId(one), ownerId);
+  assert.deepEqual(await getProfileByAccount(account("live")), before);
 });
 
 test("a merchant's tax id does not follow the app to another account", async (t) => {

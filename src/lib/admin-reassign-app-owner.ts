@@ -81,7 +81,7 @@ export async function reassignAppOwner(input: {
       ok: false,
       status: 400,
       error:
-        "This app shares its Stripe account with the owner's other apps. Disconnect Stripe from this app first.",
+        "This app's Stripe account is used by another app or belongs to another owner. Disconnect Stripe from this app first.",
     };
   }
   await removeProviderAdminMembership(previousOwnerId, app.id);

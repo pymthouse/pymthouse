@@ -137,19 +137,38 @@ export async function disconnectActiveMerchantAccount(
 
 /**
  * Give the app, and the profiles it uses, to a new owner. False, and nothing
- * changed, when another app uses one of them too: it would be left collecting
- * on somebody else's account.
+ * changed, when another app uses one of them too, or when the app stores a
+ * third owner's account: it would collect on somebody else's account.
  */
 export async function handAppToOwner(
   appId: string,
   newOwnerId: string,
 ): Promise<boolean> {
-  return changeApp(appId, async (tx) => {
+  return changeApp(appId, async (tx, app) => {
     const links = await tx
-      .select({ profileId: appStripeConnectAccounts.merchantProfileId })
+      .select({ accountId: appStripeConnectAccounts.stripeConnectedAccountId })
       .from(appStripeConnectAccounts)
       .where(eq(appStripeConnectAccounts.clientId, appId));
-    const profileIds = links.flatMap(({ profileId }) => profileId ?? []);
+    const accountIds = [
+      app.billing.stripeConnectedAccountId ?? "",
+      ...links.map((link) => link.accountId),
+    ].map((accountId) => accountId.trim());
+    const profiles = await tx
+      .select({
+        id: merchantProfiles.id,
+        ownerUserId: merchantProfiles.ownerUserId,
+      })
+      .from(merchantProfiles)
+      .where(inArray(merchantProfiles.stripeConnectedAccountId, accountIds));
+    // Older code can have moved the app and left its profile behind. The app may
+    // still go back to that profile's owner.
+    const moving = profiles.filter(
+      (profile) => profile.ownerUserId !== newOwnerId,
+    );
+    if (moving.some((profile) => profile.ownerUserId !== app.ownerId)) {
+      return false;
+    }
+    const profileIds = moving.map((profile) => profile.id);
     const others = await tx
       .select({ id: appStripeConnectAccounts.id })
       .from(appStripeConnectAccounts)
