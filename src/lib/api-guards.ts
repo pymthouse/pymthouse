@@ -8,9 +8,7 @@ import {
   authenticateAppClient,
   authenticateRequest,
   authenticateRequestOutcome,
-  AuthError,
   hasScope,
-  requireAuth,
   type AuthResult,
 } from "@/lib/auth";
 import { BEARER_CHALLENGE } from "@/lib/oidc/resource-server";

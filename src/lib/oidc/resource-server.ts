@@ -88,17 +88,23 @@ export function issuerAudienceAllowed(): boolean {
 }
 
 function oidcScopesFromSpaceList(raw: string): string {
-  return raw.trim().replace(/\s+/g, ",");
+  return raw.trim().replaceAll(/\s+/g, ",");
+}
+
+function readStringClaim(payload: jose.JWTPayload, name: string): string | null {
+  const value = (payload as Record<string, unknown>)[name];
+  return typeof value === "string" && value ? value : null;
 }
 
 function readScopes(payload: jose.JWTPayload): string {
-  const scope = typeof payload.scope === "string" ? payload.scope : "";
+  const scope = readStringClaim(payload, "scope") ?? "";
   const scp = payload.scp;
-  const fromScp = Array.isArray(scp)
-    ? scp.filter((value): value is string => typeof value === "string").join(" ")
-    : typeof scp === "string"
-      ? scp
-      : "";
+  let fromScp = "";
+  if (Array.isArray(scp)) {
+    fromScp = scp.filter((value): value is string => typeof value === "string").join(" ");
+  } else if (typeof scp === "string") {
+    fromScp = scp;
+  }
   return oidcScopesFromSpaceList(scope || fromScp);
 }
 
@@ -117,17 +123,11 @@ function describeJwtError(error: unknown): string {
 }
 
 /**
- * Verify a JWT access token presented as an API credential. Never returns
- * null for a bad token: verification failures are `{ status: "invalid" }`,
- * and only a failure to read the key source is `{ status: "unavailable" }`.
- *
- * `jwksLoader` exists so tests can inject a key set without a database;
- * production always uses the DB-backed {@link getPublicJWKS}.
+ * The header gates before any key is read: a readable header, an allowed
+ * algorithm, and the RFC 9068 `at+jwt` type (an ID token is not an API
+ * credential). Returns the refusal, or null when the header passes.
  */
-export async function verifyResourceServerJwt(
-  token: string,
-  jwksLoader: () => Promise<jose.JSONWebKeySet> = getPublicJWKS,
-): Promise<ResourceServerOutcome> {
+function headerRefusal(token: string): { status: "invalid"; reason: string } | null {
   let header: jose.ProtectedHeaderParameters;
   try {
     header = jose.decodeProtectedHeader(token);
@@ -150,6 +150,48 @@ export async function verifyResourceServerJwt(
       reason: `the token type ${typ ?? "(none)"} is not an access token (at+jwt)`,
     };
   }
+  return null;
+}
+
+/**
+ * The claim gates jose does not cover: a sender-constrained token is refused
+ * (RFC 8705 / 9449, fail closed like builder-core), `exp`/`iat` must be
+ * numbers, and the lifetime must stay under the cap.
+ */
+function claimsRefusal(payload: jose.JWTPayload): { status: "invalid"; reason: string } | null {
+  const claims = payload as Record<string, unknown>;
+  if ("cnf" in claims) {
+    return { status: "invalid", reason: "the token is sender-constrained (cnf)" };
+  }
+  const exp = payload.exp;
+  const iat = payload.iat;
+  if (typeof exp !== "number" || typeof iat !== "number") {
+    return { status: "invalid", reason: "the token's exp and iat must be numbers" };
+  }
+  const max = maxLifetimeSeconds();
+  if (exp - iat > max) {
+    return {
+      status: "invalid",
+      reason: `the token's lifetime of ${exp - iat}s is longer than ${max}s`,
+    };
+  }
+  return null;
+}
+
+/**
+ * Verify a JWT access token presented as an API credential. Never returns
+ * null for a bad token: verification failures are `{ status: "invalid" }`,
+ * and only a failure to read the key source is `{ status: "unavailable" }`.
+ *
+ * `jwksLoader` exists so tests can inject a key set without a database;
+ * production always uses the DB-backed {@link getPublicJWKS}.
+ */
+export async function verifyResourceServerJwt(
+  token: string,
+  jwksLoader: () => Promise<jose.JSONWebKeySet> = getPublicJWKS,
+): Promise<ResourceServerOutcome> {
+  const headerProblem = headerRefusal(token);
+  if (headerProblem) return headerProblem;
 
   let payload: jose.JWTPayload;
   try {
@@ -172,55 +214,46 @@ export async function verifyResourceServerJwt(
     return { status: "invalid", reason: describeJwtError(error) };
   }
 
-  const claims = payload as Record<string, unknown>;
-  if ("cnf" in claims) {
-    // Sender-constrained (RFC 8705 / 9449): fail closed, like builder-core.
-    return { status: "invalid", reason: "the token is sender-constrained (cnf)" };
-  }
-  const exp = payload.exp;
-  const iat = payload.iat;
-  if (typeof exp !== "number" || typeof iat !== "number") {
-    return { status: "invalid", reason: "the token's exp and iat must be numbers" };
-  }
-  if (exp - iat > maxLifetimeSeconds()) {
-    return {
-      status: "invalid",
-      reason: `the token's lifetime of ${exp - iat}s is longer than ${maxLifetimeSeconds()}s`,
-    };
-  }
+  const claimProblem = claimsRefusal(payload);
+  if (claimProblem) return claimProblem;
+
   if (!issuerAudienceAllowed()) {
-    const resource = getBuilderApiResource();
-    const issuer = getCanonicalIssuer();
-    const aud = payload.aud;
-    const names = Array.isArray(aud) ? aud : [aud];
-    // After the window a token must name the Builder/payments resource. When
-    // that identifier is still the issuer (the default), every issuer-audience
-    // token names it and passes; a distinct identifier refuses the rest.
-    if (resource !== issuer && !names.includes(resource)) {
-      return {
-        status: "invalid",
-        reason: "the token's audience is not the Builder/payments API resource",
-      };
-    }
+    const refusal = audienceAfterWindowRefusal(payload);
+    if (refusal) return refusal;
   }
 
   return {
     status: "valid",
     payload,
     auth: {
-      userId: typeof payload.sub === "string" ? payload.sub : null,
+      userId: readStringClaim(payload, "sub"),
       endUserId: null,
-      appId:
-        typeof payload.client_id === "string"
-          ? payload.client_id
-          : typeof claims.azp === "string"
-            ? claims.azp
-            : null,
-      sessionId: typeof payload.jti === "string" ? payload.jti : `jwt_${Date.now()}`,
+      appId: readStringClaim(payload, "client_id") ?? readStringClaim(payload, "azp"),
+      sessionId: readStringClaim(payload, "jti") ?? `jwt_${Date.now()}`,
       scopes: readScopes(payload),
       tokenHash: "",
       source: "oidc",
     },
+  };
+}
+
+/**
+ * After the migration window a token must name the Builder/payments resource.
+ * When that identifier is still the issuer (the default), every issuer-
+ * audience token names it and passes; a distinct identifier refuses the rest.
+ */
+function audienceAfterWindowRefusal(
+  payload: jose.JWTPayload,
+): { status: "invalid"; reason: string } | null {
+  const resource = getBuilderApiResource();
+  const issuer = getCanonicalIssuer();
+  if (resource === issuer) return null;
+  const aud = payload.aud;
+  const names = Array.isArray(aud) ? aud : [aud];
+  if (names.includes(resource)) return null;
+  return {
+    status: "invalid",
+    reason: "the token's audience is not the Builder/payments API resource",
   };
 }
 

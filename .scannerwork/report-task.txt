@@ -1,0 +1,6 @@
+projectKey=pymthouse_pymthouse
+serverUrl=https://sonar.eliteencoder.net/sonarqube
+serverVersion=26.5.0.122743
+dashboardUrl=https://sonar.eliteencoder.net/sonarqube/dashboard?id=pymthouse_pymthouse
+ceTaskId=beecb557-d095-4d25-987b-398f057fb40f
+ceTaskUrl=https://sonar.eliteencoder.net/sonarqube/api/ce/task?id=beecb557-d095-4d25-987b-398f057fb40f
