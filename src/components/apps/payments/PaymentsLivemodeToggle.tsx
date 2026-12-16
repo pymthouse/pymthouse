@@ -102,9 +102,9 @@ export default function PaymentsLivemodeToggle(props: Readonly<{
             type="button"
             disabled={busy || !stripeLivemode}
             className={`rounded-md px-3 py-1.5 text-xs font-medium ring-1 ring-inset transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
-              !stripeLivemode
-                ? "bg-amber-500/15 text-amber-300 ring-amber-500/30"
-                : "bg-white/5 text-zinc-400 ring-white/10 hover:bg-white/10"
+              stripeLivemode
+                ? "bg-white/5 text-zinc-400 ring-white/10 hover:bg-white/10"
+                : "bg-amber-500/15 text-amber-300 ring-amber-500/30"
             }`}
             onClick={() => switchTo(false)}
           >
@@ -124,12 +124,12 @@ export default function PaymentsLivemodeToggle(props: Readonly<{
           active={!stripeLivemode}
         />
       </div>
-      {!stripeLivemode ? (
+      {stripeLivemode ? null : (
         <p className="mt-2 text-xs text-amber-300/90">
           Sandbox mode: Connect onboarding and end-user charges use Stripe test
           mode. Owner network billing stays on the live platform.
         </p>
-      ) : null}
+      )}
     </div>
   );
 }

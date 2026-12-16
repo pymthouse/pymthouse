@@ -72,7 +72,7 @@ export default function PaymentsActivationCard({
 
       {blocked ? (
         <div className="mt-3 space-y-1.5 rounded-lg border border-amber-500/20 bg-amber-500/10 px-3 py-2">
-          {!activation.canProvisionEndUsers ? (
+          {activation.canProvisionEndUsers ? null : (
             <p className="text-xs text-amber-300">
               {provisionHint}{" "}
               {activation.reason === "end_user_cap_reached" ? (
@@ -84,10 +84,10 @@ export default function PaymentsActivationCard({
                 </Link>
               ) : null}
             </p>
-          ) : null}
-          {!activation.canSellPaidPlans ? (
+          )}
+          {activation.canSellPaidPlans ? null : (
             <p className="text-xs text-amber-300">{sellHint}</p>
-          ) : null}
+          )}
         </div>
       ) : null}
     </section>
