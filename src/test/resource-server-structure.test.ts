@@ -11,7 +11,7 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, readdirSync, statSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
 const REPO_ROOT = join(__dirname, "..", "..");
@@ -19,12 +19,11 @@ const REPO_ROOT = join(__dirname, "..", "..");
 /** Every route file under the protected surfaces (plus the whole api tree). */
 function routeFiles(dir: string): string[] {
   const out: string[] = [];
-  for (const entry of readdirSync(dir)) {
-    const full = join(dir, entry);
-    const stats = statSync(full);
-    if (stats.isDirectory()) {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) {
       out.push(...routeFiles(full));
-    } else if (entry === "route.ts" || entry === "route.tsx") {
+    } else if (entry.isFile() && (entry.name === "route.ts" || entry.name === "route.tsx")) {
       out.push(full);
     }
   }
@@ -155,13 +154,18 @@ test("every allowed direct jose importer is on the allow-list", () => {
   const srcDir = join(REPO_ROOT, "src", "lib");
   const offenders: string[] = [];
   const walk = (dir: string) => {
-    for (const entry of readdirSync(dir)) {
-      const full = join(dir, entry);
-      if (statSync(full).isDirectory()) {
+    // withFileTypes reads the entry's type from the directory listing itself,
+    // so there is no stat/read window for the entry to change in between
+    // (CodeQL js/file-system-race, CWE-367).
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) {
         walk(full);
         continue;
       }
-      if (!entry.endsWith(".ts") || entry.endsWith(".test.ts")) continue;
+      if (!entry.isFile() || !entry.name.endsWith(".ts") || entry.name.endsWith(".test.ts")) {
+        continue;
+      }
       const rel = full.slice(REPO_ROOT.length + 1);
       if (ALLOWED_JOSE_IMPORTERS.has(rel)) continue;
       const source = readFileSync(full, "utf-8");
