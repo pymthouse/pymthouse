@@ -1,42 +1,79 @@
-import type { ConnectPlaneSummary, StripeStatus } from "./types";
+import type { BillingMode, ConnectPlaneSummary, StripeStatus } from "./types";
 
-export function connectUiFlags(status: StripeStatus | null) {
-  const hasAccount = Boolean(status?.stripeConnectedAccountId?.trim());
+export function connectUiFlags(status: StripeStatus) {
+  const hasAccount = Boolean(status.stripeConnectedAccountId?.trim());
   // Match backend isMerchantAccountReady: charges + details submitted.
   const merchantReady =
     hasAccount &&
-    Boolean(status?.stripeChargesEnabled) &&
-    Boolean(status?.stripeDetailsSubmitted);
-  const pendingOnboarding = hasAccount && !merchantReady;
+    Boolean(status.stripeChargesEnabled) &&
+    Boolean(status.stripeDetailsSubmitted);
   const hasLegacyOmLink = Boolean(
-    status?.openmeterStripeAppId || status?.openmeterBillingProfileId,
+    status.openmeterStripeAppId || status.openmeterBillingProfileId,
   );
   return {
     hasAccount,
     merchantReady,
-    pendingOnboarding,
-    hasLegacyOmLink,
     canDisconnect: hasAccount || hasLegacyOmLink,
   };
 }
 
-export function connectBadgeClass(flags: ReturnType<typeof connectUiFlags>): string {
-  if (flags.merchantReady) return "bg-emerald-500/15 text-emerald-300";
-  if (flags.pendingOnboarding) return "bg-amber-500/15 text-amber-300";
-  return "bg-white/10 text-zinc-400";
-}
+/** The one thing to do next on this page. */
+export type PaymentsNextStep =
+  | "set_up"
+  | "continue_setup"
+  | "let_users_pay"
+  | "manage_in_stripe";
 
-export function connectBadgeLabel(
-  flags: ReturnType<typeof connectUiFlags>,
-  fallbackStatus: string | undefined,
-): string {
-  if (flags.hasAccount) {
-    return flags.merchantReady ? "connected" : "pending";
+export type PaymentsSummary = {
+  tone: "ready" | "attention" | "neutral";
+  title: string;
+  detail: string;
+  nextStep: PaymentsNextStep;
+};
+
+/** Say in one sentence where payments stand, and what to do about it. */
+export function summarizePayments(status: StripeStatus): PaymentsSummary {
+  const flags = connectUiFlags(status);
+  const usersPay = status.billingMode === "merchant";
+
+  if (!flags.hasAccount) {
+    return {
+      tone: usersPay ? "attention" : "neutral",
+      title: usersPay ? "Your users can't pay yet" : "You cover your users' usage",
+      detail: usersPay
+        ? "This app is set to charge its users, but has no Stripe account in this mode."
+        : "To charge your users yourself, connect a Stripe account.",
+      nextStep: "set_up",
+    };
   }
-  if (flags.hasLegacyOmLink) {
-    return "needs merchant connect";
+  if (!flags.merchantReady) {
+    return {
+      tone: "attention",
+      title: status.stripeDetailsSubmitted
+        ? "Stripe hasn't enabled payments yet"
+        : "Stripe setup isn't finished",
+      detail: status.stripeDetailsSubmitted
+        ? "Stripe may still be reviewing your details, or may need more from you."
+        : "Stripe needs a few more details before you can take payments.",
+      nextStep: "continue_setup",
+    };
   }
-  return fallbackStatus ?? "disconnected";
+  if (!usersPay) {
+    return {
+      tone: "neutral",
+      title: "Stripe is ready, but you still cover usage",
+      detail: "Choose “My users pay” to start charging your users.",
+      nextStep: "let_users_pay",
+    };
+  }
+  return {
+    tone: "ready",
+    title: "Your users pay you through Stripe",
+    detail: status.stripePayoutsEnabled
+      ? "Payments and payouts are on."
+      : "Payments are on. Payouts to your bank are paused; check Stripe for what's missing.",
+    nextStep: "manage_in_stripe",
+  };
 }
 
 export function planeLabel(livemode: boolean): string {
@@ -44,40 +81,40 @@ export function planeLabel(livemode: boolean): string {
 }
 
 /**
- * Spell out what a plane switch costs before it happens. Each plane keeps its
- * own onboarding, so the only real hazard is landing on a plane that cannot
- * charge yet while the app is set to bill end users itself.
+ * What switching between Live and Sandbox will do. Each mode keeps its own
+ * Stripe account, so the real hazard is landing on one that cannot charge yet
+ * while the app is set to charge its users.
  */
-export function planeSwitchConfirmMessage(input: {
+export function modeSwitchEffects(input: {
   target: boolean;
   targetPlane: ConnectPlaneSummary | null;
-  billingMode: "owner_rollup" | "merchant";
-}): string {
-  const to = planeLabel(input.target);
-  const from = planeLabel(!input.target);
-  const lines = [`Switch this app's Stripe platform from ${from} to ${to}?`, ""];
-  if (input.targetPlane?.ready) {
-    lines.push(
-      `${to} onboarding is already complete (${input.targetPlane.stripeConnectedAccountId}), so it will start collecting immediately.`,
-    );
-  } else if (input.targetPlane) {
-    lines.push(
-      `${to} has an account (${input.targetPlane.stripeConnectedAccountId}) that has not finished onboarding. You will need to complete it before charges work.`,
-    );
+  billingMode: BillingMode;
+  liveUsesTestKey: boolean;
+}): string[] {
+  const { target, targetPlane, billingMode } = input;
+  const to = planeLabel(target);
+  const usersPay = billingMode === "merchant";
+  const ready = targetPlane?.ready === true;
+  const effects: string[] = [];
+
+  if (!target) {
+    effects.push("Sandbox uses test cards. Your users are not charged real money.");
+  } else if (input.liveUsesTestKey) {
+    effects.push("This server's live key is a Stripe test key, so your users are not charged real money.");
+  } else if (usersPay && ready) {
+    effects.push("Your users will be charged real money straight away.");
+  }
+
+  if (ready) {
+    effects.push(`Your ${to} Stripe account is ready to use.`);
+  } else if (targetPlane) {
+    effects.push(`Your ${to} Stripe account still needs its setup finished.`);
   } else {
-    lines.push(
-      `${to} has no Connected Account yet — you will need to complete onboarding on that plane.`,
-    );
+    effects.push(`You have no ${to} Stripe account yet. You can set one up after switching.`);
   }
-  if (input.billingMode === "merchant" && !input.targetPlane?.ready) {
-    lines.push(
-      "",
-      "This app bills end users directly (merchant mode), so paid-plan checkout will be blocked until onboarding finishes.",
-    );
+  if (usersPay && !ready) {
+    effects.push("Your users can't buy paid plans until that setup is finished.");
   }
-  lines.push(
-    "",
-    `Your ${from} onboarding is kept and restored if you switch back.`,
-  );
-  return lines.join("\n");
+  effects.push(`Your ${planeLabel(!target)} account is kept for when you switch back.`);
+  return effects;
 }

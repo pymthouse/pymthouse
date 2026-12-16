@@ -61,7 +61,8 @@ Custom Invoicing + settlement metadata.
 
 ### 4. Going live later
 
-Disconnect Connect, switch **Live**, run a new Account Link. Sandbox `acct_` is
+On the Payments page, switch to **Live** and choose **Set up payments**. Don't
+disconnect first: the switch keeps the sandbox account. Sandbox `acct_` is
 not promotable — live is a new connected account on the live platform. The
 live end-user payer is `eu_{id}` again (empty until a live top-up); sandbox
 `sbx_eu_{id}` prepaid stays on the sandbox customer.

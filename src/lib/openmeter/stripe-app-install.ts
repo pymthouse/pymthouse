@@ -9,6 +9,7 @@ import {
   type MerchantAccount,
 } from "@/lib/merchant-profiles/account";
 import { getPublicOrigin } from "@/lib/oidc/issuer-urls";
+import { livePlaneUsesTestKey } from "@/lib/stripe/connect-accounts";
 import { getHostedAdminClient } from "./admin-client";
 import {
   ensureTenantBillingProfile,
@@ -500,6 +501,7 @@ export async function getStripeConnectStatus(clientId: string) {
     stripeConnectedAccountId: account?.accountId ?? null,
     stripeOnboardingMethod: account?.onboardingMethod ?? null,
     stripeLivemode: merchantConnectOnboardingLivemode(config),
+    liveUsesTestKey: livePlaneUsesTestKey(),
     stripeChargesEnabled: account?.chargesEnabled ?? false,
     stripePayoutsEnabled: account?.payoutsEnabled ?? false,
     stripeDetailsSubmitted: account?.detailsSubmitted ?? false,

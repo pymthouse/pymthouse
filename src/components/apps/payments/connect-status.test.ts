@@ -2,99 +2,99 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  connectBadgeLabel,
   connectUiFlags,
-  planeSwitchConfirmMessage,
+  modeSwitchEffects,
+  summarizePayments,
 } from "./connect-status";
-import type { ConnectPlaneSummary, StripeStatus } from "./types";
+import { statusFixture } from "./status-fixture";
+import type { ConnectPlaneSummary } from "./types";
 
-function status(partial: Partial<StripeStatus> = {}): StripeStatus {
-  return {
-    status: "disconnected",
-    openmeterStripeAppId: null,
-    openmeterBillingProfileId: null,
-    defaultCurrency: "usd",
-    connectedAt: null,
-    ...partial,
-  };
-}
+const ACCOUNT = { stripeConnectedAccountId: "acct_1" };
+const READY = {
+  ...ACCOUNT,
+  stripeChargesEnabled: true,
+  stripeDetailsSubmitted: true,
+  stripePayoutsEnabled: true,
+};
 
-function plane(partial: Partial<ConnectPlaneSummary> = {}): ConnectPlaneSummary {
+function plane(ready: boolean): ConnectPlaneSummary {
   return {
     stripeConnectedAccountId: "acct_target",
-    chargesEnabled: true,
-    detailsSubmitted: true,
+    chargesEnabled: ready,
+    detailsSubmitted: ready,
     connectedAt: null,
-    ready: true,
-    ...partial,
+    ready,
   };
 }
 
-test("an app with no account offers nothing to disconnect", () => {
-  const flags = connectUiFlags(status());
-  assert.equal(flags.hasAccount, false);
-  assert.equal(flags.pendingOnboarding, false);
-  assert.equal(flags.canDisconnect, false);
-  assert.equal(connectBadgeLabel(flags, undefined), "disconnected");
-});
-
 test("an account is ready only with charges enabled and details submitted", () => {
-  const account = { stripeConnectedAccountId: "acct_1" };
-  const ready = connectUiFlags(
-    status({ ...account, stripeChargesEnabled: true, stripeDetailsSubmitted: true }),
-  );
-  assert.equal(ready.merchantReady, true);
-  assert.equal(connectBadgeLabel(ready, undefined), "connected");
-
-  for (const partial of [
-    { stripeChargesEnabled: true, stripeDetailsSubmitted: false },
-    { stripeChargesEnabled: false, stripeDetailsSubmitted: true },
-  ]) {
-    const flags = connectUiFlags(status({ ...account, ...partial }));
-    assert.equal(flags.merchantReady, false);
-    assert.equal(flags.pendingOnboarding, true);
-    assert.equal(connectBadgeLabel(flags, undefined), "pending");
+  assert.equal(connectUiFlags(statusFixture(READY)).merchantReady, true);
+  for (const missing of ["stripeChargesEnabled", "stripeDetailsSubmitted"]) {
+    const flags = connectUiFlags(statusFixture({ ...READY, [missing]: false }));
+    assert.equal(flags.merchantReady, false, missing);
   }
 });
 
-test("a legacy OpenMeter link can be disconnected but still needs an account", () => {
-  const flags = connectUiFlags(status({ openmeterBillingProfileId: "prof_1" }));
-  assert.equal(flags.merchantReady, false);
-  assert.equal(flags.canDisconnect, true);
-  assert.equal(connectBadgeLabel(flags, "active"), "needs merchant connect");
+test("a legacy OpenMeter link can be disconnected without an account", () => {
+  assert.equal(connectUiFlags(statusFixture()).canDisconnect, false);
+  const legacy = connectUiFlags(
+    statusFixture({ openmeterBillingProfileId: "prof_1" }),
+  );
+  assert.equal(legacy.hasAccount, false);
+  assert.equal(legacy.canDisconnect, true);
 });
 
-test("switching to a ready plane says charges start immediately", () => {
-  const message = planeSwitchConfirmMessage({
+test("each state leads to one next step", () => {
+  const cases = [
+    [{}, "set_up", "neutral"],
+    [{ billingMode: "merchant" }, "set_up", "attention"],
+    [ACCOUNT, "continue_setup", "attention"],
+    [{ ...READY, stripeChargesEnabled: false }, "continue_setup", "attention"],
+    [READY, "let_users_pay", "neutral"],
+    [{ ...READY, billingMode: "merchant" }, "manage_in_stripe", "ready"],
+  ] as const;
+  for (const [partial, nextStep, tone] of cases) {
+    const summary = summarizePayments(statusFixture(partial));
+    assert.equal(summary.nextStep, nextStep);
+    assert.equal(summary.tone, tone);
+  }
+});
+
+test("paused payouts are called out once users are paying", () => {
+  const summary = summarizePayments(
+    statusFixture({ ...READY, billingMode: "merchant", stripePayoutsEnabled: false }),
+  );
+  assert.match(summary.detail, /Payouts to your bank are paused/);
+});
+
+test("going live warns about real charges, unless the live key is a test key", () => {
+  const input = {
     target: true,
-    targetPlane: plane(),
+    targetPlane: plane(true),
     billingMode: "merchant",
-  });
-  assert.match(message, /from Sandbox to Live\?/);
-  assert.match(message, /\(acct_target\), so it will start collecting immediately/);
-  assert.doesNotMatch(message, /checkout will be blocked/);
+  } as const;
+  const real = modeSwitchEffects({ ...input, liveUsesTestKey: false }).join("\n");
+  assert.match(real, /charged real money straight away/);
+
+  const testKey = modeSwitchEffects({ ...input, liveUsesTestKey: true }).join("\n");
+  assert.doesNotMatch(testKey, /straight away/);
+  assert.match(testKey, /live key is a Stripe test key/);
 });
 
-test("switching a merchant app to an unready plane warns that checkout stops", () => {
-  const unready = [
-    { targetPlane: plane({ ready: false }), expected: /has not finished onboarding/ },
-    { targetPlane: null, expected: /no Connected Account yet/ },
-  ];
-  for (const { targetPlane, expected } of unready) {
-    const merchant = planeSwitchConfirmMessage({
-      target: false,
-      targetPlane,
-      billingMode: "merchant",
-    });
-    assert.match(merchant, expected);
-    assert.match(merchant, /checkout will be blocked/);
-
-    const ownerPays = planeSwitchConfirmMessage({
-      target: false,
-      targetPlane,
+test("switching to an unready mode warns only when users are the ones paying", () => {
+  for (const [targetPlane, expected] of [
+    [plane(false), /still needs its setup finished/],
+    [null, /no Sandbox Stripe account yet/],
+  ] as const) {
+    const input = { target: false, targetPlane, liveUsesTestKey: false };
+    const usersPay = modeSwitchEffects({ ...input, billingMode: "merchant" }).join("\n");
+    assert.match(usersPay, expected);
+    assert.match(usersPay, /can't buy paid plans/);
+    const ownerPays = modeSwitchEffects({
+      ...input,
       billingMode: "owner_rollup",
-    });
+    }).join("\n");
     assert.match(ownerPays, expected);
-    assert.doesNotMatch(ownerPays, /checkout will be blocked/);
+    assert.doesNotMatch(ownerPays, /can't buy paid plans/);
   }
 });

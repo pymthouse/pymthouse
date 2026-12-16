@@ -1,6 +1,9 @@
+/** Who pays for usage: the app owner, or the app's own users. */
+export type BillingMode = "owner_rollup" | "merchant";
+
 export type ActivationInfo = {
   clientId: string;
-  billingMode: "owner_rollup" | "merchant";
+  billingMode: BillingMode;
   connectReady: boolean;
   canProvisionEndUsers: boolean;
   canSellPaidPlans: boolean;
@@ -38,12 +41,14 @@ export type StripeStatus = {
   stripeOnboardingMethod?: string | null;
   /** When false, Merchant Connect uses the sandbox platform. Defaults true. */
   stripeLivemode?: boolean;
+  /** The live plane runs on a Stripe test key, so Live charges no real money. */
+  liveUsesTestKey?: boolean;
   stripeChargesEnabled?: boolean;
   stripePayoutsEnabled?: boolean;
   stripeDetailsSubmitted?: boolean;
   applicationFeeBps?: number;
   connectPaymentsOnly?: boolean;
-  billingMode?: "owner_rollup" | "merchant";
+  billingMode?: BillingMode;
   endUserCap?: number;
   activation?: ActivationInfo | null;
   supplierCountry?: string | null;
@@ -62,7 +67,7 @@ export type InvoiceRow = {
   customerKey?: string;
 };
 
-export type BusySetters = {
-  setBusy: (v: boolean) => void;
-  setError: (v: string | null) => void;
+export type InvoicePage = {
+  items: InvoiceRow[];
+  totalCount: number;
 };

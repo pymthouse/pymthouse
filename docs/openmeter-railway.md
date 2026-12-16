@@ -182,8 +182,7 @@ Sandbox is intentional for Sandbox Starter. Owners with a card who remain on
 sandbox should Upgrade to a Paid tier (consistency audit warns). M2M end-user
 sandbox pin / Paid upgrade is a follow-up.
 
-**Plane B — Merchant Stripe Connect:** app **Settings → Payments → Merchant Stripe
-Connect** uses Account Links + `/webhooks/stripe` for end-user retail collection.
+**Plane B — Merchant Stripe Connect:** app **Payments → Set up payments** uses Account Links + `/webhooks/stripe` for end-user retail collection.
 Never charges through the OM Stripe app.
 
 **MoonPay:** admin-only signer-refill tooling (`POST …/onramp/sessions` requires

@@ -381,6 +381,41 @@ export async function createAccountOnboardingLink(input: {
   return link.url;
 }
 
+/**
+ * Where a merchant manages their own connected account. Express accounts have
+ * no login of their own, so Stripe issues a single-use link; accounts with the
+ * full Dashboard sign in there directly.
+ */
+export async function createConnectedAccountDashboardUrl(
+  accountId: string,
+  livemode = true,
+): Promise<string> {
+  const path = `/v1/accounts/${encodeURIComponent(accountId)}`;
+  const account = await stripeFormRequest<{
+    type?: string;
+    controller?: { stripe_dashboard?: { type?: string } | null } | null;
+  }>({ method: "GET", path, livemode });
+  const dashboard = account.controller?.stripe_dashboard?.type ?? account.type;
+  if (dashboard !== "express") {
+    return "https://dashboard.stripe.com/";
+  }
+  const link = await stripeFormRequest<{ url?: string }>({
+    method: "POST",
+    path: `${path}/login_links`,
+    livemode,
+  });
+  if (!link.url) {
+    throw new Error("Stripe did not return a Dashboard login link");
+  }
+  return link.url;
+}
+
+/** True when the key behind the live plane is a test key, so "Live" moves no real money. */
+export function livePlaneUsesTestKey(): boolean {
+  const key = resolveStripePlatformSecretKeyOrNull(true);
+  return key !== null && isStripeTestModeKey(key);
+}
+
 export async function refreshConnectedAccountStatus(
   accountId: string,
   livemode = true,
