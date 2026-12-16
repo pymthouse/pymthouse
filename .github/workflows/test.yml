@@ -38,6 +38,10 @@ jobs:
       - name: Checkout pymthouse
         uses: actions/checkout@v7
 
+      - name: Test the signer image's scripts
+        working-directory: deploy/builder/signer
+        run: python3 -m unittest
+
       - name: Setup Node.js
         uses: actions/setup-node@v7
         with:
