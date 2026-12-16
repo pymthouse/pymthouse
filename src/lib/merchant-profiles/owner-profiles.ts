@@ -26,13 +26,15 @@ export async function getAppOwnerId(appId: string): Promise<string> {
 
 /**
  * Run `change` with the owner locked, between taking in what older code wrote
- * and copying the result to the older columns. `appId` is the app being
- * changed, if it is one app.
+ * and copying the result to the older columns.
+ *
+ * `unusable` holds the apps that store an account this owner cannot use. Their
+ * columns are left alone, so a change that replaces such an app's account must
+ * take it out of the set.
  */
 export async function changeOwnerProfiles<T>(
   ownerId: string,
-  change: (tx: ConnectDb) => Promise<T>,
-  appId?: string,
+  change: (tx: ConnectDb, unusable: Set<string>) => Promise<T>,
 ): Promise<T> {
   return db.transaction(async (tx) => {
     await tx
@@ -41,12 +43,8 @@ export async function changeOwnerProfiles<T>(
       .where(eq(users.id, ownerId))
       .for("no key update");
     const unusable = await takeInLegacyWrites(tx, ownerId);
-    const result = await change(tx);
-    await copyProfilesToLegacyColumns(
-      tx,
-      ownerId,
-      unusable.filter((id) => id !== appId),
-    );
+    const result = await change(tx, unusable);
+    await copyProfilesToLegacyColumns(tx, ownerId, unusable);
     return result;
   });
 }

@@ -168,7 +168,7 @@ type LegacyAccount = NonNullable<ReturnType<typeof legacyAccount>>;
 export async function takeInLegacyWrites(
   tx: ConnectDb,
   ownerId: string,
-): Promise<string[]> {
+): Promise<Set<string>> {
   const apps = await loadOwnerApps(tx, ownerId);
   const stored = apps.flatMap((app) =>
     [legacyAccount(app, true), legacyAccount(app, false)].flatMap(
@@ -187,7 +187,7 @@ export async function takeInLegacyWrites(
       .where(eq(merchantProfiles.stripeConnectedAccountId, accountId));
   }
 
-  const unusable: string[] = [];
+  const unusable = new Set<string>();
   for (const account of stored.filter(({ profile }) => !profile)) {
     const { app } = account;
     const profile = await findOrCreateProfile(
@@ -199,7 +199,7 @@ export async function takeInLegacyWrites(
     if (profile) {
       await setAppProfile(tx, app.id, profile);
     } else {
-      unusable.push(app.id);
+      unusable.add(app.id);
     }
   }
   return unusable;
@@ -209,11 +209,11 @@ export async function takeInLegacyWrites(
 export async function copyProfilesToLegacyColumns(
   tx: ConnectDb,
   ownerId: string,
-  exceptAppIds: string[],
+  exceptAppIds: ReadonlySet<string>,
 ): Promise<void> {
   const updatedAt = new Date().toISOString();
   for (const app of await loadOwnerApps(tx, ownerId)) {
-    if (exceptAppIds.includes(app.id)) {
+    if (exceptAppIds.has(app.id)) {
       continue;
     }
     for (const { link, profile } of app.links) {

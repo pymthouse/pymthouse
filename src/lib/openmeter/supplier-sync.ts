@@ -166,6 +166,17 @@ async function pushSupplier(appIds: string[], livemode: boolean): Promise<void> 
   }
 }
 
+/**
+ * Push the supplier stored for the app's active merchant, without asking
+ * Stripe. Does nothing until Stripe has told us who that merchant is.
+ */
+export async function pushStoredSupplier(appId: string): Promise<void> {
+  const config = await getAppBillingConfig(appId);
+  if (config?.supplierCountry) {
+    await pushSupplier([appId], config.stripeLivemode);
+  }
+}
+
 export type SyncSupplierStatus = "synced" | "onboarding_incomplete" | "no_account";
 
 /**

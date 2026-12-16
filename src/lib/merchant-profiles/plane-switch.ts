@@ -6,6 +6,22 @@ import { getAppMerchantAccount, isMerchantAccountReady } from "./account";
 import { syncConnectedAccountFlags } from "./account-flags";
 import { activateAppPlane } from "./app-link";
 
+async function bestEffort(
+  step: string,
+  clientId: string,
+  run: () => Promise<unknown>,
+): Promise<void> {
+  try {
+    await run();
+  } catch (err) {
+    console.warn(
+      `${step} after plane switch failed`,
+      sanitizeForLog(clientId),
+      sanitizeForLog(err),
+    );
+  }
+}
+
 export type MerchantConnectPlaneSwitch = {
   changed: boolean;
   livemode: boolean;
@@ -39,16 +55,13 @@ export async function switchMerchantConnectPlane(input: {
     };
   }
 
+  // Invoices must name this plane's merchant even when Stripe is unreachable.
+  const { pushStoredSupplier } = await import("@/lib/openmeter/supplier-sync");
+  await bestEffort("supplier push", clientId, () => pushStoredSupplier(clientId));
   // The stored flags can be old; ask Stripe what the account can do now.
-  try {
-    await syncConnectedAccountFlags(clientId, account.accountId, livemode);
-  } catch (err) {
-    console.warn(
-      "Connect flag refresh after plane switch failed",
-      sanitizeForLog(clientId),
-      sanitizeForLog(err),
-    );
-  }
+  await bestEffort("Connect flag refresh", clientId, () =>
+    syncConnectedAccountFlags(clientId, account.accountId, livemode),
+  );
   return {
     changed: true,
     livemode,

@@ -50,20 +50,16 @@ async function loadApp(tx: ConnectDb, appId: string): Promise<AppRow> {
 
 async function changeApp<T>(
   appId: string,
-  change: (tx: ConnectDb, app: AppRow) => Promise<T>,
+  change: (tx: ConnectDb, app: AppRow, unusable: Set<string>) => Promise<T>,
 ): Promise<T> {
   const ownerId = await getAppOwnerId(appId);
-  return changeOwnerProfiles(
-    ownerId,
-    async (tx) => {
-      const app = await loadApp(tx, appId);
-      if (app.ownerId !== ownerId) {
-        throw new Error("The app changed owner meanwhile. Try again.");
-      }
-      return change(tx, app);
-    },
-    appId,
-  );
+  return changeOwnerProfiles(ownerId, async (tx, unusable) => {
+    const app = await loadApp(tx, appId);
+    if (app.ownerId !== ownerId) {
+      throw new Error("The app changed owner meanwhile. Try again.");
+    }
+    return change(tx, app, unusable);
+  });
 }
 
 async function setActivePlane(
@@ -89,14 +85,17 @@ export async function linkAppToAccount(input: {
   onboardingMethod: StripeOnboardingMethod;
 }): Promise<void> {
   const { appId, accountId, livemode } = input;
-  await changeApp(appId, async (tx, app) => {
+  await changeApp(appId, async (tx, app, unusable) => {
     const profile = await findOrCreateProfile(
       tx,
       { ownerId: app.ownerId, label: app.name },
       { accountId, livemode },
       {
         stripeOnboardingMethod: input.onboardingMethod,
-        supplierTaxId: app.billing.supplierTaxId,
+        // With an account already connected, the tax id is that merchant's.
+        supplierTaxId: app.billing.stripeConnectedAccountId
+          ? null
+          : app.billing.supplierTaxId,
       },
     );
     if (!profile) {
@@ -106,6 +105,7 @@ export async function linkAppToAccount(input: {
     }
     await setAppProfile(tx, appId, profile);
     await setActivePlane(tx, appId, livemode);
+    unusable.delete(appId);
   });
 }
 
@@ -114,11 +114,12 @@ export async function activateAppPlane(
   appId: string,
   livemode: boolean,
 ): Promise<boolean> {
-  return changeApp(appId, async (tx, app) => {
+  return changeApp(appId, async (tx, app, unusable) => {
     if (app.billing.stripeLivemode === livemode) {
       return false;
     }
     await setActivePlane(tx, appId, livemode);
+    unusable.delete(appId);
     return true;
   });
 }
@@ -130,9 +131,10 @@ export async function activateAppPlane(
 export async function disconnectActiveMerchantAccount(
   appId: string,
 ): Promise<void> {
-  await changeApp(appId, (tx, app) =>
-    clearAppProfile(tx, appId, app.billing.stripeLivemode),
-  );
+  await changeApp(appId, async (tx, app, unusable) => {
+    await clearAppProfile(tx, appId, app.billing.stripeLivemode);
+    unusable.delete(appId);
+  });
 }
 
 /**

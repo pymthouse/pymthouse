@@ -32,6 +32,7 @@ import {
   getAppBillingConfig,
   upsertAppBillingConfig,
 } from "@/lib/openmeter/billing-profiles";
+import { resetHostedOpenMeterClientForTests } from "@/lib/openmeter/client";
 import {
   setAppSupplierTaxId,
   syncSupplierFromStripe,
@@ -98,6 +99,18 @@ function mockStripe(t: TestContext, account: object) {
       ...account,
     }),
   );
+}
+
+function useSelfHostedOpenMeter(t: TestContext) {
+  const previous = process.env.OPENMETER_ROUTE_MODE;
+  process.env.OPENMETER_ROUTE_MODE = "self_hosted";
+  // The client keeps the fetch it was made with.
+  resetHostedOpenMeterClientForTests();
+  t.after(() => {
+    resetHostedOpenMeterClientForTests();
+    if (previous === undefined) delete process.env.OPENMETER_ROUTE_MODE;
+    else process.env.OPENMETER_ROUTE_MODE = previous;
+  });
 }
 
 function link(appId: string, accountId: string, livemode: boolean) {
@@ -239,6 +252,27 @@ test("seller details older code blanked on a plane switch come back", async (t) 
   assert.equal((await getAppBillingConfig(one))?.supplierName, "Acme GmbH");
 });
 
+test("a plane switch tells OpenMeter who sells even when Stripe is down", async (t) => {
+  const { one, account } = await seedTwoApps(t);
+  const network = mockStripe(t, GERMAN_SELLER);
+  useSelfHostedOpenMeter(t);
+  await link(one, account("live"), true);
+  await syncConnectedAccountFlags(one, account("live"), true);
+  await switchMerchantConnectPlane({ clientId: one, livemode: false });
+  await upsertAppBillingConfig(one, {
+    openmeterMerchantBillingProfileId: "prof_seller",
+  });
+  const requested: string[] = [];
+  network.mock.mockImplementation(async (request) => {
+    requested.push(request instanceof Request ? request.url : String(request));
+    return Response.json({ title: "down" }, { status: 503 });
+  });
+
+  await switchMerchantConnectPlane({ clientId: one, livemode: true });
+
+  assert.ok(requested.some((url) => url.includes("/prof_seller")));
+});
+
 test("a supplier sync reaches an app only older code put on the account", async (t) => {
   const { ownerId, one, two, account } = await seedTwoApps(t);
   mockStripe(t, GERMAN_SELLER);
@@ -260,12 +294,7 @@ test("a supplier sync reaches an app only older code put on the account", async 
 test("one app's failing OpenMeter profile does not keep the others out of date", async (t) => {
   const { one, two, account } = await seedTwoApps(t);
   const stripe = mockStripe(t, GERMAN_SELLER);
-  const previous = process.env.OPENMETER_ROUTE_MODE;
-  process.env.OPENMETER_ROUTE_MODE = "self_hosted";
-  t.after(() => {
-    if (previous === undefined) delete process.env.OPENMETER_ROUTE_MODE;
-    else process.env.OPENMETER_ROUTE_MODE = previous;
-  });
+  useSelfHostedOpenMeter(t);
   for (const appId of [one, two]) {
     await upsertAppBillingConfig(appId, {
       openmeterMerchantBillingProfileId: `prof_${appId}`,
@@ -335,7 +364,12 @@ test("an app older code gave to a new owner cannot change the profile left behin
   const third = await createTestUser();
   t.after(() => deleteTestUser(third));
   assert.equal(await handAppToOwner(one, third), false);
+  await switchMerchantConnectPlane({ clientId: one, livemode: true });
   assert.deepEqual(await getProfileByAccount(account("live")), before);
+  assert.deepEqual(
+    { ...(await getAppBillingConfig(one)), updatedAt: null },
+    { ...config, updatedAt: null },
+  );
   assert.equal(await handAppToOwner(one, ownerId), true);
   assert.equal(await getAppOwnerId(one), ownerId);
   assert.deepEqual(await getProfileByAccount(account("live")), before);
@@ -350,6 +384,11 @@ test("a merchant's tax id does not follow the app to another account", async (t)
   assert.equal((await getAppBillingConfig(one))?.supplierTaxId, null);
   await link(one, account("sandbox"), false);
   assert.equal((await getProfileByAccount(account("sandbox")))?.supplierTaxId, null);
+
+  // Nor to one that replaces it on the same plane.
+  await setAppSupplierTaxId({ clientId: one, taxId: "DE-TEST" });
+  await link(one, account("sandbox2"), false);
+  assert.equal((await getProfileByAccount(account("sandbox2")))?.supplierTaxId, null);
 
   mockStripe(t, GERMAN_SELLER);
   await switchMerchantConnectPlane({ clientId: one, livemode: true });
