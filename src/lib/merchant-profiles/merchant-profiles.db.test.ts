@@ -20,14 +20,20 @@ import {
 } from "@/lib/openmeter/customer-key";
 import {
   applyConnectedAccountWebhookUpdate,
+  disconnectActiveMerchantAccount,
+  __persistConnectedAccountFlagsForTests,
+} from "@/lib/merchant-profiles/account-flags";
+import {
   ensureMerchantOwnedStripeCustomer,
   getAppUserStripeCustomer,
-  getMerchantConnectPlane,
-  startMerchantConnect,
-  switchMerchantConnectPlane,
   upsertAppUserStripeCustomer,
-  __persistConnectedAccountFlagsForTests,
-} from "@/lib/stripe/merchant-connect";
+} from "@/lib/merchant-profiles/customers";
+import {
+  getAppMerchantAccount,
+  getMerchantConnectPlane,
+} from "@/lib/merchant-profiles/account";
+import { startMerchantConnect } from "@/lib/merchant-profiles/onboarding";
+import { switchMerchantConnectPlane } from "@/lib/merchant-profiles/plane-switch";
 import { test } from "@/test-utils/db-guard";
 import {
   cleanupTestApp,
@@ -573,7 +579,7 @@ test("parked Connect plane still matches in-flight settlement webhooks", async (
     appActiveLivemodeMatchesWebhookPlane,
     appLivemodeMatchesWebhookPlane,
     resolveMerchantConnectAccountPlane,
-  } = await import("@/lib/stripe/merchant-connect");
+  } = await import("@/lib/merchant-profiles/account");
   const {
     merchantActiveConnectedAccountMatches,
     merchantTopUpAccountMatches,
@@ -706,5 +712,94 @@ test("an app user keeps a separate Stripe customer per plane", async (t) => {
       stripeConnectedAccountId: "acct_never_used",
     }),
     null,
+  );
+});
+
+async function seedMerchantApp(
+  t: Parameters<Parameters<typeof test>[1]>[0],
+  label: string,
+): Promise<{ clientId: string; accountId: (plane: string) => string }> {
+  const app = await seedDeveloperAppWithClient({
+    name: `${label} ${randomUUID().slice(0, 8)}`,
+  });
+  t.after(async () => {
+    await cleanupTestApp(app);
+  });
+  const suffix = randomUUID().slice(0, 8);
+  return {
+    clientId: app.clientId,
+    accountId: (plane) => `acct_test_${plane}_${suffix}`,
+  };
+}
+
+test("getAppMerchantAccount returns each plane its own account", async (t) => {
+  const { clientId, accountId } = await seedMerchantApp(t, "MerchantAccount");
+  assert.equal(await getAppMerchantAccount(clientId), null);
+
+  await upsertAppBillingConfig(clientId, {
+    stripeLivemode: false,
+    stripeConnectedAccountId: ` ${accountId("sandbox")} `,
+    stripeOnboardingMethod: "account_link",
+    stripeChargesEnabled: true,
+    stripeDetailsSubmitted: true,
+  });
+
+  const active = await getAppMerchantAccount(clientId);
+  assert.deepEqual(active, {
+    accountId: accountId("sandbox"),
+    livemode: false,
+    onboardingMethod: "account_link",
+    chargesEnabled: true,
+    payoutsEnabled: false,
+    detailsSubmitted: true,
+    connectedAt: null,
+  });
+  assert.deepEqual(await getAppMerchantAccount(clientId, false), active);
+  // The live plane has no account: never answer with the sandbox one.
+  assert.equal(await getAppMerchantAccount(clientId, true), null);
+
+  await switchMerchantConnectPlane({ clientId, livemode: true });
+  assert.equal(await getAppMerchantAccount(clientId), null);
+  const parked = await getAppMerchantAccount(clientId, false);
+  assert.equal(parked?.accountId, accountId("sandbox"));
+  assert.equal(parked?.livemode, false);
+});
+
+test("getAppMerchantAccount treats a blank account id as no account", async (t) => {
+  const { clientId } = await seedMerchantApp(t, "BlankAccount");
+  await upsertAppBillingConfig(clientId, {
+    stripeConnectedAccountId: "  ",
+    stripeChargesEnabled: true,
+    stripeDetailsSubmitted: true,
+  });
+  assert.equal(await getAppMerchantAccount(clientId), null);
+});
+
+test("disconnectActiveMerchantAccount keeps the other plane's account", async (t) => {
+  const { clientId, accountId } = await seedMerchantApp(t, "Disconnect");
+  await upsertAppBillingConfig(clientId, {
+    stripeLivemode: false,
+    stripeConnectedAccountId: accountId("sandbox"),
+  });
+  await switchMerchantConnectPlane({ clientId, livemode: true });
+  await __persistConnectedAccountFlagsForTests({
+    clientId,
+    accountId: accountId("live"),
+    livemode: true,
+    chargesEnabled: true,
+    payoutsEnabled: true,
+    detailsSubmitted: true,
+  });
+  await upsertAppBillingConfig(clientId, {
+    stripeConnectedAccountId: accountId("live"),
+  });
+
+  await disconnectActiveMerchantAccount(clientId);
+
+  assert.equal(await getAppMerchantAccount(clientId), null);
+  assert.equal(await getMerchantConnectPlane(clientId, true), null);
+  assert.equal(
+    (await getAppMerchantAccount(clientId, false))?.accountId,
+    accountId("sandbox"),
   );
 });

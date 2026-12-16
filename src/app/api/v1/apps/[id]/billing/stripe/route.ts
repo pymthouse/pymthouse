@@ -25,9 +25,14 @@ import {
 } from "@/lib/openmeter/stripe-app-install";
 import { getAppOpenMeterConfigRow } from "@/lib/openmeter/client-factory";
 import { resetBillingIdentityCache } from "@/lib/openmeter/billing-identity";
-import { isConnectReady } from "@/lib/activation/app-activation";
+import {
+  getAppMerchantAccount,
+  isMerchantAccountReady,
+} from "@/lib/merchant-profiles/account";
 import { sanitizeForLog } from "@/lib/sanitize-for-log";
-import type { MerchantConnectPlaneSwitch } from "@/lib/stripe/merchant-connect";
+import type {
+  MerchantConnectPlaneSwitch,
+} from "@/lib/merchant-profiles/plane-switch";
 
 type BillingPatchFields = {
   progressiveBilling?: boolean;
@@ -100,14 +105,10 @@ function parseIntegerField(
   return { ok: true, value: n };
 }
 
-async function refreshConfigAfterSupplierSync(
+async function refreshSupplierFromStripe(
   appId: string,
-  config: Awaited<ReturnType<typeof getAppBillingConfig>>,
-): Promise<Awaited<ReturnType<typeof getAppBillingConfig>>> {
-  const accountId = config?.stripeConnectedAccountId?.trim();
-  if (!accountId) {
-    return config;
-  }
+  accountId: string,
+): Promise<void> {
   try {
     const { syncTenantSupplierFromConnect } = await import(
       "@/lib/openmeter/supplier-sync"
@@ -116,13 +117,11 @@ async function refreshConfigAfterSupplierSync(
       clientId: appId,
       accountId,
     });
-    return await getAppBillingConfig(appId);
   } catch (err) {
     console.warn(
       "supplier sync before merchant mode switch failed",
       sanitizeForLog(err instanceof Error ? err.message : String(err)),
     );
-    return config;
   }
 }
 
@@ -163,8 +162,8 @@ async function ensureMerchantModeReady(
   appId: string,
   fields: BillingPatchFields,
 ): Promise<ParseResult | null> {
-  let config = await getAppBillingConfig(appId);
-  if (!isConnectReady(config)) {
+  const account = await getAppMerchantAccount(appId);
+  if (!isMerchantAccountReady(account)) {
     return {
       ok: false,
       response: NextResponse.json(
@@ -178,8 +177,8 @@ async function ensureMerchantModeReady(
   }
   // Self-heal: Connect may be ready before webhook/status synced supplier
   // country/name into Neon. Refresh from Stripe before gating.
-  config = await refreshConfigAfterSupplierSync(appId, config);
-  return rejectIfSupplierIncomplete(config, fields);
+  await refreshSupplierFromStripe(appId, account.accountId);
+  return rejectIfSupplierIncomplete(await getAppBillingConfig(appId), fields);
 }
 
 async function applyBillingModeField(
@@ -443,7 +442,7 @@ async function persistStripeLivemodePatch(
   stripeLivemode: boolean,
 ): Promise<MerchantConnectPlaneSwitch> {
   const { switchMerchantConnectPlane } = await import(
-    "@/lib/stripe/merchant-connect"
+    "@/lib/merchant-profiles/plane-switch"
   );
   return switchMerchantConnectPlane({
     clientId: appId,

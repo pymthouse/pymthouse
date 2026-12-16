@@ -328,7 +328,7 @@ mint gate already handles.
   (`ownerHasChargeablePaymentMethod`)
 - Provisioning floor: `src/lib/billing/provision-app-user.ts`
 - Signer mint gate: `src/lib/oidc/mint-user-signer-token.ts`
-- Connect state + webhook (PR #124): `src/lib/stripe/merchant-connect.ts`,
+- Connect state + webhook (PR #124): `src/lib/merchant-profiles/`,
   `src/lib/stripe/connect-accounts.ts`, `src/app/webhooks/stripe/route.ts`
 - Platform default app: `src/lib/platform-default-app.ts`
 - Ownership checks: `src/lib/provider-apps.ts`

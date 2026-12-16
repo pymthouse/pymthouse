@@ -142,7 +142,7 @@ export function invoiceDescription(invoice: LedgerInvoiceInput): string {
     }
     if (status === "pending") {
       // Usage that has accrued but has not yet become a real invoice
-      // (see merchant-connect's synthetic "pending_usage" row) — distinct
+      // (see merchant-profiles/billing-history's synthetic "pending_usage" row) — distinct
       // wording from open/draft so it does not read as an invoice already
       // in flight toward collection.
       return period ? `Usage · ${period} · not yet invoiced` : "Usage · not yet invoiced";

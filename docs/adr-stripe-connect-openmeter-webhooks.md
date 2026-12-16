@@ -208,7 +208,7 @@ Plane A (owner cost rail via native OM Stripe app) is **unchanged**.
 | Two webhook planes | Operational clarity; two secrets / two destinations to monitor |
 | OM meters, Connect collects (revenue) | PymtHouse owns Checkout UX and tax edge cases for merchants; OM invoice UI for end users is secondary |
 | Platform OM Stripe app only | Simpler Konnect ops; cannot use OM’s multi-Stripe-app routing for Builders |
-| Account Links only (no OAuth Connect) | Aligns with current `merchant-connect.ts`; OAuth remains legacy path for OM self-hosted API-key install only |
+| Account Links only (no OAuth Connect) | Aligns with current `merchant-profiles/onboarding.ts`; OAuth remains legacy path for OM self-hosted API-key install only |
 | Keep OM install API named carefully in UI | Module renamed to `stripe-app-install.ts`; HTTP routes under `/billing/stripe/connect` remain for merchant Connect |
 
 ## MoonPay (admin-only; not a user funding rail)
@@ -247,7 +247,7 @@ and keep the same OM metering + Connect readiness model.
 - Customer Stripe app data: `src/lib/openmeter/stripe-customer-data.ts`
 - Owner PM attach: `src/lib/openmeter/owner-payment-method.ts`,
   `POST /api/v1/me/billing/payment-method`
-- Merchant Account Links + Checkout: `src/lib/stripe/merchant-connect.ts`,
+- Merchant Account Links + Checkout: `src/lib/merchant-profiles/`,
   `src/lib/stripe/connect-accounts.ts`
 - Connect webhook verify (account.updated only): `src/lib/stripe/webhook.ts`,
   `src/app/webhooks/stripe/route.ts`

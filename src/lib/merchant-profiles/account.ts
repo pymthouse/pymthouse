@@ -1,0 +1,242 @@
+/**
+ * The Stripe connected account an app collects on, per Stripe plane, and whether it can take payments.
+ */
+import { and, eq } from "drizzle-orm";
+import { db, type Db } from "@/db/index";
+import { appBillingConfig, appStripeConnectAccounts } from "@/db/schema";
+
+/** The Stripe connected account an app collects on, for one Stripe plane. */
+export type MerchantAccount = {
+  accountId: string;
+  livemode: boolean;
+  /** How the merchant linked: account_link | oauth. */
+  onboardingMethod: string | null;
+  chargesEnabled: boolean;
+  payoutsEnabled: boolean;
+  detailsSubmitted: boolean;
+  connectedAt: string | null;
+};
+
+/** The columns that describe a connected account, on the active plane or a parked one. */
+type MerchantAccountRow = {
+  livemode: boolean;
+  stripeConnectedAccountId: string | null;
+  stripeOnboardingMethod: string | null;
+  stripeChargesEnabled: boolean;
+  stripePayoutsEnabled: boolean;
+  stripeDetailsSubmitted: boolean;
+  connectedAt: string | null;
+};
+
+function merchantAccountFromRow(
+  row: MerchantAccountRow | null,
+): MerchantAccount | null {
+  const accountId = row?.stripeConnectedAccountId?.trim();
+  if (!row || !accountId) {
+    return null;
+  }
+  return {
+    accountId,
+    livemode: row.livemode,
+    onboardingMethod: row.stripeOnboardingMethod,
+    chargesEnabled: row.stripeChargesEnabled,
+    payoutsEnabled: row.stripePayoutsEnabled,
+    detailsSubmitted: row.stripeDetailsSubmitted,
+    connectedAt: row.connectedAt,
+  };
+}
+
+async function readActivePlane(
+  appId: string,
+): Promise<MerchantAccountRow | null> {
+  const rows = await db
+    .select({
+      livemode: appBillingConfig.stripeLivemode,
+      stripeConnectedAccountId: appBillingConfig.stripeConnectedAccountId,
+      stripeOnboardingMethod: appBillingConfig.stripeOnboardingMethod,
+      stripeChargesEnabled: appBillingConfig.stripeChargesEnabled,
+      stripePayoutsEnabled: appBillingConfig.stripePayoutsEnabled,
+      stripeDetailsSubmitted: appBillingConfig.stripeDetailsSubmitted,
+      connectedAt: appBillingConfig.connectedAt,
+    })
+    .from(appBillingConfig)
+    .where(eq(appBillingConfig.clientId, appId))
+    .limit(1);
+  return rows[0] ?? null;
+}
+
+/**
+ * The connected account `appId` (`developer_apps.id`) collects on, or null when
+ * the plane has none. Omit `livemode` for the app's active plane.
+ *
+ * Read the account through this function, and take the plane from the result's
+ * `livemode`, so the two always come from the same row. Only
+ * `src/lib/merchant-profiles/` should touch the columns behind it.
+ */
+export async function getAppMerchantAccount(
+  appId: string,
+  livemode?: boolean,
+): Promise<MerchantAccount | null> {
+  const active = await readActivePlane(appId);
+  if (livemode === undefined || active?.livemode === livemode) {
+    return merchantAccountFromRow(active);
+  }
+  return merchantAccountFromRow(await getMerchantConnectPlane(appId, livemode));
+}
+
+/** Whether Stripe lets this account take payments now. */
+export function isMerchantAccountReady(
+  account: MerchantAccount | null | undefined,
+): account is MerchantAccount {
+  return Boolean(account?.chargesEnabled && account.detailsSubmitted);
+}
+
+/** Resolve Merchant Connect livemode from app billing config (default live). */
+export function appStripeLivemode(
+  config: { stripeLivemode?: boolean | null } | null | undefined,
+): boolean {
+  return config?.stripeLivemode !== false;
+}
+
+export type ResolveAppLivemodeForWebhook = (
+  clientId: string,
+) => Promise<boolean>;
+
+let resolveAppLivemodeForWebhookForTests: ResolveAppLivemodeForWebhook | null =
+  null;
+
+/**
+ * Test-only override for webhook plane livemode checks (PM restore).
+ * Always `null` (inert) outside NODE_ENV=test.
+ */
+export function __setResolveAppLivemodeForWebhookForTests(
+  fn: ResolveAppLivemodeForWebhook | null,
+): void {
+  if (process.env.NODE_ENV !== "test") {
+    throw new Error(
+      "__setResolveAppLivemodeForWebhookForTests is only available in test",
+    );
+  }
+  resolveAppLivemodeForWebhookForTests = fn;
+}
+
+/**
+ * True only when `expectedLivemode` is the app's *active* stripeLivemode.
+ * Payment-method restore must use this. A parked-plane `pm_` belongs to the
+ * parked Connect customer; promoting it on the active plane applies the wrong
+ * card or fails Stripe default-PM promotion with HTTP 500 and retries.
+ */
+export async function appActiveLivemodeMatchesWebhookPlane(
+  clientId: string,
+  expectedLivemode: boolean,
+): Promise<boolean> {
+  if (resolveAppLivemodeForWebhookForTests) {
+    const appLivemode = await resolveAppLivemodeForWebhookForTests(clientId);
+    return appLivemode === expectedLivemode;
+  }
+  const active = await readActivePlane(clientId);
+  return (active?.livemode ?? true) === expectedLivemode;
+}
+
+/**
+ * True when the webhook ingress plane is one this app owns — the *active*
+ * stripeLivemode, or a *parked* plane in `app_stripe_connect_accounts`.
+ *
+ * After a Live↔Sandbox switch (#480), in-flight Connect Checkout / auto-topup
+ * webhooks still arrive on the plane that collected the payment. Rejecting
+ * them with HTTP 200 `livemode_mismatch` prevents Stripe retries and silently
+ * drops prepaid credits. Settlement passes that webhook livemode into the
+ * grant so `eu_` / `sbx_eu_` follows the payment, not the active plane.
+ *
+ * Do not use this for payment-method restore. Use
+ * {@link appActiveLivemodeMatchesWebhookPlane}.
+ */
+export async function appLivemodeMatchesWebhookPlane(
+  clientId: string,
+  expectedLivemode: boolean,
+): Promise<boolean> {
+  if (await appActiveLivemodeMatchesWebhookPlane(clientId, expectedLivemode)) {
+    return true;
+  }
+  // The test seam stands in for the active plane only.
+  if (resolveAppLivemodeForWebhookForTests) {
+    return false;
+  }
+  const parked = await getMerchantConnectPlane(clientId, expectedLivemode);
+  return parked != null;
+}
+
+/**
+ * Which Stripe plane (active or parked) owns this Connected Account for the
+ * app, if any. Used so plane-switch does not drop in-flight Connect settlements.
+ */
+export async function resolveMerchantConnectAccountPlane(
+  clientId: string,
+  connectedAccountId: string,
+): Promise<{ livemode: boolean } | null> {
+  const accountId = connectedAccountId.trim();
+  if (!accountId) {
+    return null;
+  }
+  const appId = clientId.trim();
+  if (!appId) {
+    return null;
+  }
+
+  const active = await getAppMerchantAccount(appId);
+  if (active?.accountId === accountId) {
+    return { livemode: active.livemode };
+  }
+
+  const parkedRows = await db
+    .select({
+      livemode: appStripeConnectAccounts.livemode,
+    })
+    .from(appStripeConnectAccounts)
+    .where(
+      and(
+        eq(appStripeConnectAccounts.clientId, appId),
+        eq(appStripeConnectAccounts.stripeConnectedAccountId, accountId),
+      ),
+    )
+    .limit(1);
+  const parked = parkedRows[0];
+  if (!parked) {
+    return null;
+  }
+  return { livemode: parked.livemode };
+}
+
+export type MerchantConnectPlane =
+  typeof appStripeConnectAccounts.$inferSelect;
+
+/** Drizzle handle used inside plane-switch transactions (or the global `db`). */
+export type ConnectDb = Pick<Db, "select" | "insert" | "update" | "delete">;
+
+/** Parked Merchant Connect state for one Stripe plane, if the app onboarded it. */
+export async function getMerchantConnectPlane(
+  clientId: string,
+  livemode: boolean,
+  exec: ConnectDb = db,
+): Promise<MerchantConnectPlane | null> {
+  const rows = await exec
+    .select()
+    .from(appStripeConnectAccounts)
+    .where(
+      and(
+        eq(appStripeConnectAccounts.clientId, clientId),
+        eq(appStripeConnectAccounts.livemode, livemode),
+      ),
+    )
+    .limit(1);
+  return rows[0] ?? null;
+}
+
+export function connectPaymentsOnlyEnabled(
+  config: { connectPaymentsOnly?: boolean | null } | null | undefined,
+): boolean {
+  if (process.env.STRIPE_CONNECT_PAYMENTS_ONLY?.trim() === "1") {
+    return true;
+  }
+  return Boolean(config?.connectPaymentsOnly);
+}

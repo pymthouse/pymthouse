@@ -9,17 +9,16 @@
 import "./load-env-first";
 import { eq } from "drizzle-orm";
 import { closeDb, db } from "../src/db/index";
-import { appBillingConfig, developerApps } from "../src/db/schema";
+import { developerApps } from "../src/db/schema";
 import {
   getHostedAdminClient,
   isHostedAdminClientAvailable,
 } from "../src/lib/openmeter/admin-client";
 import { upsertAppBillingConfig } from "../src/lib/openmeter/billing-profiles";
 import { buildOpenMeterCustomerKey, parseOpenMeterCustomerKey } from "../src/lib/openmeter/customer-key";
-import {
-  ensureMerchantOwnedStripeCustomer,
-  syncMerchantConnectStatus,
-} from "../src/lib/stripe/merchant-connect";
+import { getAppMerchantAccount } from "../src/lib/merchant-profiles/account";
+import { syncMerchantConnectStatus } from "../src/lib/merchant-profiles/account-flags";
+import { ensureMerchantOwnedStripeCustomer } from "../src/lib/merchant-profiles/customers";
 import { refreshConnectedAccountStatus } from "../src/lib/stripe/connect-accounts";
 import { takeArgValue } from "./lib/openmeter-konnect-migrate";
 
@@ -160,17 +159,12 @@ async function cutoverApp(input: {
   includeOwners: boolean;
   limit?: number;
 }): Promise<{ migrated: number; skipped: number; needsCheckout: number; errors: number }> {
-  const configRows = await db
-    .select()
-    .from(appBillingConfig)
-    .where(eq(appBillingConfig.clientId, input.clientId))
-    .limit(1);
-  const config = configRows[0];
-  const accountId = config?.stripeConnectedAccountId?.trim();
-  if (!accountId) {
-    console.error(`[${input.clientId}] skip: no stripeConnectedAccountId`);
+  const account = await getAppMerchantAccount(input.clientId);
+  if (!account) {
+    console.error(`[${input.clientId}] skip: no connected account`);
     return { migrated: 0, skipped: 1, needsCheckout: 0, errors: 1 };
   }
+  const { accountId } = account;
 
   await syncMerchantConnectStatus(input.clientId);
   const status = await refreshConnectedAccountStatus(accountId);

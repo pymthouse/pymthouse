@@ -8,9 +8,7 @@ import {
 } from "@/lib/openmeter/app-user-payment-method";
 import { __setGrantAllowanceUsdMicrosForTests } from "@/lib/openmeter/grant-allowance";
 import { legacyAutoTopUpGrantIdempotencyKey } from "@/lib/stripe/legacy-auto-topup";
-import {
-  __setResolveAppLivemodeForWebhookForTests,
-} from "@/lib/stripe/merchant-connect";
+import { __setResolveAppLivemodeForWebhookForTests } from "@/lib/merchant-profiles/account";
 import { topUpGrantIdempotencyKey } from "@/lib/stripe/topup-checkout";
 import {
   __setMerchantTopUpAccountMatchesForTests,

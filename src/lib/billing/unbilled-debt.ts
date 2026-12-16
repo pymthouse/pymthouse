@@ -326,7 +326,7 @@ async function lookupUnbilledInvoiceDebt(
  * Merchant Connect: net Stripe paid invoices + Checkout PaymentIntents only
  * (do not also sum OM paid — settlement's Stripe invoice is the same money).
  *
- * Dynamically imported Stripe path: merchant-connect.ts imports this module
+ * Dynamically imported Stripe path: merchant-profiles/billing-history.ts imports this module
  * (for the billing-history "pending usage" row), so a static import here
  * would be circular. Never allowed to fail the whole debt read: any error
  * here just means no netting happens, not that debt can't be reported at all.
@@ -352,7 +352,7 @@ async function alreadyCollectedThisCycleUsdMicros(input: {
   }
   try {
     const { getMerchantPaidDebtThisCycleUsdMicros } = await import(
-      "@/lib/stripe/merchant-connect"
+      "@/lib/merchant-profiles/billing-history"
     );
     return await getMerchantPaidDebtThisCycleUsdMicros({
       clientId: input.clientId,

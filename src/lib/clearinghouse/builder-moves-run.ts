@@ -233,7 +233,9 @@ export const defaultBuilderMovesRunDeps: BuilderMovesRunDeps = {
   },
   setPlane: async (appId, livemode, adminId) => {
     // The default app has no Connect account: the switch only records the plane.
-    const { switchMerchantConnectPlane } = await import("@/lib/stripe/merchant-connect");
+    const { switchMerchantConnectPlane } = await import(
+      "@/lib/merchant-profiles/plane-switch"
+    );
     await switchMerchantConnectPlane({ clientId: appId, livemode });
     await auditDefaultAppMove(adminId, appId, { kind: "plane", livemode });
   },

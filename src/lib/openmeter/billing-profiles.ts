@@ -2,6 +2,10 @@ import {
   platformDefaultApplicationFeeBps,
   platformDefaultEndUserCap,
 } from "@/lib/billing/platform-billing-defaults";
+import {
+  appStripeLivemode,
+  getAppMerchantAccount,
+} from "@/lib/merchant-profiles/account";
 import { sanitizeForLog } from "@/lib/sanitize-for-log";
 import { eq } from "drizzle-orm";
 import { v4 as uuidv4 } from "uuid";
@@ -357,48 +361,29 @@ export async function ensureOwnersBillingProfile(
   return profileId;
 }
 
-/**
- * Replace livemode and Connected Account with the payment plane.
- * A missing parked account becomes null so the active plane's `acct_` is not
- * copied onto the other wallet.
- */
-export function connectPlaneOverride<
-  T extends {
-    stripeLivemode?: boolean | null;
-    stripeConnectedAccountId?: string | null;
-  },
->(
-  config: T,
-  plane: { livemode: boolean; connectedAccountId: string | null },
-): T {
-  return {
-    ...config,
-    stripeLivemode: plane.livemode,
-    stripeConnectedAccountId: plane.connectedAccountId,
-  };
-}
+/** The app's config, and the connected account on the plane being billed. */
+type MerchantBillingPlane = {
+  config: AppBillingConfigRow | null;
+  livemode: boolean;
+  /** Null when that plane has none; never the other plane's account. */
+  accountId: string | null;
+  /** True when this is not the app's active plane. */
+  parked: boolean;
+};
 
-async function billingConfigForStripePlane(
+async function merchantBillingForStripePlane(
   clientId: string,
   stripeLivemode: boolean | undefined,
-) {
+): Promise<MerchantBillingPlane> {
   const config = await getAppBillingConfig(clientId);
-  if (!config || typeof stripeLivemode !== "boolean") {
-    return { config, parked: false };
-  }
-  if ((config.stripeLivemode !== false) === stripeLivemode) {
-    return { config, parked: false };
-  }
-  const { getMerchantConnectPlane } = await import(
-    "@/lib/stripe/merchant-connect"
-  );
-  const parked = await getMerchantConnectPlane(clientId, stripeLivemode);
+  const activeLivemode = appStripeLivemode(config);
+  const livemode = stripeLivemode ?? activeLivemode;
+  const account = await getAppMerchantAccount(clientId, livemode);
   return {
-    config: connectPlaneOverride(config, {
-      livemode: stripeLivemode,
-      connectedAccountId: parked?.stripeConnectedAccountId?.trim() || null,
-    }),
-    parked: true,
+    config,
+    livemode,
+    accountId: account?.accountId ?? null,
+    parked: livemode !== activeLivemode,
   };
 }
 
@@ -412,6 +397,7 @@ async function stampMerchantSettlementMetadata(input: {
   customerId: string;
   accountId: string;
   config: AppBillingConfigRow;
+  livemode: boolean;
   parked: boolean;
 }): Promise<void> {
   const { chargeModelForConnectPlane } = await import("./supplier-sync");
@@ -427,7 +413,7 @@ async function stampMerchantSettlementMetadata(input: {
     try {
       accountIdentity = await fetchConnectedAccountIdentity(
         input.accountId,
-        input.config.stripeLivemode !== false,
+        input.livemode,
       );
     } catch (err) {
       console.warn(
@@ -454,7 +440,7 @@ async function stampMerchantSettlementMetadata(input: {
     merchantSettlementMetadata({
       connectedAccountId: input.accountId,
       chargeModel,
-      livemode: input.config.stripeLivemode !== false,
+      livemode: input.livemode,
     }),
   );
 }
@@ -467,13 +453,13 @@ async function pinMerchantCustomerBilling(input: {
   client: OpenMeter;
   clientId: string;
   customerId: string;
-  config: AppBillingConfigRow | null;
-  parked: boolean;
+  plane: MerchantBillingPlane;
 }): Promise<boolean> {
-  if (input.config?.billingMode !== "merchant") {
+  const { config, livemode, accountId, parked } = input.plane;
+  if (config?.billingMode !== "merchant") {
     return false;
   }
-  if (input.config.stripeLivemode === false) {
+  if (!livemode) {
     await applyFreeBillingProfileToCustomer({
       client: input.client,
       customerId: input.customerId,
@@ -482,7 +468,7 @@ async function pinMerchantCustomerBilling(input: {
   }
 
   const merchantProfileId =
-    input.config.openmeterMerchantBillingProfileId?.trim() ||
+    config.openmeterMerchantBillingProfileId?.trim() ||
     process.env.OPENMETER_MERCHANT_BILLING_PROFILE_ID?.trim() ||
     null;
   if (!merchantProfileId) {
@@ -492,7 +478,7 @@ async function pinMerchantCustomerBilling(input: {
   }
   await persistMerchantBillingProfileIdIfMissing(
     input.clientId,
-    input.config.openmeterMerchantBillingProfileId,
+    config.openmeterMerchantBillingProfileId,
     merchantProfileId,
   );
   await assignMerchantCustomInvoicingProfile({
@@ -500,15 +486,15 @@ async function pinMerchantCustomerBilling(input: {
     customerId: input.customerId,
     billingProfileId: merchantProfileId,
   });
-  const accountId = input.config.stripeConnectedAccountId?.trim();
   if (accountId) {
     await stampMerchantSettlementMetadata({
       client: input.client,
       clientId: input.clientId,
       customerId: input.customerId,
       accountId,
-      config: input.config,
-      parked: input.parked,
+      config,
+      livemode,
+      parked,
     });
   }
   return true;
@@ -527,7 +513,7 @@ export async function prepareAppCustomerStripeBilling(input: {
   name?: string;
   stripeLivemode?: boolean;
 }): Promise<void> {
-  const { config, parked } = await billingConfigForStripePlane(
+  const plane = await merchantBillingForStripePlane(
     input.clientId,
     input.stripeLivemode,
   );
@@ -535,8 +521,7 @@ export async function prepareAppCustomerStripeBilling(input: {
     client: input.client,
     clientId: input.clientId,
     customerId: input.customerId,
-    config,
-    parked,
+    plane,
   });
   if (pinned) {
     return;

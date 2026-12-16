@@ -40,10 +40,10 @@ function merchantRuntime(
     loadPrefs: async () => ({ enabled: true, amountUsd: "10.00" }),
     getAppBillingConfig: async () => ({
       billingMode: "merchant",
-      stripeConnectedAccountId: "acct_1",
       defaultCurrency: "USD",
       applicationFeeBps: 250,
     }),
+    getAppMerchantAccount: async () => ({ accountId: "acct_1", livemode: true }),
     listAppUserPaymentMethods: async () => [
       { id: "pm_1", isDefault: true },
     ],
@@ -223,10 +223,7 @@ test("tryAutoTopUpIfEnabled skips when prefs are disabled", async (t) => {
 
 test("tryAutoTopUpIfEnabled skips owner_rollup billing", async (t) => {
   withRuntime(t, {
-    getAppBillingConfig: async () => ({
-      billingMode: "owner_rollup",
-      stripeConnectedAccountId: "acct_1",
-    }),
+    getAppBillingConfig: async () => ({ billingMode: "owner_rollup" }),
   });
   assert.deepEqual(
     await tryAutoTopUpIfEnabled(uniqueIds("rollup")),
@@ -245,10 +242,9 @@ test("tryAutoTopUpIfEnabled skips when billing config is missing", async (t) => 
 test("tryAutoTopUpIfEnabled charges sandbox livemode apps with the sandbox key", async (t) => {
   let charged: { livemode?: boolean } | undefined;
   withRuntime(t, {
-    getAppBillingConfig: async () => ({
-      billingMode: "merchant",
-      stripeConnectedAccountId: "acct_1",
-      stripeLivemode: false,
+    getAppMerchantAccount: async () => ({
+      accountId: "acct_1",
+      livemode: false,
     }),
     createConnectedOffSessionPaymentIntent: async (input) => {
       charged = input;
@@ -264,12 +260,7 @@ test("tryAutoTopUpIfEnabled charges sandbox livemode apps with the sandbox key",
 });
 
 test("tryAutoTopUpIfEnabled skips when Connect is not ready", async (t) => {
-  withRuntime(t, {
-    getAppBillingConfig: async () => ({
-      billingMode: "merchant",
-      stripeConnectedAccountId: "  ",
-    }),
-  });
+  withRuntime(t, { getAppMerchantAccount: async () => null });
   assert.deepEqual(
     await tryAutoTopUpIfEnabled(uniqueIds("no_connect")),
     { status: "skipped", reason: "connect_not_ready" },
@@ -331,7 +322,6 @@ test("tryAutoTopUpIfEnabled charges, grants, and uses the parsed amount", async 
     loadPrefs: async () => ({ enabled: true, amountUsd: "25.00" }),
     getAppBillingConfig: async () => ({
       billingMode: "merchant",
-      stripeConnectedAccountId: "acct_1",
       defaultCurrency: null,
       applicationFeeBps: null,
     }),
@@ -536,7 +526,6 @@ test("an M4 auto-top-up that cannot be routed or priced never charges the card",
         prepaidPaymentMetadata: async () => M4_ROUTING,
         getAppBillingConfig: async () => ({
           billingMode: "merchant",
-          stripeConnectedAccountId: "acct_1",
           defaultCurrency: "EUR",
           applicationFeeBps: 0,
         }),

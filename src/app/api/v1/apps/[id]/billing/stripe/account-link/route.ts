@@ -6,7 +6,7 @@ import {
 } from "@/lib/provider-apps";
 import { getAppOpenMeterConfigRow } from "@/lib/openmeter/client-factory";
 import { sanitizeForLog } from "@/lib/sanitize-for-log";
-import { refreshMerchantAccountLink } from "@/lib/stripe/merchant-connect";
+import { refreshMerchantAccountLink } from "@/lib/merchant-profiles/onboarding";
 import { merchantConnectOAuthErrorCode } from "@/lib/stripe/webhook";
 
 export async function POST(

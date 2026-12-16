@@ -2,6 +2,11 @@ import { eq, and, lt } from "drizzle-orm";
 import { v4 as uuidv4 } from "uuid";
 import { db } from "@/db/index";
 import { appBillingConfig, appBillingOauthStates } from "@/db/schema";
+import {
+  getAppMerchantAccount,
+  isMerchantAccountReady,
+  type MerchantAccount,
+} from "@/lib/merchant-profiles/account";
 import { getPublicOrigin } from "@/lib/oidc/issuer-urls";
 import { getHostedAdminClient } from "./admin-client";
 import {
@@ -19,7 +24,7 @@ import type { OpenMeter } from "@openmeter/sdk";
  * OpenMeter / Konnect Stripe **app** install helpers (Plane A — platform cost rail).
  *
  * Renamed from `stripe-connect.ts` to avoid conflating this with merchant Stripe
- * Connect Account Links (Plane B — `src/lib/stripe/merchant-connect.ts`).
+ * Connect Account Links (Plane B — `src/lib/merchant-profiles/`).
  * HTTP routes under `/billing/stripe/connect` remain for Connect onboarding.
  */
 
@@ -382,20 +387,14 @@ export async function disconnectStripeConnect(clientId: string): Promise<void> {
     stripeConnectStatus: "disconnected",
     openmeterStripeAppId: null,
     openmeterBillingProfileId: null,
-    connectedAt: null,
-    stripeConnectedAccountId: null,
-    stripeOnboardingMethod: null,
-    stripeChargesEnabled: false,
-    stripePayoutsEnabled: false,
-    stripeDetailsSubmitted: false,
     connectPaymentsOnly: false,
   });
   // Disconnect drops the plane the operator was looking at. The other plane's
   // parked onboarding survives, so switching to it still restores an account.
-  const { forgetMerchantConnectPlane } = await import(
-    "@/lib/stripe/merchant-connect"
+  const { disconnectActiveMerchantAccount } = await import(
+    "@/lib/merchant-profiles/account-flags"
   );
-  await forgetMerchantConnectPlane(clientId, row?.stripeLivemode !== false);
+  await disconnectActiveMerchantAccount(clientId);
 }
 
 export async function purgeExpiredOAuthStates(): Promise<void> {
@@ -413,31 +412,27 @@ export type ConnectPlaneSummary = {
 };
 
 function connectPlanePayload(
-  plane: {
-    stripeConnectedAccountId: string;
-    stripeChargesEnabled: boolean;
-    stripeDetailsSubmitted: boolean;
-    connectedAt: string | null;
-  } | null,
+  account: MerchantAccount | null,
 ): ConnectPlaneSummary | null {
-  if (!plane?.stripeConnectedAccountId?.trim()) {
+  if (!account) {
     return null;
   }
   return {
-    stripeConnectedAccountId: plane.stripeConnectedAccountId,
-    chargesEnabled: plane.stripeChargesEnabled,
-    detailsSubmitted: plane.stripeDetailsSubmitted,
-    connectedAt: plane.connectedAt,
-    ready: plane.stripeChargesEnabled && plane.stripeDetailsSubmitted,
+    stripeConnectedAccountId: account.accountId,
+    chargesEnabled: account.chargesEnabled,
+    detailsSubmitted: account.detailsSubmitted,
+    connectedAt: account.connectedAt,
+    ready: isMerchantAccountReady(account),
   };
 }
 
 export async function getStripeConnectStatus(clientId: string) {
-  const {
-    getMerchantConnectPlane,
-    merchantConnectOnboardingLivemode,
-    syncMerchantConnectStatus,
-  } = await import("@/lib/stripe/merchant-connect");
+  const { merchantConnectOnboardingLivemode } = await import(
+    "@/lib/merchant-profiles/onboarding"
+  );
+  const { syncMerchantConnectStatus } = await import(
+    "@/lib/merchant-profiles/account-flags"
+  );
   try {
     await syncMerchantConnectStatus(clientId);
   } catch {
@@ -449,13 +444,13 @@ export async function getStripeConnectStatus(clientId: string) {
     .where(eq(appBillingConfig.clientId, clientId))
     .limit(1);
   const config = row[0];
-  const accountId = config?.stripeConnectedAccountId?.trim() || null;
+  const account = await getAppMerchantAccount(clientId);
   // Merchant Connect only — do not treat legacy OpenMeter Stripe-app installs
   // (stripe_connect_status=connected, no acct_…) as merchant-ready.
   let status: "connected" | "pending" | "disconnected";
-  if (!accountId) {
+  if (!account) {
     status = "disconnected";
-  } else if (config?.stripeChargesEnabled) {
+  } else if (account.chargesEnabled) {
     status = "connected";
   } else {
     status = "pending";
@@ -488,8 +483,8 @@ export async function getStripeConnectStatus(clientId: string) {
   // Per-plane onboarding, so Payments can say which plane a switch would land
   // on without the operator having to switch to find out.
   const [livePlane, sandboxPlane] = await Promise.all([
-    getMerchantConnectPlane(clientId, true),
-    getMerchantConnectPlane(clientId, false),
+    getAppMerchantAccount(clientId, true),
+    getAppMerchantAccount(clientId, false),
   ]);
 
   return {
@@ -502,12 +497,12 @@ export async function getStripeConnectStatus(clientId: string) {
     progressiveBilling: config?.progressiveBilling ?? true,
     invoiceLeadUsdMicros: config?.invoiceLeadUsdMicros ?? null,
     softNegativeUsdMicros: config?.softNegativeUsdMicros ?? null,
-    stripeConnectedAccountId: accountId,
-    stripeOnboardingMethod: config?.stripeOnboardingMethod ?? null,
+    stripeConnectedAccountId: account?.accountId ?? null,
+    stripeOnboardingMethod: account?.onboardingMethod ?? null,
     stripeLivemode: merchantConnectOnboardingLivemode(config),
-    stripeChargesEnabled: config?.stripeChargesEnabled ?? false,
-    stripePayoutsEnabled: config?.stripePayoutsEnabled ?? false,
-    stripeDetailsSubmitted: config?.stripeDetailsSubmitted ?? false,
+    stripeChargesEnabled: account?.chargesEnabled ?? false,
+    stripePayoutsEnabled: account?.payoutsEnabled ?? false,
+    stripeDetailsSubmitted: account?.detailsSubmitted ?? false,
     applicationFeeBps: config?.applicationFeeBps ?? 0,
     connectPaymentsOnly: config?.connectPaymentsOnly ?? false,
     billingMode: config?.billingMode === "merchant" ? "merchant" : "owner_rollup",

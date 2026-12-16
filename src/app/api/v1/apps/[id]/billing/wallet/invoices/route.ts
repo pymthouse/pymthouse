@@ -7,7 +7,7 @@ import {
   isHostedAdminClientAvailable,
 } from "@/lib/openmeter/admin-client";
 import { listOwnerWalletInvoices } from "@/lib/openmeter/invoices";
-import { listMerchantConnectInvoicesForAppUser } from "@/lib/stripe/merchant-connect";
+import { listMerchantConnectInvoicesForAppUser } from "@/lib/merchant-profiles/billing-history";
 
 /**
  * GET /api/v1/apps/{clientId}/billing/wallet/invoices — past invoices for the

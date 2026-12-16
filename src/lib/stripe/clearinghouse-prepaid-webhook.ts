@@ -41,7 +41,9 @@ export type PrepaidWebhookDeps = {
 };
 
 async function resolveConnectPlane(appId: string, account: string) {
-  const { resolveMerchantConnectAccountPlane } = await import("@/lib/stripe/merchant-connect");
+  const { resolveMerchantConnectAccountPlane } = await import(
+    "@/lib/merchant-profiles/account"
+  );
   return resolveMerchantConnectAccountPlane(appId, account);
 }
 
