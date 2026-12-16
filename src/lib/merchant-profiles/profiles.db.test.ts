@@ -662,7 +662,9 @@ test("a sandbox merchant is never written to an OpenMeter profile", async (t) =>
 
   assert.equal((await getAppBillingConfig(one))?.supplierName, "Acme GmbH");
   assert.deepEqual(
-    requestedUrls(network).filter((url) => !url.includes("api.stripe.com")),
+    requestedUrls(network).filter(
+      (url) => new URL(url).hostname !== "api.stripe.com",
+    ),
     [],
   );
 });
