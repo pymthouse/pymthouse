@@ -7,6 +7,7 @@ import { getUnbilledDebtDetails } from "@/lib/billing/unbilled-debt";
 import { calendarMonthBoundsUtc } from "@/lib/billing-utils";
 import { isLegacyAutoTopUpPaymentIntentMetadata } from "@/lib/stripe/legacy-auto-topup";
 import { resolveStripePlatformSecretKey } from "@/lib/stripe/connect-accounts";
+import { firstFound } from "@/lib/first-found";
 import { sanitizeForLog } from "@/lib/sanitize-for-log";
 import { listAppUserStripeAccounts, type AppUserStripeAccount } from "./customers";
 
@@ -700,22 +701,15 @@ export async function getMerchantConnectInvoiceLinksForAppUser(input: {
     return null;
   }
   const accounts = await listAppUserStripeAccounts(input);
-  const answers = await Promise.allSettled(
-    accounts.map((account) => readInvoiceLinks(account, invoiceId)),
-  );
-  for (const answer of answers) {
-    if (answer.status === "fulfilled" && answer.value) {
-      return answer.value;
+  const answers = accounts.map(async (account) => {
+    try {
+      return await readInvoiceLinks(account, invoiceId);
+    } catch (err) {
+      if (isNotOnAccount(err, account)) {
+        return null;
+      }
+      throw err;
     }
-  }
-  // Not found is only certain when every account we can still reach answered.
-  for (const [i, answer] of answers.entries()) {
-    if (
-      answer.status === "rejected" &&
-      !isNotOnAccount(answer.reason, accounts[i])
-    ) {
-      throw answer.reason;
-    }
-  }
-  return null;
+  });
+  return firstFound(answers);
 }

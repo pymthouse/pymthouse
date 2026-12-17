@@ -9,6 +9,7 @@ import {
   getHostedAdminClient,
   isHostedAdminClientAvailable,
 } from "@/lib/openmeter/admin-client";
+import { firstFound } from "@/lib/first-found";
 import { getAppBillingConfig } from "@/lib/openmeter/billing-profiles";
 import { appUserPaymentMethodRequiresMerchantConnect } from "@/lib/openmeter/app-user-payment-method";
 import { getAppUserInvoice } from "@/lib/openmeter/invoices";
@@ -106,7 +107,7 @@ async function getOwnerRollupInvoiceLinks(input: {
   }
   // It is on the platform's account, or on the merchant's when it is from when
   // the app's users paid the merchant. Failing to read one must not hide the other.
-  const [merchant, platform] = await Promise.allSettled([
+  return firstFound([
     getMerchantConnectInvoiceLinksForAppUser({
       clientId: input.clientId,
       externalUserId: input.externalUserId,
@@ -114,11 +115,4 @@ async function getOwnerRollupInvoiceLinks(input: {
     }),
     retrievePlatformInvoiceLinks(stripeInvoiceId),
   ]);
-  if (merchant.status === "fulfilled" && merchant.value) {
-    return merchant.value;
-  }
-  if (platform.status === "rejected") {
-    throw platform.reason;
-  }
-  return platform.value;
 }
