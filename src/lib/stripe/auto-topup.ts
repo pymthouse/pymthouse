@@ -33,6 +33,7 @@ import {
   getAppMerchantAccount,
   type MerchantAccount,
 } from "@/lib/merchant-profiles/account";
+import { recordConnectPayment } from "@/lib/merchant-profiles/connect-payments";
 import { getAppUserStripeCustomer } from "@/lib/merchant-profiles/customers";
 import {
   parseTopUpAmountUsd,
@@ -96,6 +97,8 @@ export type AutoTopUpRuntime = {
   createConnectedOffSessionPaymentIntent: (
     input: Parameters<typeof createConnectedOffSessionPaymentIntent>[0],
   ) => ReturnType<typeof createConnectedOffSessionPaymentIntent>;
+  /** Keep the account and mode the PaymentIntent was taken on, for settlement. */
+  recordConnectPayment: typeof recordConnectPayment;
   grantAllowanceUsdMicros: (
     input: Parameters<typeof grantAllowanceUsdMicros>[0],
   ) => ReturnType<typeof grantAllowanceUsdMicros>;
@@ -146,6 +149,7 @@ function autoTopUpRuntime(): AutoTopUpRuntime {
     listAppUserPaymentMethods,
     getAppUserStripeCustomer,
     createConnectedOffSessionPaymentIntent,
+    recordConnectPayment,
     grantAllowanceUsdMicros,
     resolveAppUserExternalId: ({ externalUserId }) =>
       resolveAppUserExternalIdFromCustomerKey(externalUserId),
@@ -266,6 +270,27 @@ function stripeIdempotencyKey(
   return `autotopup-pi:${developerAppId}:${externalUserId}:${bucket}`;
 }
 
+/**
+ * Record the account and mode that took the PaymentIntent, so its webhook
+ * settles there even if the app is relinked first. The card may already be
+ * charged, so a failure only logs: without a record the webhook matches the
+ * app's links, as for payments made before records were kept.
+ */
+async function recordAutoTopUpPayment(
+  runtime: AutoTopUpRuntime,
+  payment: Parameters<typeof recordConnectPayment>[0],
+): Promise<void> {
+  try {
+    await runtime.recordConnectPayment(payment);
+  } catch (err) {
+    console.warn(
+      "[auto-topup] could not record the payment's account",
+      sanitizeForLog(payment.paymentId),
+      sanitizeForLog(err),
+    );
+  }
+}
+
 async function executeEnabledAutoTopUp(input: {
   publicClientId: string;
   developerAppId: string;
@@ -361,6 +386,12 @@ async function executeEnabledAutoTopUp(input: {
     );
     return { status: "failed", reason: "stripe_charge_failed" };
   }
+  await recordAutoTopUpPayment(runtime, {
+    paymentId: pi.id,
+    appId: input.developerAppId,
+    accountId,
+    livemode,
+  });
 
   if (pi.status !== "succeeded") {
     return { status: "failed", reason: `stripe_status_${pi.status}` };

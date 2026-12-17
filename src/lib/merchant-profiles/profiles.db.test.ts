@@ -36,6 +36,10 @@ import {
   refreshMerchantAccountLink,
   startMerchantConnect,
 } from "@/lib/merchant-profiles/onboarding";
+import {
+  recordConnectPayment,
+  resolveConnectPaymentPlane,
+} from "@/lib/merchant-profiles/connect-payments";
 import { switchMerchantConnectPlane } from "@/lib/merchant-profiles/plane-switch";
 import {
   saveAccountFlags,
@@ -56,7 +60,7 @@ import {
 import { getStripeConnectStatus } from "@/lib/openmeter/stripe-app-install";
 import {
   merchantActiveConnectedAccountMatches,
-  merchantTopUpAccountMatches,
+  merchantSettlementDenial,
 } from "@/lib/stripe/topup-ownership";
 import { test } from "@/test-utils/db-guard";
 import {
@@ -138,6 +142,20 @@ function useSelfHostedOpenMeter(t: TestContext) {
     resetHostedOpenMeterClientForTests();
     if (previous === undefined) delete process.env.OPENMETER_ROUTE_MODE;
     else process.env.OPENMETER_ROUTE_MODE = previous;
+  });
+}
+
+/** Why a payment on `account`, for app `clientId`, would not settle; null when it would. */
+function settlementDenial(input: {
+  clientId: string;
+  account: string;
+  livemode: boolean;
+  paymentId?: string;
+}) {
+  return merchantSettlementDenial({
+    // Unrecorded, unless given: settles through the app's links.
+    paymentId: `cs_unrecorded_${randomUUID()}`,
+    ...input,
   });
 }
 
@@ -921,7 +939,10 @@ test("an app older code gave to a new owner does not use the previous owner's ac
       await resolveMerchantConnectAccountPlane(one, live.accountId),
       { livemode: true },
     );
-    assert.equal(await merchantTopUpAccountMatches(one, live.accountId), true);
+    assert.equal(
+      await settlementDenial({ clientId: one, account: live.accountId, livemode: true }),
+      null,
+    );
     assert.equal(await merchantActiveConnectedAccountMatches(one, live.accountId), false);
   }
   // Older code only keeps an active account on the billing row.
@@ -965,7 +986,79 @@ test("an app older code gave to a new owner does not use the previous owner's ac
   assert.equal((await getProfileByAccount(account("new")))?.ownerUserId, nextOwner);
   assert.equal(await merchantActiveConnectedAccountMatches(one, live.accountId), false);
   assert.equal(await merchantActiveConnectedAccountMatches(one, connected.accountId), true);
-  assert.equal(await merchantTopUpAccountMatches(one, connected.accountId), true);
+  assert.equal(
+    await settlementDenial({ clientId: one, account: connected.accountId, livemode: true }),
+    null,
+  );
+});
+
+test("a payment on the previous owner's account settles after the app is reconnected in the same mode", async (t) => {
+  const { one, two, account } = await seedTwoApps(t);
+  const nextOwner = await createTestUser();
+  t.after(() => deleteTestUser(nextOwner));
+  const stripe = mockStripe(t, GERMAN_SELLER);
+  const previous = account("live");
+  await link(one, previous, true);
+  // Taken while the previous owner's account was the app's live link.
+  const checkout = `cs_live_${randomUUID()}`;
+  const autoTopUp = `pi_${randomUUID()}`;
+  for (const paymentId of [checkout, autoTopUp]) {
+    await recordConnectPayment({ paymentId, appId: one, accountId: previous, livemode: true });
+  }
+
+  // Older code gives the app to a new owner, who connects in the same mode.
+  await db
+    .update(developerApps)
+    .set({ ownerId: nextOwner })
+    .where(eq(developerApps.id, one));
+  stripe.mock.mockImplementation(async (request) => {
+    const url = request instanceof Request ? request.url : String(request);
+    return Response.json(
+      url.includes("account_links")
+        ? { url: "https://connect.stripe.com/setup" }
+        : { ...GERMAN_SELLER, id: account("new") },
+    );
+  });
+  const connected = await startMerchantConnect({
+    app: { id: one, ownerId: nextOwner },
+    stripeLivemode: true,
+  });
+  assert.equal((await getAppMerchantAccount(one))?.accountId, connected.accountId);
+  // The app's links no longer know the previous account.
+  assert.equal(await resolveMerchantConnectAccountPlane(one, previous), null);
+  assert.equal(
+    await settlementDenial({ clientId: one, account: previous, livemode: true }),
+    "connect_account_mismatch",
+  );
+
+  // Its recorded payments still settle there, on both settlement paths.
+  for (const paymentId of [checkout, autoTopUp]) {
+    assert.equal(
+      await settlementDenial({ clientId: one, account: previous, livemode: true, paymentId }),
+      null,
+    );
+    assert.deepEqual(await resolveConnectPaymentPlane(one, previous, paymentId), {
+      livemode: true,
+    });
+  }
+  // A record settles only its own account, app and mode.
+  assert.equal(
+    await settlementDenial({ clientId: one, account: previous, livemode: false, paymentId: checkout }),
+    "livemode_mismatch",
+  );
+  for (const [clientId, payer] of [
+    [one, connected.accountId],
+    [two, previous],
+  ]) {
+    assert.equal(
+      await settlementDenial({ clientId, account: payer, livemode: true, paymentId: checkout }),
+      "connect_account_mismatch",
+    );
+    assert.equal(await resolveConnectPaymentPlane(clientId, payer, checkout), null);
+  }
+  // New charges and payment-method restore still need the current owner's account.
+  assert.equal(await merchantActiveConnectedAccountMatches(one, previous), false);
+  assert.equal(await merchantActiveConnectedAccountMatches(one, connected.accountId), true);
 });
 
 test("a late Stripe response cannot overwrite a concurrent Connect", async (t) => {

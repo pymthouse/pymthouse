@@ -871,6 +871,29 @@ export const appStripeConnectAccounts = pgTable(
 );
 
 /**
+ * The connected account and Stripe mode each Connect payment was created on,
+ * keyed by the id Stripe gave it (`cs_…` Checkout session or `pi_…`
+ * PaymentIntent). Written once, when the payment is created. Only settlement
+ * reads it, so a late payment settles after its app was relinked; see
+ * `src/lib/merchant-profiles/connect-payments.ts`.
+ */
+export const stripeConnectPayments = pgTable(
+  "stripe_connect_payments",
+  {
+    stripePaymentId: text("stripe_payment_id").primaryKey(),
+    appId: text("app_id")
+      .notNull()
+      .references(() => developerApps.id, { onDelete: "cascade" }),
+    stripeConnectedAccountId: text("stripe_connected_account_id").notNull(),
+    livemode: boolean("livemode").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => [index("idx_stripe_connect_payments_app").on(t.appId)],
+);
+
+/**
  * Per-owner cost-rail overrides, set by PymtHouse admins.
  *
  * The cost rail is account-level: a developer subscribes to PymtHouse once and

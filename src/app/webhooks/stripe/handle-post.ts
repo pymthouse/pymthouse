@@ -8,15 +8,12 @@ import { UnboundOwnerWireSubjectError } from "@/lib/openmeter/billing-identity";
 import { grantAllowanceUsdMicros } from "@/lib/openmeter/grant-allowance";
 import { sanitizeForLog } from "@/lib/sanitize-for-log";
 import { handleClearinghousePrepaidEvent } from "@/lib/stripe/clearinghouse-prepaid-webhook";
-import {
-  appActiveLivemodeMatchesWebhookPlane,
-  appLivemodeMatchesWebhookPlane,
-} from "@/lib/merchant-profiles/account";
+import { appActiveLivemodeMatchesWebhookPlane } from "@/lib/merchant-profiles/account";
 import { applyConnectedAccountWebhookUpdate } from "@/lib/merchant-profiles/account-flags";
 import { findAppUserStripeCustomerByStripeId } from "@/lib/merchant-profiles/customers";
 import {
   merchantActiveConnectedAccountMatches,
-  merchantTopUpAccountMatches,
+  merchantSettlementDenial,
   normalizeStripeCurrency,
   ownerTopUpTenancyDenial,
   resolveAppBillingCurrency,
@@ -69,28 +66,44 @@ function verifyWebhookSecretKind(input: {
   return null;
 }
 
-async function ignoredIfWebhookLivemodeMismatch(
-  clientId: string,
-  livemode: boolean,
-  context: string,
-): Promise<Response | null> {
-  let livemodeMatches: boolean;
+/**
+ * Null when a Connect payment event may settle on `clientId`: on the account
+ * and Stripe mode the payment was taken on (see `merchantSettlementDenial`).
+ * Otherwise the HTTP answer: 200 ignored, or 500 so Stripe retries.
+ */
+async function connectSettlementDenied(input: {
+  clientId: string;
+  account: string;
+  paymentId: string;
+  livemode: boolean;
+  context: string;
+}): Promise<Response | null> {
+  let denial: Awaited<ReturnType<typeof merchantSettlementDenial>>;
   try {
-    livemodeMatches = await appLivemodeMatchesWebhookPlane(clientId, livemode);
+    denial = await merchantSettlementDenial(input);
   } catch (err) {
-    logHandlerError(`${context} livemode match`, err);
+    logHandlerError(`${input.context} account match`, err);
     return NextResponse.json({ error: "handler_failed" }, { status: 500 });
   }
-  if (!livemodeMatches) {
+  if (denial === "connect_account_mismatch") {
     console.warn(
       TAG,
-      `${context} ignored: livemode mismatch`,
-      sanitizeForLog(clientId),
+      `${input.context} ignored: account mismatch`,
+      sanitizeForLog(input.clientId),
+      sanitizeForLog(input.account),
+    );
+    return NextResponse.json({ received: true, ignored: denial });
+  }
+  if (denial === "livemode_mismatch") {
+    console.warn(
+      TAG,
+      `${input.context} ignored: livemode mismatch`,
+      sanitizeForLog(input.clientId),
     );
     return NextResponse.json({
       received: true,
-      ignored: "livemode_mismatch",
-      clientId,
+      ignored: denial,
+      clientId: input.clientId,
     });
   }
   return null;
@@ -422,33 +435,15 @@ async function settleMerchantTopUp(input: {
     });
   }
 
-  let matches: boolean;
-  try {
-    matches = await merchantTopUpAccountMatches(input.clientId, account);
-  } catch (err) {
-    logHandlerError("merchant top-up account match", err);
-    return NextResponse.json({ error: "handler_failed" }, { status: 500 });
-  }
-  if (!matches) {
-    console.warn(
-      TAG,
-      "merchant top-up ignored: account mismatch",
-      sanitizeForLog(input.clientId),
-      sanitizeForLog(account),
-    );
-    return NextResponse.json({
-      received: true,
-      ignored: "connect_account_mismatch",
-    });
-  }
-
-  const livemodeMismatch = await ignoredIfWebhookLivemodeMismatch(
-    input.clientId,
-    input.livemode,
-    "merchant top-up",
-  );
-  if (livemodeMismatch) {
-    return livemodeMismatch;
+  const denied = await connectSettlementDenied({
+    clientId: input.clientId,
+    account,
+    paymentId: input.sessionId,
+    livemode: input.livemode,
+    context: "merchant top-up",
+  });
+  if (denied) {
+    return denied;
   }
 
   try {
@@ -492,39 +487,24 @@ async function settleMerchantTopUp(input: {
 async function authorizeLegacyAutoTopUpTenancy(input: {
   rawBody: string;
   secretKind: StripeWebhookSecretKind;
+  paymentIntentId: string;
   clientId: string;
   externalUserId: string;
   livemode: boolean;
 }): Promise<Response | null> {
   // Same tenancy binding as sibling top-up handlers:
-  // - Connect events: account must match the target app's Connected Account
+  // - Connect events: the account and mode that took the payment must be the
+  //   target app's (see merchantSettlementDenial)
   // - Platform events (no account): platform secret + owner subject must own client_id
   const account = stripeEventAccount(input.rawBody);
   if (account) {
-    let matches: boolean;
-    try {
-      matches = await merchantTopUpAccountMatches(input.clientId, account);
-    } catch (err) {
-      logHandlerError("auto-topup account match", err);
-      return NextResponse.json({ error: "handler_failed" }, { status: 500 });
-    }
-    if (!matches) {
-      console.warn(
-        TAG,
-        "auto-topup ignored: account mismatch",
-        sanitizeForLog(input.clientId),
-        sanitizeForLog(account),
-      );
-      return NextResponse.json({
-        received: true,
-        ignored: "connect_account_mismatch",
-      });
-    }
-    return ignoredIfWebhookLivemodeMismatch(
-      input.clientId,
-      input.livemode,
-      "auto-topup",
-    );
+    return connectSettlementDenied({
+      clientId: input.clientId,
+      account,
+      paymentId: input.paymentIntentId,
+      livemode: input.livemode,
+      context: "auto-topup",
+    });
   }
 
   if (!input.livemode) {
@@ -657,6 +637,7 @@ async function handleLegacyAutoTopUpPaymentIntentSucceeded(
   const denied = await authorizeLegacyAutoTopUpTenancy({
     rawBody,
     secretKind,
+    paymentIntentId,
     clientId,
     externalUserId,
     livemode,
@@ -788,8 +769,11 @@ function eventTypeFromRawBody(rawBody: string): string | null {
  * Owner top-up grants require the live webhook plane, the platform webhook
  * secret, and a platform (non-Connect) event. Sandbox ingress never credits
  * the owner's live prepaid wallet. Merchant end-user top-ups and Connect
- * auto top-ups grant when the webhook plane is the active stripeLivemode or
- * a parked Connect plane, and the Connect `account` matches that plane.
+ * auto top-ups grant when the Connect `account` and webhook plane are the
+ * ones recorded when the payment was created, even if the app has been
+ * relinked since. A payment created before those records needs the webhook
+ * plane to be the active stripeLivemode or a parked Connect plane, and the
+ * Connect `account` to match that plane.
  * Grants pass the webhook livemode so sandbox credits land on
  * `sbx_eu_{end_users.id}`, not production `eu_{id}`.
  * `account.updated` is bound to the webhook plane's livemode so sandbox

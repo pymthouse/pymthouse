@@ -97,8 +97,12 @@ test("parser accepts only captured USD M4 payments with consistent pinned metada
   const { pymthouse_credit_authority: _drop, ...unpinned } = endUserMeta;
   void _drop;
   assert.equal(parseM4Prepaid(piEvent(unpinned), false), null);
-  // Checkout and its PaymentIntent are one payment.
-  assert.deepEqual(parseM4Prepaid(checkoutEvent(endUserMeta), false), parseM4Prepaid(piEvent(endUserMeta), false));
+  // Checkout and its PaymentIntent are one payment, each found by its own Stripe id.
+  const viaCheckout = parseM4Prepaid(checkoutEvent(endUserMeta), false);
+  const viaIntent = parseM4Prepaid(piEvent(endUserMeta), false);
+  assert.deepEqual({ ...viaCheckout, stripePaymentId: "" }, { ...viaIntent, stripePaymentId: "" });
+  assert.equal(viaCheckout?.stripePaymentId, "cs_one");
+  assert.equal(viaIntent?.stripePaymentId, "pi_one");
   const owner = parseM4Prepaid(piEvent(ownerMeta, {}, null), false);
   assert.equal(owner?.payment.stripeAccountId, "platform");
   assert.equal(owner?.payment.actorId, null);
@@ -277,6 +281,19 @@ test("a payment for an app deleted since checkout is held with no app, not dropp
     assert.equal(receipt?.state, "held", label);
     assert.equal(receipt?.appId, null, label);
   }
+});
+
+test("an end-user payment is matched to its account by the Stripe id of the event's object", async () => {
+  const asked: string[] = [];
+  const h = harness({
+    connectPlane: async (_app, account, stripePaymentId) => {
+      asked.push(`${account} ${stripePaymentId}`);
+      return { livemode: false };
+    },
+  });
+  assert.equal((await h.post(checkoutEvent(endUserMeta)))?.status, 200);
+  assert.equal((await h.post(piEvent(endUserMeta)))?.status, 200);
+  assert.deepEqual(asked, ["acct_merchant cs_one", "acct_merchant pi_one"]);
 });
 
 test("an owner's live payment for the sandbox grant funds the sandbox tenant, and nothing else", async () => {
