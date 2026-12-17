@@ -894,38 +894,63 @@ test("an app older code gave to a new owner does not use the previous owner's ac
   assert.equal((await getProfileByAccount(account("new")))?.ownerUserId, nextOwner);
 });
 
-test("a sandbox onboarding Stripe refuses keeps a previous owner's live account live", async (t) => {
-  const { one, account } = await seedTwoApps(t);
-  const nextOwner = await createTestUser();
-  t.after(() => deleteTestUser(nextOwner));
-  const stripe = mockStripe(t, GERMAN_SELLER);
-  await link(one, account("live"), true);
-  // What older code does when it gives the app to a new owner.
-  await db
-    .update(developerApps)
-    .set({ ownerId: nextOwner })
-    .where(eq(developerApps.id, one));
+for (const { stored, linked } of [
+  { stored: "linked", linked: true },
+  // Older code only keeps an active account on the billing row.
+  { stored: "on the billing row only", linked: false },
+]) {
+  test(`leaving live keeps a previous owner's account, ${stored}, for its payments`, async (t) => {
+    const { one, two, account } = await seedTwoApps(t);
+    const nextOwner = await createTestUser();
+    t.after(() => deleteTestUser(nextOwner));
+    const stripe = mockStripe(t, GERMAN_SELLER);
+    const refusedOnboarding = (appId: string) => {
+      stripe.mock.mockImplementation(async () =>
+        Response.json({ error: { message: "refused" } }, { status: 400 }),
+      );
+      return assert.rejects(
+        startMerchantConnect({
+          clientId: appId,
+          userId: nextOwner,
+          stripeLivemode: false,
+        }),
+      );
+    };
+    const newSandboxAccount = (appId: string) =>
+      link(appId, account("sandbox"), false);
+    for (const [appId, leave] of [
+      [one, refusedOnboarding],
+      [two, newSandboxAccount],
+    ] as const) {
+      const accountId = account(`live_${appId}`);
+      await link(appId, accountId, true);
+      // What older code does when it gives the app to a new owner.
+      await db
+        .update(developerApps)
+        .set({ ownerId: nextOwner })
+        .where(eq(developerApps.id, appId));
+      if (!linked) {
+        await db
+          .delete(appStripeConnectAccounts)
+          .where(eq(appStripeConnectAccounts.clientId, appId));
+      }
 
-  stripe.mock.mockImplementation(async () =>
-    Response.json({ error: { message: "refused" } }, { status: 400 }),
-  );
-  await assert.rejects(
-    startMerchantConnect({
-      clientId: one,
-      userId: nextOwner,
-      stripeLivemode: false,
-    }),
-  );
+      await leave(appId);
 
-  const config = await getAppBillingConfig(one);
-  assert.equal(config?.stripeLivemode, false);
-  assert.equal(config?.stripeConnectedAccountId, null);
-  // So a payment made on it before is still credited as live.
-  assert.deepEqual(
-    await resolveMerchantConnectAccountPlane(one, account("live")),
-    { livemode: true },
-  );
-});
+      const config = await getAppBillingConfig(appId);
+      assert.equal(config?.stripeLivemode, false);
+      assert.notEqual(config?.stripeConnectedAccountId, accountId);
+      // A payment made on it before is still credited, and as live.
+      assert.deepEqual(
+        await resolveMerchantConnectAccountPlane(appId, accountId),
+        { livemode: true },
+      );
+      // The new owner still cannot use it, also back on live.
+      await switchMerchantConnectPlane({ clientId: appId, livemode: true });
+      assert.equal(await getAppMerchantAccount(appId), null);
+    }
+  });
+}
 
 test("handing an app over leaves behind an account it no longer uses", async (t) => {
   const { ownerId, one, account } = await seedTwoApps(t);

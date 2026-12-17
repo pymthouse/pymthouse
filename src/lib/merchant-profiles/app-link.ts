@@ -17,7 +17,12 @@ import {
 import type { StripeOnboardingMethod } from "@/lib/stripe/connect-accounts";
 import type { ConnectDb } from "./account";
 import { changeOwnerProfiles, getAppOwnerId } from "./owner-profiles";
-import { clearAppProfile, findOrCreateProfile, setAppProfile } from "./profiles";
+import {
+  clearAppProfile,
+  findOrCreateProfile,
+  getProfileByAccount,
+  setAppProfile,
+} from "./profiles";
 
 type AppRow = {
   ownerId: string;
@@ -72,15 +77,31 @@ export async function changeApp<T>(
   });
 }
 
+/** Make the plane active. The app then uses its own account there, or none. */
 async function setActivePlane(
   tx: ConnectDb,
-  appId: string,
+  { billing }: AppRow,
   livemode: boolean,
+  unusable: Set<string>,
 ): Promise<void> {
+  const appId = billing.clientId;
+  if (unusable.has(appId) && billing.stripeLivemode !== livemode) {
+    // The billing row can be all that says the app was on a previous owner's
+    // account, and payments made there must still be credited. The link keeps
+    // that: it does not let the app use another owner's profile.
+    const left = await getProfileByAccount(
+      billing.stripeConnectedAccountId?.trim() ?? "",
+      tx,
+    );
+    if (left?.livemode === billing.stripeLivemode) {
+      await setAppProfile(tx, appId, left);
+    }
+  }
   await tx
     .update(appBillingConfig)
     .set({ stripeLivemode: livemode, updatedAt: new Date().toISOString() })
     .where(eq(appBillingConfig.clientId, appId));
+  unusable.delete(appId);
 }
 
 /**
@@ -108,8 +129,7 @@ export async function linkAppToAccount(input: {
       );
     }
     await setAppProfile(tx, appId, profile);
-    await setActivePlane(tx, appId, livemode);
-    unusable.delete(appId);
+    await setActivePlane(tx, app, livemode, unusable);
   });
 }
 
@@ -122,8 +142,7 @@ export async function activateAppPlane(
     if (app.billing.stripeLivemode === livemode) {
       return false;
     }
-    await setActivePlane(tx, appId, livemode);
-    unusable.delete(appId);
+    await setActivePlane(tx, app, livemode, unusable);
     return true;
   });
 }
