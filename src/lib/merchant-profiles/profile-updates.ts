@@ -9,6 +9,7 @@ import {
   developerApps,
   merchantProfiles,
 } from "@/db/schema";
+import { supplierIsComplete } from "@/lib/openmeter/billing-supplier";
 import type { ConnectDb } from "./account";
 import { changeApp, MerchantConflictError } from "./app-link";
 import { changeOwnerProfiles } from "./owner-profiles";
@@ -198,7 +199,7 @@ export type BillingChoice = Partial<
 /**
  * Store who pays and the merchant's tax id together, or neither. `ownerId` is who
  * owned the app when the caller was allowed to change it: refused when the app has
- * another owner by now, or no account that can take its users' payments. The tax
+ * another owner by now, or no account that can sell to its users. The tax
  * id is for every app on `merchant`, also if this app has left it since. Returns
  * the merchant whose tax id changed.
  */
@@ -224,7 +225,13 @@ export async function saveBillingChoice(
       if (
         unusable.has(appId) ||
         !profile?.stripeChargesEnabled ||
-        !profile.stripeDetailsSubmitted
+        !profile.stripeDetailsSubmitted ||
+        !supplierIsComplete({
+          country: profile.supplierCountry,
+          name: profile.supplierName,
+          taxId: profile.supplierTaxId,
+          taxIdOnFileAtStripe: profile.supplierTaxIdOnFileAtStripe,
+        })
       ) {
         throw new MerchantConflictError(
           "The app's Stripe account changed meanwhile. Try again.",
