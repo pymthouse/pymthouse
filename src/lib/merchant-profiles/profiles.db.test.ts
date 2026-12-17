@@ -894,6 +894,39 @@ test("an app older code gave to a new owner does not use the previous owner's ac
   assert.equal((await getProfileByAccount(account("new")))?.ownerUserId, nextOwner);
 });
 
+test("a sandbox onboarding Stripe refuses keeps a previous owner's live account live", async (t) => {
+  const { one, account } = await seedTwoApps(t);
+  const nextOwner = await createTestUser();
+  t.after(() => deleteTestUser(nextOwner));
+  const stripe = mockStripe(t, GERMAN_SELLER);
+  await link(one, account("live"), true);
+  // What older code does when it gives the app to a new owner.
+  await db
+    .update(developerApps)
+    .set({ ownerId: nextOwner })
+    .where(eq(developerApps.id, one));
+
+  stripe.mock.mockImplementation(async () =>
+    Response.json({ error: { message: "refused" } }, { status: 400 }),
+  );
+  await assert.rejects(
+    startMerchantConnect({
+      clientId: one,
+      userId: nextOwner,
+      stripeLivemode: false,
+    }),
+  );
+
+  const config = await getAppBillingConfig(one);
+  assert.equal(config?.stripeLivemode, false);
+  assert.equal(config?.stripeConnectedAccountId, null);
+  // So a payment made on it before is still credited as live.
+  assert.deepEqual(
+    await resolveMerchantConnectAccountPlane(one, account("live")),
+    { livemode: true },
+  );
+});
+
 test("handing an app over leaves behind an account it no longer uses", async (t) => {
   const { ownerId, one, account } = await seedTwoApps(t);
   const recipient = await seedDeveloperAppWithClient();
