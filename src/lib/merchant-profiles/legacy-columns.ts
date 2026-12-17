@@ -152,8 +152,9 @@ function legacyAccount(app: OwnerApp, livemode: boolean) {
     updatedAt: row.updatedAt,
     columns: {
       ...accountColumns(row),
-      // Connecting OpenMeter's Stripe app writes this column too.
-      connectedAt: profile?.connectedAt ?? row.connectedAt,
+      // OpenMeter also stamps this column. A linked profile's null means
+      // Stripe has never reported that the account is ready.
+      connectedAt: profile ? profile.connectedAt : row.connectedAt,
     },
   };
 }
@@ -219,8 +220,10 @@ async function updateProfilesFrom(
 export async function takeInLegacyWrites(
   tx: ConnectDb,
   ownerId: string,
+  reconciled: Set<string>,
 ): Promise<string[]> {
   const apps = await loadOwnerApps(tx, ownerId);
+  for (const app of apps) reconciled.add(app.config.id);
   const accounts = apps.flatMap((app) =>
     [legacyAccount(app, true), legacyAccount(app, false)].flatMap(
       (account) => account ?? [],
@@ -259,9 +262,13 @@ export async function copyProfilesToLegacyColumns(
   tx: ConnectDb,
   ownerId: string,
   unusable: ReadonlySet<string>,
+  reconciled: ReadonlySet<string>,
 ): Promise<void> {
   const updatedAt = new Date().toISOString();
   for (const app of await loadOwnerApps(tx, ownerId)) {
+    // Older Connect can insert a sibling's first billing row after import.
+    // Its missing profile is not a disconnect. Import it on the next change.
+    if (!reconciled.has(app.config.id)) continue;
     for (const { link, profile } of app.links) {
       const columns = profile && accountColumns(profile);
       if (columns && !holds(link, columns)) {

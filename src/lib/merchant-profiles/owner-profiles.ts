@@ -37,10 +37,15 @@ export async function getAppOwnerId(appId: string): Promise<string> {
  * `unusable` holds the apps whose active account is not their owner's to use.
  * Their active columns are left alone, so a change that replaces such an app's
  * account must take it out of the set.
+ * `reconciled` holds the billing row IDs we imported or created ourselves.
  */
 export async function changeOwnerProfiles<T>(
   ownerIds: string[],
-  change: (tx: ConnectDb, unusable: Set<string>) => Promise<T>,
+  change: (
+    tx: ConnectDb,
+    unusable: Set<string>,
+    reconciled: Set<string>,
+  ) => Promise<T>,
 ): Promise<T> {
   return db.transaction(async (tx) => {
     // In id order, so two changes naming the same owners cannot deadlock.
@@ -51,14 +56,15 @@ export async function changeOwnerProfiles<T>(
       .orderBy(asc(users.id))
       .for("no key update");
     const unusable = new Set<string>();
+    const reconciled = new Set<string>();
     for (const { id } of owners) {
-      for (const appId of await takeInLegacyWrites(tx, id)) {
+      for (const appId of await takeInLegacyWrites(tx, id, reconciled)) {
         unusable.add(appId);
       }
     }
-    const result = await change(tx, unusable);
+    const result = await change(tx, unusable, reconciled);
     for (const { id } of owners) {
-      await copyProfilesToLegacyColumns(tx, id, unusable);
+      await copyProfilesToLegacyColumns(tx, id, unusable, reconciled);
     }
     return result;
   });

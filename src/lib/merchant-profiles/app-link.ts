@@ -49,8 +49,9 @@ export async function loadAppForUpdate(
   tx: ConnectDb,
   appId: string,
   ownerId: string,
+  reconciled?: Set<string>,
 ): Promise<AppRow> {
-  await tx
+  const [created] = await tx
     .insert(appBillingConfig)
     .values({
       id: uuidv4(),
@@ -58,7 +59,9 @@ export async function loadAppForUpdate(
       endUserCap: platformDefaultEndUserCap(),
       applicationFeeBps: platformDefaultApplicationFeeBps(),
     })
-    .onConflictDoNothing({ target: appBillingConfig.clientId });
+    .onConflictDoNothing({ target: appBillingConfig.clientId })
+    .returning({ id: appBillingConfig.id });
+  if (created) reconciled?.add(created.id);
   const [app] = await tx
     .select({
       ownerId: developerApps.ownerId,
@@ -72,6 +75,13 @@ export async function loadAppForUpdate(
   if (app?.ownerId !== ownerId) {
     throw new MerchantConflictError(
       "This app moved to another developer account meanwhile",
+    );
+  }
+  if (reconciled && !reconciled.has(app.billing.id)) {
+    // Older code inserted this app's first account after the import. Retry
+    // against that account instead of replacing it with an empty profile.
+    throw new MerchantConflictError(
+      "The app's Stripe account changed meanwhile. Try again.",
     );
   }
   return app;
@@ -89,8 +99,8 @@ export async function changeApp<T>(
       : target;
   return changeOwnerProfiles(
     [ownerId, ...otherOwnerIds],
-    async (tx, unusable) => {
-      const app = await loadAppForUpdate(tx, appId, ownerId);
+    async (tx, unusable, reconciled) => {
+      const app = await loadAppForUpdate(tx, appId, ownerId, reconciled);
       return change(tx, app, unusable);
     },
   );

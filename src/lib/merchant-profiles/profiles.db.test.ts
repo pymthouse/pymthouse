@@ -25,9 +25,13 @@ import {
   disconnectActiveMerchantAccount,
   handAppToOwner,
   linkAppToAccount,
+  loadAppForUpdate,
   MerchantConflictError,
 } from "@/lib/merchant-profiles/app-link";
-import { getAppOwnerId } from "@/lib/merchant-profiles/owner-profiles";
+import {
+  changeOwnerProfiles,
+  getAppOwnerId,
+} from "@/lib/merchant-profiles/owner-profiles";
 import {
   refreshMerchantAccountLink,
   startMerchantConnect,
@@ -171,6 +175,60 @@ test("account.updated reaches every app on the profile, on any plane, with one S
   assert.equal(other?.stripeConnectedAccountId, account("sandbox"));
   assert.equal(other?.stripeChargesEnabled, false);
   assert.equal(other?.supplierName, null);
+});
+
+test("copy-back leaves a sibling's first account inserted after import alone", async (t) => {
+  const { ownerId, one, two, account } = await seedTwoApps(t);
+  await link(one, account("existing"), true);
+  assert.equal(await getAppBillingConfig(two), null);
+  const accountId = account("late");
+  await changeOwnerProfiles([ownerId], async () => {
+    // A separate connection commits the old Connect write before it parks the account.
+    await upsertAppBillingConfig(two, {
+      stripeLivemode: true,
+      stripeConnectedAccountId: accountId,
+      stripeOnboardingMethod: "account_link",
+    });
+  });
+  assert.equal((await getAppBillingConfig(two))?.stripeConnectedAccountId, accountId);
+  await saveAccountFlags(ownerId, { accountId, livemode: true }, READY);
+  assert.equal((await getAppProfile(two, true))?.stripeConnectedAccountId, accountId);
+  assert.equal((await getAppMerchantAccount(two))?.chargesEnabled, true);
+});
+
+test("a change retries when older Connect inserts its target after import", async (t) => {
+  const { ownerId, one, account } = await seedTwoApps(t);
+  const accountId = account("concurrent");
+  await assert.rejects(
+    changeOwnerProfiles([ownerId], async (tx, _unusable, reconciled) => {
+      await upsertAppBillingConfig(one, { stripeConnectedAccountId: accountId });
+      await loadAppForUpdate(tx, one, ownerId, reconciled);
+    }),
+    MerchantConflictError,
+  );
+  assert.equal((await getAppBillingConfig(one))?.stripeConnectedAccountId, accountId);
+});
+
+test("Starter installation does not date a linked account's first Stripe readiness", async (t) => {
+  const { ownerId, one, account } = await seedTwoApps(t);
+  const merchant = { accountId: account("waiting"), livemode: true };
+  await link(one, merchant.accountId, true);
+  const installed = "2025-01-01T00:00:00.000Z";
+  await upsertAppBillingConfig(one, {
+    openmeterStripeAppId: "starter",
+    openmeterBillingProfileId: "profile",
+    connectedAt: installed,
+  });
+  const restricted = { ...READY, chargesEnabled: false };
+  await saveAccountFlags(ownerId, merchant, restricted);
+  assert.equal((await getAppProfile(one, true))?.connectedAt, null);
+  assert.equal((await getMerchantConnectPlane(one, true))?.connectedAt, null);
+  assert.equal((await getAppBillingConfig(one))?.connectedAt, null);
+  await saveAccountFlags(ownerId, merchant, READY);
+  const firstReady = (await getAppProfile(one, true))?.connectedAt;
+  assert.ok(firstReady && firstReady !== installed);
+  await saveAccountFlags(ownerId, merchant, restricted);
+  assert.equal((await getAppBillingConfig(one))?.connectedAt, firstReady);
 });
 
 test("an account older code stored gets its profile from the first webhook", async (t) => {
