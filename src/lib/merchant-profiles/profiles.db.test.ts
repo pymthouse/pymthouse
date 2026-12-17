@@ -739,6 +739,17 @@ test("one app's failing OpenMeter profile does not keep the others out of date",
   await assert.rejects(setAppSupplierTaxId({ clientId: one, taxId: "DE1" }));
 
   assert.deepEqual(tried, new Set([`prof_${one}`, `prof_${two}`]));
+
+  // Whichever comes first, the other disconnects meanwhile: it has no seller now.
+  tried.clear();
+  stripe.mock.mockImplementation(async (request) => {
+    const url = request instanceof Request ? request.url : String(request);
+    tried.add(url.split("/").at(-1)?.split("?")[0] ?? "");
+    await disconnectActiveMerchantAccount(tried.has(`prof_${one}`) ? two : one);
+    return Response.json({ title: "down" }, { status: 503 });
+  });
+  await assert.rejects(setAppSupplierTaxId({ clientId: one, taxId: "DE2" }));
+  assert.equal(tried.size, 1);
 });
 
 test("an app older code put on another owner's account cannot change it", async (t) => {

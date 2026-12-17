@@ -127,11 +127,15 @@ function savedSellerProfileId(config: {
 
 /**
  * Push the stored supplier of each app to its OpenMeter billing profile. Apps
- * whose active plane is not `livemode` sell as another merchant now. A sandbox
- * merchant is never pushed: real invoices are made from these profiles, and its
- * customers are on the free one.
+ * whose active account is not this one sell as another merchant now, or as none:
+ * one can switch or disconnect while another's is pushed. A sandbox merchant is
+ * never pushed: real invoices are made from these profiles, and its customers
+ * are on the free one.
  */
-async function pushSupplier(appIds: string[], livemode: boolean): Promise<void> {
+async function pushSupplier(
+  appIds: string[],
+  { accountId, livemode }: StripeAccountRef,
+): Promise<void> {
   if (!livemode) {
     return;
   }
@@ -140,7 +144,7 @@ async function pushSupplier(appIds: string[], livemode: boolean): Promise<void> 
   for (const appId of appIds) {
     try {
       const config = await getAppBillingConfig(appId);
-      if (config?.stripeLivemode !== livemode) {
+      if (config?.stripeConnectedAccountId?.trim() !== accountId) {
         continue;
       }
       const profileId = savedSellerProfileId(config);
@@ -169,8 +173,9 @@ async function pushSupplier(appIds: string[], livemode: boolean): Promise<void> 
  */
 export async function pushStoredSupplier(appId: string): Promise<void> {
   const config = await getAppBillingConfig(appId);
-  if (config?.supplierCountry) {
-    await pushSupplier([appId], config.stripeLivemode);
+  const accountId = config?.stripeConnectedAccountId?.trim();
+  if (accountId && config?.supplierCountry) {
+    await pushSupplier([appId], { accountId, livemode: config.stripeLivemode });
   }
 }
 
@@ -207,7 +212,7 @@ export async function syncSupplierFromStripe(
   if (!saved) {
     return "no_account";
   }
-  await pushSupplier(saved.appIds, account.livemode);
+  await pushSupplier(saved.appIds, account);
   return "synced";
 }
 
@@ -223,7 +228,10 @@ export async function setAppSupplierTaxId(input: {
 }): Promise<void> {
   const taxId = input.taxId?.trim() || null;
   const saved = await saveAppTaxId(input.clientId, taxId, input.livemode);
-  await pushSupplier(saved.appIds, saved.profile.livemode);
+  await pushSupplier(saved.appIds, {
+    accountId: saved.profile.stripeConnectedAccountId,
+    livemode: saved.profile.livemode,
+  });
 }
 
 /** Prefer direct when supplier is complete; otherwise destination (platform MoR). */
