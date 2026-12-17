@@ -256,6 +256,7 @@ async function seedReplacedAccount(
     const accountId = `acct_${name}_${suffix}`;
     await linkAppToAccount({
       appId: app.clientId,
+      ownerId: await getAppOwnerId(app.clientId),
       accountId,
       livemode,
       onboardingMethod: "account_link",

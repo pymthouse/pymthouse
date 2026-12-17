@@ -4,6 +4,7 @@ import { NextRequest } from "next/server";
 
 import { linkAppToAccount } from "@/lib/merchant-profiles/app-link";
 import { upsertAppUserStripeCustomer } from "@/lib/merchant-profiles/customers";
+import { getAppOwnerId } from "@/lib/merchant-profiles/owner-profiles";
 import { upsertAppBillingConfig } from "@/lib/openmeter/billing-profiles";
 import { test } from "@/test-utils/db-guard";
 import {
@@ -45,6 +46,7 @@ test("an app that now covers usage still opens invoices its users paid the merch
   const accountId = `acct_${randomUUID().slice(0, 8)}`;
   await linkAppToAccount({
     appId: app.clientId,
+    ownerId: await getAppOwnerId(app.clientId),
     accountId,
     livemode: true,
     onboardingMethod: "account_link",
