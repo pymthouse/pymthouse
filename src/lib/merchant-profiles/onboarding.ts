@@ -19,7 +19,7 @@ import {
 import {
   appStripeLivemode,
   getAppMerchantAccount,
-  getMerchantConnectPlane,
+  getParkedMerchantAccount,
 } from "./account";
 import { syncConnectedAccountFlags } from "./account-flags";
 import { linkAppToAccount } from "./app-link";
@@ -94,7 +94,7 @@ export async function startMerchantConnect({
   await ensureOmStarterSideEffect(clientId);
 
   let existing = await getAppBillingConfig(clientId);
-  const linkedAccountId = existing?.stripeConnectedAccountId?.trim() || "";
+  const linkedAccountId = (await getAppMerchantAccount(clientId))?.accountId ?? "";
   // Persist the Payments toggle on this request. Complete-onboarding used to
   // ignore the selected mode and fall through to the owner_rollup sandbox default.
   if (typeof requestedLivemode === "boolean" && !linkedAccountId) {
@@ -107,9 +107,8 @@ export async function startMerchantConnect({
   });
   // Resume this plane's own onboarding. After a plane switch the active config
   // has no account, but the plane may already have a parked acct_ to finish.
-  const parked = await getMerchantConnectPlane(clientId, livemode);
-  let accountId =
-    linkedAccountId || (parked?.stripeConnectedAccountId?.trim() ?? "");
+  const parked = await getParkedMerchantAccount(clientId, livemode);
+  let accountId = linkedAccountId || (parked?.accountId ?? "");
   if (!accountId) {
     accountId = await createMerchantConnectedAccount({
       clientId,
