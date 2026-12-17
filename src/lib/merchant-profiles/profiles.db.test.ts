@@ -894,6 +894,23 @@ test("an app older code gave to a new owner does not use the previous owner's ac
   assert.equal((await getProfileByAccount(account("new")))?.ownerUserId, nextOwner);
 });
 
+test("an account stored under the wrong Stripe mode is not used there", async (t) => {
+  const { one, account } = await seedTwoApps(t);
+  await link(one, account("live"), true);
+  await saveAccountFlags(
+    await getAppOwnerId(one),
+    { accountId: account("live"), livemode: true },
+    READY,
+  );
+  await upsertAppBillingConfig(one, { stripeLivemode: false });
+
+  assert.equal(await getAppMerchantAccount(one), null);
+  assert.equal(
+    (await getAppMerchantAccount(one, true))?.accountId,
+    account("live"),
+  );
+});
+
 for (const { stored, linked } of [
   { stored: "linked", linked: true },
   // Older code only keeps an active account on the billing row.
