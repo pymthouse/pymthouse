@@ -155,13 +155,20 @@ export type MerchantRef = StripeAccountRef & { ownerId: string };
 /**
  * The merchant a tax id for the app belongs to: its own on that plane (the active
  * one when omitted). Throws `NoMerchantAccountError` when it has none there: a tax
- * id belongs to a merchant, so it cannot wait for one.
+ * id belongs to a merchant, so it cannot wait for one. `ownerId` is who owned the
+ * app when the caller was allowed to change it.
  */
 export async function findTaxIdMerchant(
   appId: string,
+  ownerId: string,
   livemode?: boolean,
 ): Promise<MerchantRef> {
   return changeApp(appId, async (tx, app, unusable) => {
+    if (app.ownerId !== ownerId) {
+      throw new NoMerchantAccountError(
+        "This app moved to another developer account meanwhile",
+      );
+    }
     const plane = livemode ?? app.billing.stripeLivemode;
     if (app.billing.stripeLivemode === plane && unusable.has(appId)) {
       throw new NoMerchantAccountError(
@@ -175,7 +182,7 @@ export async function findTaxIdMerchant(
       );
     }
     return {
-      ownerId: app.ownerId,
+      ownerId,
       accountId: profile.stripeConnectedAccountId,
       livemode: plane,
     };

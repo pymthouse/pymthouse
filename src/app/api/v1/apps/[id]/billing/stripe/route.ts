@@ -11,7 +11,6 @@ import {
 } from "@/lib/provider-apps";
 import {
   getAppBillingConfig,
-  syncAppProgressiveBilling,
   updateAppBillingProfileSettings,
   upsertAppBillingConfig,
 } from "@/lib/openmeter/billing-profiles";
@@ -374,6 +373,21 @@ function parseBillingPatchBody(body: Record<string, unknown>): ParseResult {
     };
   }
 
+  // OpenMeter takes the one at once, and the other can still be refused after
+  // that: together they could be half applied.
+  if (body.supplierTaxId !== undefined && body.progressiveBilling !== undefined) {
+    return {
+      ok: false,
+      response: NextResponse.json(
+        {
+          error:
+            "Cannot change supplierTaxId and progressiveBilling in the same request. Send them separately.",
+        },
+        { status: 400 },
+      ),
+    };
+  }
+
   const fields: BillingPatchFields = {};
 
   const taxErr = applySupplierTaxIdField(body.supplierTaxId, fields);
@@ -463,7 +477,7 @@ async function persistStripeLivemodePatch(
 
 /** Whether the app can take the change now, before anything is changed. */
 async function checkBillingPatch(
-  appId: string,
+  { id: appId, ownerId }: { id: string; ownerId: string },
   fields: BillingPatchFields,
 ): Promise<{
   rejected: NextResponse | null;
@@ -474,7 +488,7 @@ async function checkBillingPatch(
   const taxIdMerchant =
     fields.supplierTaxId === undefined
       ? null
-      : await findTaxIdMerchant(appId, fields.stripeLivemode);
+      : await findTaxIdMerchant(appId, ownerId, fields.stripeLivemode);
   const rejected =
     fields.billingMode === "merchant"
       ? await rejectIfMerchantModeNotReady(appId, fields, taxIdMerchant)
@@ -500,15 +514,13 @@ async function persistBillingPatch(
     supplierTaxId,
     stripeLivemode,
   } = fields;
-  // First what waits for OpenMeter, then what can be refused: if either fails,
-  // nothing is stored.
-  if (progressiveBilling !== undefined) {
-    await syncAppProgressiveBilling(appId, progressiveBilling);
-  }
+  // First, as it is refused when the merchant has a new owner by now.
   const savedTaxId =
     taxIdMerchant && supplierTaxId !== undefined
       ? await saveMerchantTaxId(taxIdMerchant, supplierTaxId)
       : null;
+  // Persist OpenMeter profile settings before Neon billingMode/endUserCap so
+  // a failed OM write cannot leave the app on a new revenue plane.
   const updated =
     progressiveBilling !== undefined ||
     invoiceLeadUsdMicros !== undefined ||
@@ -615,7 +627,7 @@ export async function PATCH(
   const { fields } = parsed;
   try {
     const { rejected, taxIdMerchant } = await checkBillingPatch(
-      access.auth.app.id,
+      access.auth.app,
       fields,
     );
     if (rejected) {
