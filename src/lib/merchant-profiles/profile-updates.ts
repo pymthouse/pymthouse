@@ -10,7 +10,7 @@ import {
   merchantProfiles,
 } from "@/db/schema";
 import type { ConnectDb } from "./account";
-import { changeApp } from "./app-link";
+import { changeApp, MerchantConflictError } from "./app-link";
 import { changeOwnerProfiles } from "./owner-profiles";
 import {
   getAppProfile,
@@ -144,17 +144,12 @@ export async function saveStripeSupplier(
   });
 }
 
-/** The app has no account of its own to store the value on. */
-export class NoMerchantAccountError extends Error {
-  readonly status = 409;
-}
-
 /** A merchant profile by its owner and account, which a later change can name. */
 export type MerchantRef = StripeAccountRef & { ownerId: string };
 
 /**
  * The merchant a tax id for the app belongs to: its own on that plane (the active
- * one when omitted). Throws `NoMerchantAccountError` when it has none there: a tax
+ * one when omitted). Throws `MerchantConflictError` when it has none there: a tax
  * id belongs to a merchant, so it cannot wait for one. `ownerId` is who owned the
  * app when the caller was allowed to change it.
  */
@@ -165,19 +160,19 @@ export async function findTaxIdMerchant(
 ): Promise<MerchantRef> {
   return changeApp(appId, async (tx, app, unusable) => {
     if (app.ownerId !== ownerId) {
-      throw new NoMerchantAccountError(
+      throw new MerchantConflictError(
         "This app moved to another developer account meanwhile",
       );
     }
     const plane = livemode ?? app.billing.stripeLivemode;
     if (app.billing.stripeLivemode === plane && unusable.has(appId)) {
-      throw new NoMerchantAccountError(
+      throw new MerchantConflictError(
         "This Stripe account belongs to another developer account",
       );
     }
     const profile = await getAppProfile(appId, plane, tx);
     if (!profile) {
-      throw new NoMerchantAccountError(
+      throw new MerchantConflictError(
         `Connect a ${plane ? "live" : "sandbox"} Stripe account before saving a tax id`,
       );
     }
@@ -202,7 +197,7 @@ export async function saveMerchantTaxId(
     supplierTaxId: taxId?.trim() || null,
   });
   if (!saved) {
-    throw new NoMerchantAccountError(
+    throw new MerchantConflictError(
       "This Stripe account moved to another developer account meanwhile",
     );
   }

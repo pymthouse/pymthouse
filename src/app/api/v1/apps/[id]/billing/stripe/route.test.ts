@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import type { TestContext } from "node:test";
+import { eq } from "drizzle-orm";
 import type { Session } from "next-auth";
 
+import { db } from "@/db/index";
+import { developerApps, users } from "@/db/schema";
 import { platformControlledFieldsError } from "@/lib/billing/platform-controlled-fields";
 import {
   handAppToOwner,
@@ -370,6 +373,35 @@ test("PATCH cannot set the tax id of an app that gets a new owner while it is re
   assert.equal(response.status, 409);
   assert.match((await response.json()).error, /^This app moved to another developer account/);
   assert.equal((await getProfileByAccount(accountId))?.supplierTaxId, null);
+});
+
+test("PATCH answers 409 when the app gets a new owner just before it is locked", async (t) => {
+  const app = await seedDeveloperAppWithClient({ status: "approved" });
+  installSession(app, "developer");
+  const newOwnerId = await createTestUser();
+  t.after(async () => {
+    setProviderAppSessionResolverForTests(null);
+    await cleanupTestApp(app);
+    await deleteTestUser(newOwnerId);
+  });
+
+  const { PATCH } = await import("./route");
+  let response: Promise<Response> | undefined;
+  await db.transaction(async (tx) => {
+    await tx.select().from(users).where(eq(users.id, app.userId)).for("update");
+    response = PATCH(
+      { json: async () => ({ supplierTaxId: "DE1" }) } as never,
+      { params: Promise.resolve({ id: app.clientId }) },
+    );
+    // Long enough to look the owner up and wait for the lock.
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    await tx
+      .update(developerApps)
+      .set({ ownerId: newOwnerId })
+      .where(eq(developerApps.id, app.clientId));
+  });
+
+  assert.equal((await response)?.status, 409);
 });
 
 for (const { meanwhile, change, status, error } of [

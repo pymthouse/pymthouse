@@ -25,6 +25,14 @@ type AppRow = {
   billing: typeof appBillingConfig.$inferSelect;
 };
 
+/**
+ * The app or its merchant is not, or no longer, in a state that allows the
+ * change. Nothing was changed, and the caller can be told why.
+ */
+export class MerchantConflictError extends Error {
+  readonly status = 409;
+}
+
 /** The app and its billing row, made when it has none. */
 async function loadApp(tx: ConnectDb, appId: string): Promise<AppRow> {
   await tx
@@ -58,7 +66,7 @@ export async function changeApp<T>(
   return changeOwnerProfiles([ownerId, ...otherOwnerIds], async (tx, unusable) => {
     const app = await loadApp(tx, appId);
     if (app.ownerId !== ownerId) {
-      throw new Error("The app changed owner meanwhile. Try again.");
+      throw new MerchantConflictError("The app changed owner meanwhile. Try again.");
     }
     return change(tx, app, unusable);
   });

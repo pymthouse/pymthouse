@@ -30,11 +30,11 @@ import {
   isMerchantAccountReady,
   type MerchantAccount,
 } from "@/lib/merchant-profiles/account";
+import { MerchantConflictError } from "@/lib/merchant-profiles/app-link";
 import { getAppOwnerId } from "@/lib/merchant-profiles/owner-profiles";
 import {
   findTaxIdMerchant,
   type MerchantRef,
-  NoMerchantAccountError,
   saveMerchantTaxId,
 } from "@/lib/merchant-profiles/profile-updates";
 import { sanitizeForLog } from "@/lib/sanitize-for-log";
@@ -669,7 +669,7 @@ export async function PATCH(
       ...(planeSwitch ? { stripeLivemodeSwitch: planeSwitch } : {}),
     });
   } catch (err) {
-    if (err instanceof NoMerchantAccountError) {
+    if (err instanceof MerchantConflictError) {
       return NextResponse.json({ error: err.message }, { status: err.status });
     }
     const message = err instanceof Error ? err.message : String(err);
