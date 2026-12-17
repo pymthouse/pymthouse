@@ -25,6 +25,7 @@ import {
   disconnectActiveMerchantAccount,
   handAppToOwner,
   linkAppToAccount,
+  MerchantConflictError,
 } from "@/lib/merchant-profiles/app-link";
 import { getAppOwnerId } from "@/lib/merchant-profiles/owner-profiles";
 import {
@@ -32,7 +33,10 @@ import {
   startMerchantConnect,
 } from "@/lib/merchant-profiles/onboarding";
 import { switchMerchantConnectPlane } from "@/lib/merchant-profiles/plane-switch";
-import { saveAccountFlags } from "@/lib/merchant-profiles/profile-updates";
+import {
+  saveAccountFlags,
+  saveBillingChoice,
+} from "@/lib/merchant-profiles/profile-updates";
 import {
   getAppProfile,
   getProfileByAccount,
@@ -892,6 +896,22 @@ test("an app older code gave to a new owner does not use the previous owner's ac
   assert.equal(connected.accountId, account("new"));
   assert.equal((await getAppMerchantAccount(one))?.accountId, account("new"));
   assert.equal((await getProfileByAccount(account("new")))?.ownerUserId, nextOwner);
+});
+
+test("users cannot be made to pay on an account that is not ready", async (t) => {
+  const { ownerId, one, account } = await seedTwoApps(t);
+  await link(one, account("live"), true);
+  const app = { id: one, ownerId };
+  const choose = () => saveBillingChoice(app, { billingMode: "merchant" });
+
+  await assert.rejects(choose(), MerchantConflictError);
+  await saveAccountFlags(
+    ownerId,
+    { accountId: account("live"), livemode: true },
+    READY,
+  );
+  await choose();
+  assert.equal((await getAppBillingConfig(one))?.billingMode, "merchant");
 });
 
 test("an account stored under the wrong Stripe mode is not used there", async (t) => {

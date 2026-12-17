@@ -342,6 +342,35 @@ test("PATCH refuses a tax id together with progressive billing", async (t) => {
   assert.match((await response.json()).error, /supplierTaxId and progressiveBilling/);
 });
 
+test("PATCH cannot set who pays on an app that gets a new owner while it is read", async (t) => {
+  const app = await seedDeveloperAppWithClient({ status: "approved" });
+  installSession(app, "developer");
+  const newOwnerId = await createTestUser();
+  t.after(async () => {
+    setProviderAppSessionResolverForTests(null);
+    await cleanupTestApp(app);
+    await deleteTestUser(newOwnerId);
+  });
+  await upsertAppBillingConfig(app.clientId, { billingMode: "merchant" });
+
+  const { PATCH } = await import("./route");
+  const response = await PATCH(
+    {
+      json: async () => {
+        assert.equal(await handAppToOwner(app.clientId, newOwnerId), true);
+        return { billingMode: "owner_rollup" };
+      },
+    } as never,
+    { params: Promise.resolve({ id: app.clientId }) },
+  );
+
+  assert.equal(response.status, 409);
+  const { getAppBillingConfig } = await import(
+    "@/lib/openmeter/billing-profiles"
+  );
+  assert.equal((await getAppBillingConfig(app.clientId))?.billingMode, "merchant");
+});
+
 test("PATCH cannot set the tax id of an app that gets a new owner while it is read", async (t) => {
   const app = await seedDeveloperAppWithClient({ status: "approved" });
   installSession(app, "developer");

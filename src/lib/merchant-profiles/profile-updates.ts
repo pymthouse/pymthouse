@@ -64,6 +64,14 @@ async function updateProfile(
   return { profile, appIds: usedBy.map((link) => link.appId) };
 }
 
+function ownProfile(ownerId: string, account: StripeAccountRef) {
+  return and(
+    eq(merchantProfiles.ownerUserId, ownerId),
+    eq(merchantProfiles.stripeConnectedAccountId, account.accountId),
+    eq(merchantProfiles.livemode, account.livemode),
+  );
+}
+
 /**
  * Change the owner's profile for the account, and so every app on it. Null when
  * the owner has no such profile.
@@ -74,16 +82,7 @@ async function updateAccountProfile(
   values: PgUpdateSetSource<typeof merchantProfiles>,
 ): Promise<ProfileUpdate | null> {
   return changeOwnerProfiles([ownerId], (tx, unusable) =>
-    updateProfile(
-      tx,
-      unusable,
-      and(
-        eq(merchantProfiles.ownerUserId, ownerId),
-        eq(merchantProfiles.stripeConnectedAccountId, account.accountId),
-        eq(merchantProfiles.livemode, account.livemode),
-      ),
-      values,
-    ),
+    updateProfile(tx, unusable, ownProfile(ownerId, account), values),
   );
 }
 
@@ -144,6 +143,14 @@ export async function saveStripeSupplier(
   });
 }
 
+function requireOwner(app: { ownerId: string }, ownerId: string): void {
+  if (app.ownerId !== ownerId) {
+    throw new MerchantConflictError(
+      "This app moved to another developer account meanwhile",
+    );
+  }
+}
+
 /** A merchant profile by its owner and account, which a later change can name. */
 export type MerchantRef = StripeAccountRef & { ownerId: string };
 
@@ -159,11 +166,7 @@ export async function findTaxIdMerchant(
   livemode?: boolean,
 ): Promise<MerchantRef> {
   return changeApp(appId, async (tx, app, unusable) => {
-    if (app.ownerId !== ownerId) {
-      throw new MerchantConflictError(
-        "This app moved to another developer account meanwhile",
-      );
-    }
+    requireOwner(app, ownerId);
     const plane = livemode ?? app.billing.stripeLivemode;
     if (app.billing.stripeLivemode === plane && unusable.has(appId)) {
       throw new MerchantConflictError(
@@ -184,22 +187,56 @@ export async function findTaxIdMerchant(
   });
 }
 
+/** Who pays for usage, as an app's billing row stores it. */
+export type BillingChoice = Partial<
+  Pick<
+    typeof appBillingConfig.$inferInsert,
+    "billingMode" | "endUserCap" | "openmeterMerchantBillingProfileId"
+  >
+>;
+
 /**
- * Store the tax id the developer typed, for every app on the merchant. It is for
- * that merchant even if the app has moved to another one since. Refused if the
- * merchant has another owner by now: the tax id is theirs to choose.
+ * Store who pays and the merchant's tax id together, or neither. `ownerId` is who
+ * owned the app when the caller was allowed to change it: refused when the app has
+ * another owner by now, or no account that can take its users' payments. The tax
+ * id is for every app on `merchant`, also if this app has left it since. Returns
+ * the merchant whose tax id changed.
  */
-export async function saveMerchantTaxId(
-  merchant: MerchantRef,
-  taxId: string | null,
-): Promise<ProfileUpdate> {
-  const saved = await updateAccountProfile(merchant.ownerId, merchant, {
-    supplierTaxId: taxId?.trim() || null,
+export async function saveBillingChoice(
+  { id: appId, ownerId }: { id: string; ownerId: string },
+  choice: BillingChoice,
+  tax?: { merchant: MerchantRef; taxId: string | null },
+): Promise<ProfileUpdate | null> {
+  return changeApp(appId, async (tx, app, unusable) => {
+    requireOwner(app, ownerId);
+    const saved =
+      tax &&
+      (await updateProfile(tx, unusable, ownProfile(ownerId, tax.merchant), {
+        supplierTaxId: tax.taxId?.trim() || null,
+      }));
+    if (saved === null) {
+      throw new MerchantConflictError(
+        "This Stripe account moved to another developer account meanwhile",
+      );
+    }
+    if (choice.billingMode === "merchant") {
+      const profile = await getAppProfile(appId, app.billing.stripeLivemode, tx);
+      if (
+        unusable.has(appId) ||
+        !profile?.stripeChargesEnabled ||
+        !profile.stripeDetailsSubmitted
+      ) {
+        throw new MerchantConflictError(
+          "The app's Stripe account changed meanwhile. Try again.",
+        );
+      }
+    }
+    if (Object.keys(choice).length > 0) {
+      await tx
+        .update(appBillingConfig)
+        .set({ ...choice, updatedAt: new Date().toISOString() })
+        .where(eq(appBillingConfig.clientId, appId));
+    }
+    return saved ?? null;
   });
-  if (!saved) {
-    throw new MerchantConflictError(
-      "This Stripe account moved to another developer account meanwhile",
-    );
-  }
-  return saved;
 }

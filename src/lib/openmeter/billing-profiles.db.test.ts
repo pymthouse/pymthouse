@@ -160,6 +160,13 @@ test("a live payment after a move to sandbox uses the live merchant's tax id", a
   // Without it, a German seller cannot invoice and PymtHouse sells instead.
   await setLiveTaxId(null);
   await settle();
+  // Nor with the sandbox tax id that older code leaves on the row when it moves
+  // the app to live.
+  await switchMerchantConnectPlane({ clientId: app.clientId, livemode: true });
+  await upsertAppBillingConfig(app.clientId, { supplierTaxId: "DE2" });
+  await settle();
+  await upsertAppBillingConfig(app.clientId, { supplierTaxId: null });
+  await switchMerchantConnectPlane({ clientId: app.clientId, livemode: false });
   // Older code gave the app to a new owner: the account is still the old one's.
   await setLiveTaxId("DE1");
   const nextOwner = await createTestUser();
@@ -176,6 +183,6 @@ test("a live payment after a move to sandbox uses the live merchant's tax id", a
 
   assert.deepEqual(
     stamped.map((metadata) => metadata?.[SETTLEMENT_CHARGE_MODEL_KEY]),
-    ["direct", "destination"],
+    ["direct", "destination", "destination"],
   );
 });

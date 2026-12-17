@@ -1,7 +1,7 @@
 import { getAppOwnerId } from "@/lib/merchant-profiles/owner-profiles";
 import {
   findTaxIdMerchant,
-  saveMerchantTaxId,
+  saveBillingChoice,
 } from "@/lib/merchant-profiles/profile-updates";
 import { pushChangedSupplier } from "@/lib/openmeter/supplier-sync";
 
@@ -12,10 +12,17 @@ export async function setAppSupplierTaxId(input: {
   /** The app's active plane when omitted. */
   livemode?: boolean;
 }): Promise<void> {
+  const ownerId = await getAppOwnerId(input.clientId);
   const merchant = await findTaxIdMerchant(
     input.clientId,
-    await getAppOwnerId(input.clientId),
+    ownerId,
     input.livemode,
   );
-  await pushChangedSupplier(await saveMerchantTaxId(merchant, input.taxId));
+  const changed = await saveBillingChoice({ id: input.clientId, ownerId }, {}, {
+    merchant,
+    taxId: input.taxId,
+  });
+  if (changed) {
+    await pushChangedSupplier(changed);
+  }
 }
