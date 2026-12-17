@@ -898,8 +898,9 @@ test("an app older code gave to a new owner does not use the previous owner's ac
   assert.equal((await getProfileByAccount(account("new")))?.ownerUserId, nextOwner);
 });
 
-test("users cannot be made to pay on an account that is not ready", async (t) => {
+test("users cannot be made to pay on an account that cannot sell to them", async (t) => {
   const { ownerId, one, account } = await seedTwoApps(t);
+  mockStripe(t, GERMAN_SELLER);
   await link(one, account("live"), true);
   const app = { id: one, ownerId };
   const choose = () => saveBillingChoice(app, { billingMode: "merchant" });
@@ -910,6 +911,11 @@ test("users cannot be made to pay on an account that is not ready", async (t) =>
     { accountId: account("live"), livemode: true },
     READY,
   );
+  const live = { accountId: account("live"), livemode: true };
+  await syncSupplierFromStripe(ownerId, live);
+  // A German seller needs a tax id.
+  await assert.rejects(choose(), MerchantConflictError);
+  await setAppSupplierTaxId({ clientId: one, taxId: "DE1" });
   await choose();
   assert.equal((await getAppBillingConfig(one))?.billingMode, "merchant");
 });
