@@ -95,7 +95,10 @@ async function getOwnerRollupInvoiceLinks(input: {
     client: getHostedAdminClient(),
     ...input,
   });
-  const stripeInvoiceId = invoice?.externalInvoicingId?.trim();
+  // While the app's users paid the merchant, the list gave out Stripe's own ids.
+  const stripeInvoiceId = invoice
+    ? invoice.externalInvoicingId?.trim()
+    : input.invoiceId;
   if (!stripeInvoiceId) {
     return null;
   }
@@ -107,13 +110,17 @@ async function getOwnerRollupInvoiceLinks(input: {
       externalUserId: input.externalUserId,
       invoiceId: stripeInvoiceId,
     }),
-    retrievePlatformInvoiceLinks(stripeInvoiceId),
+    // Only OpenMeter says whose a platform invoice is.
+    invoice ? retrievePlatformInvoiceLinks(stripeInvoiceId) : null,
   ]);
   if (merchant.status === "fulfilled" && merchant.value) {
     return merchant.value;
   }
   if (platform.status === "rejected") {
     throw platform.reason;
+  }
+  if (!platform.value && merchant.status === "rejected") {
+    throw merchant.reason;
   }
   return platform.value;
 }

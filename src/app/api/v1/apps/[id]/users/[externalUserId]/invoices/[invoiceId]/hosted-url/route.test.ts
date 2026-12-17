@@ -126,10 +126,19 @@ test("an app that now covers usage still opens invoices its users paid the merch
     "https://invoice.example/in_platform",
   ]);
 
+  // The id the invoice list gave out while the app's users paid the merchant.
+  assert.deepEqual(await open("in_merchant"), [
+    200,
+    "https://invoice.example/in_merchant",
+  ]);
+  // Nothing says this user was billed for it.
+  assert.deepEqual(await open("in_platform"), [404, undefined]);
+
   merchantAccountDown = true;
   assert.deepEqual(await open("om_platform"), [
     200,
     "https://invoice.example/in_platform",
   ]);
   assert.deepEqual(await open("om_merchant"), [503, undefined]);
+  assert.deepEqual(await open("in_merchant"), [503, undefined]);
 });
