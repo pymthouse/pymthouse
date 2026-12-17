@@ -223,9 +223,7 @@ export async function setAppSupplierTaxId(input: {
 }): Promise<void> {
   const taxId = input.taxId?.trim() || null;
   const saved = await saveAppTaxId(input.clientId, taxId, input.livemode);
-  if (saved) {
-    await pushSupplier(saved.appIds, saved.profile.livemode);
-  }
+  await pushSupplier(saved.appIds, saved.profile.livemode);
 }
 
 /** Prefer direct when supplier is complete; otherwise destination (platform MoR). */

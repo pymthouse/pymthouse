@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import type { TestContext } from "node:test";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 
 import { db } from "@/db/index";
 import {
@@ -401,7 +401,7 @@ test("an account older code connected again brings what Stripe says now", async 
     stripeConnectedAccountId: account("live"),
     stripeChargesEnabled: false,
     supplierName: "New Name GmbH",
-    supplierSyncedAt: "2026-12-16T00:00:00.000Z",
+    supplierSyncedAt: new Date().toISOString(),
   });
 
   await setAppSupplierTaxId({ clientId: one, taxId: "DE1" });
@@ -436,7 +436,7 @@ test("an account older code put in another's place does not get its seller", asy
   assert.equal((await getProfileByAccount(account("first")))?.supplierCountry, "DE");
 });
 
-test("a tax id typed after older code switched plane belongs to the new plane", async (t) => {
+test("a tax id older code left on the row after a plane switch reaches neither plane", async (t) => {
   const { one, account } = await seedTwoApps(t);
   mockStripe(t, GERMAN_SELLER);
   await link(one, account("live"), true);
@@ -448,16 +448,17 @@ test("a tax id typed after older code switched plane belongs to the new plane", 
     stripeLivemode: true,
     stripeConnectedAccountId: account("live"),
     supplierSyncedAt: null,
+    // Nobody can tell if it was typed before the switch or after.
+    supplierTaxId: "DE-WHOSE",
   });
-  await upsertAppBillingConfig(one, { supplierTaxId: "DE-NEW" });
   await syncConnectedAccountFlags(one, account("live"), true);
 
-  assert.equal((await getProfileByAccount(account("live")))?.supplierTaxId, "DE-NEW");
+  assert.equal((await getProfileByAccount(account("live")))?.supplierTaxId, "DE-LIVE");
   assert.equal((await getProfileByAccount(account("sandbox")))?.supplierTaxId, "DE-TEST");
-  assert.equal((await getAppBillingConfig(one))?.supplierTaxId, "DE-NEW");
+  assert.equal((await getAppBillingConfig(one))?.supplierTaxId, "DE-LIVE");
 });
 
-test("a tax id typed after older code disconnected waits for the next account", async (t) => {
+test("a tax id older code left on the row after a disconnect does not reach the next account", async (t) => {
   const { one, account } = await seedTwoApps(t);
   mockStripe(t, GERMAN_SELLER);
   await link(one, account("first"), true);
@@ -467,12 +468,12 @@ test("a tax id typed after older code disconnected waits for the next account", 
     .where(eq(appStripeConnectAccounts.clientId, one));
   await upsertAppBillingConfig(one, {
     stripeConnectedAccountId: null,
-    supplierTaxId: "DE-NEXT",
+    supplierTaxId: "DE-WHOSE",
   });
 
   await link(one, account("second"), true);
 
-  assert.equal((await getProfileByAccount(account("second")))?.supplierTaxId, "DE-NEXT");
+  assert.equal((await getProfileByAccount(account("second")))?.supplierTaxId, null);
   assert.equal((await getProfileByAccount(account("first")))?.supplierTaxId, "DE-FIRST");
 });
 
@@ -600,8 +601,7 @@ test("a tax id meant for one plane never lands on the other", async (t) => {
   await setAppSupplierTaxId({ clientId: one, taxId: "DE-LIVE" });
   const forSandbox = { clientId: one, taxId: "DE-TEST", livemode: false };
 
-  // The app was moved to live before the sandbox tax id was saved.
-  await assert.rejects(setAppSupplierTaxId(forSandbox), /other Stripe mode/);
+  await assert.rejects(setAppSupplierTaxId(forSandbox), /Connect a sandbox/);
   await link(one, account("sandbox"), false);
   await link(one, account("live"), true);
   await setAppSupplierTaxId(forSandbox);
@@ -853,12 +853,17 @@ test("an app cannot use another owner's account, and keeps its own", async (t) =
   assert.equal((await getAppMerchantAccount(one))?.livemode, true);
 });
 
-test("a tax id belongs to the merchant, and waits for one when there is none", async (t) => {
+test("a tax id belongs to the merchant, and is refused when there is none", async (t) => {
   const { one, two, account } = await seedTwoApps(t);
-  await setAppSupplierTaxId({ clientId: one, taxId: " DE1 " });
-  assert.equal((await getAppBillingConfig(one))?.supplierTaxId, "DE1");
+  const save = () => setAppSupplierTaxId({ clientId: one, taxId: " DE1 " });
+  await link(one, account("sandbox"), false);
+  await switchMerchantConnectPlane({ clientId: one, livemode: true });
+  // Kept, it could reach another merchant: the app can move before it connects.
+  await assert.rejects(save(), /Connect a live Stripe account/);
+  assert.equal((await getAppBillingConfig(one))?.supplierTaxId, null);
 
   await link(one, account("live"), true);
+  await save();
   await link(two, account("live"), true);
   assert.equal((await getAppBillingConfig(two))?.supplierTaxId, "DE1");
 
@@ -866,17 +871,97 @@ test("a tax id belongs to the merchant, and waits for one when there is none", a
   assert.equal((await getAppBillingConfig(one))?.supplierTaxId, "DE2");
 });
 
-test("a tax id waiting for a live account does not go to the sandbox one", async (t) => {
+test("spaces around the account id on an app's link are removed, and its tax id saved", async (t) => {
+  const { one, account } = await seedTwoApps(t);
+  await link(one, account("live"), true);
+  await link(one, account("sandbox"), false);
+  // Migration 0067 trims the id on the profile, not on a parked link.
+  await db
+    .update(appStripeConnectAccounts)
+    .set({ stripeConnectedAccountId: ` ${account("live")} ` })
+    .where(
+      and(
+        eq(appStripeConnectAccounts.clientId, one),
+        eq(appStripeConnectAccounts.livemode, true),
+      ),
+    );
+
+  await setAppSupplierTaxId({ clientId: one, taxId: "DE1", livemode: true });
+
+  assert.equal((await getProfileByAccount(account("live")))?.supplierTaxId, "DE1");
+  const parked = await getMerchantConnectPlane(one, true);
+  assert.equal(parked?.stripeConnectedAccountId, account("live"));
+});
+
+test("a tax id older code changed on an account it connected again is kept", async (t) => {
   const { one, account } = await seedTwoApps(t);
   mockStripe(t, GERMAN_SELLER);
-  await link(one, account("sandbox"), false);
-  await switchMerchantConnectPlane({ clientId: one, livemode: true });
-  await setAppSupplierTaxId({ clientId: one, taxId: "DE-LIVE" });
-
   await link(one, account("live"), true);
+  for (const supplierTaxId of ["DE1", "DE2", null]) {
+    await db
+      .delete(appStripeConnectAccounts)
+      .where(eq(appStripeConnectAccounts.clientId, one));
+    await upsertAppBillingConfig(one, { supplierTaxId });
 
-  assert.equal((await getProfileByAccount(account("live")))?.supplierTaxId, "DE-LIVE");
-  assert.equal((await getProfileByAccount(account("sandbox")))?.supplierTaxId, null);
+    await syncConnectedAccountFlags(one, account("live"), true);
+
+    const profile = await getProfileByAccount(account("live"));
+    assert.equal(profile?.supplierTaxId, supplierTaxId);
+  }
+});
+
+test("a seller older code read before it changed the account does not reach the new one", async (t) => {
+  const { one, account } = await seedTwoApps(t);
+  await link(one, account("first"), true);
+  await db
+    .delete(appStripeConnectAccounts)
+    .where(eq(appStripeConnectAccounts.clientId, one));
+  await upsertAppBillingConfig(one, {
+    stripeConnectedAccountId: account("second"),
+    supplierName: "First GmbH",
+    supplierSyncedAt: new Date().toISOString(),
+  });
+
+  await saveAccountFlags(
+    await getAppOwnerId(one),
+    { accountId: account("second"), livemode: true },
+    READY,
+  );
+
+  assert.equal((await getProfileByAccount(account("second")))?.supplierName, null);
+  assert.equal((await getAppBillingConfig(one))?.supplierName, null);
+  assert.equal((await getAppBillingConfig(one))?.stripeChargesEnabled, true);
+});
+
+test("the last seller older code read wins, whole, whichever row changed last", async (t) => {
+  const { ownerId, one, two, account } = await seedTwoApps(t);
+  mockStripe(t, GERMAN_SELLER);
+  await link(one, account("live"), true);
+  await link(two, account("live"), true);
+  await syncConnectedAccountFlags(one, account("live"), true);
+  const [earlier, later] = [1, 2].map((hours) =>
+    new Date(Date.now() + hours * 3_600_000).toISOString(),
+  );
+
+  // The merchant moved to Paris and back; `one` only saw the first move.
+  await upsertAppBillingConfig(two, { supplierSyncedAt: later });
+  await upsertAppBillingConfig(one, {
+    supplierName: "Acme SARL",
+    supplierAddressCity: "Paris",
+    supplierSyncedAt: earlier,
+  });
+  await saveAccountFlags(
+    ownerId,
+    { accountId: account("live"), livemode: true },
+    READY,
+  );
+
+  for (const appId of [one, two]) {
+    const config = await getAppBillingConfig(appId);
+    assert.equal(config?.supplierName, "Acme GmbH");
+    assert.equal(config?.supplierAddressCity, "Berlin");
+    assert.equal(config?.supplierSyncedAt, later);
+  }
 });
 
 test("a tax id older code saved, or typed before joining a merchant, is kept", async (t) => {
@@ -885,8 +970,8 @@ test("a tax id older code saved, or typed before joining a merchant, is kept", a
   const live = { accountId: account("live"), ...READY, expectedLivemode: true };
   await link(one, live.accountId, true);
 
-  // Typed on an app with no account, which then joins a merchant without one.
-  await setAppSupplierTaxId({ clientId: two, taxId: "DE1" });
+  // Older code takes one before the app's first account.
+  await upsertAppBillingConfig(two, { supplierTaxId: "DE1" });
   await link(two, live.accountId, true);
   assert.equal((await getAppBillingConfig(one))?.supplierTaxId, "DE1");
 
