@@ -1,7 +1,7 @@
 /**
  * The Stripe connected account an app collects on, per Stripe plane, and whether it can take payments.
  */
-import { and, eq, ne, sql } from "drizzle-orm";
+import { and, eq, ne, or, sql } from "drizzle-orm";
 import { db, type Db } from "@/db/index";
 import {
   appBillingConfig,
@@ -52,8 +52,9 @@ function merchantAccountFromRow(
 }
 
 /**
- * The row's account, or null when it is another owner's: older code can give an
- * app to a new owner and leave the previous owner's account on it.
+ * The row's account, or null when its profile is another owner's or for the other
+ * plane: older code can give an app to a new owner and leave the previous owner's
+ * account on it.
  */
 async function ownAccount(
   appId: string,
@@ -63,18 +64,21 @@ async function ownAccount(
   if (!account) {
     return null;
   }
-  const [another] = await db
+  const [unusable] = await db
     .select({ id: merchantProfiles.id })
     .from(merchantProfiles)
-    .innerJoin(developerApps, ne(developerApps.ownerId, merchantProfiles.ownerUserId))
+    .innerJoin(developerApps, eq(developerApps.id, appId))
     .where(
       and(
-        eq(developerApps.id, appId),
         eq(merchantProfiles.stripeConnectedAccountId, account.accountId),
+        or(
+          ne(merchantProfiles.ownerUserId, developerApps.ownerId),
+          ne(merchantProfiles.livemode, account.livemode),
+        ),
       ),
     )
     .limit(1);
-  return another ? null : account;
+  return unusable ? null : account;
 }
 
 async function readActivePlane(

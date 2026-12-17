@@ -410,11 +410,11 @@ async function stampMerchantSettlementMetadata(input: {
   let accountIdentity: Awaited<
     ReturnType<typeof fetchConnectedAccountIdentity>
   > | null | undefined;
-  let supplierTaxId = input.config.supplierTaxId;
+  // Not from `config`: that has the active merchant's, or the one older code left
+  // there when it switched plane.
+  const profile = await getProfileByAccount(input.accountId);
+  const supplierTaxId = profile?.supplierTaxId ?? null;
   if (input.parked) {
-    // `config` has the active merchant's tax id.
-    const profile = await getProfileByAccount(input.accountId);
-    supplierTaxId = profile?.supplierTaxId ?? null;
     try {
       accountIdentity = await fetchConnectedAccountIdentity(
         input.accountId,

@@ -12,7 +12,6 @@ import {
 import {
   getAppBillingConfig,
   updateAppBillingProfileSettings,
-  upsertAppBillingConfig,
 } from "@/lib/openmeter/billing-profiles";
 import {
   parseInvoiceLeadUsdMicrosInput,
@@ -33,9 +32,10 @@ import {
 import { MerchantConflictError } from "@/lib/merchant-profiles/app-link";
 import { getAppOwnerId } from "@/lib/merchant-profiles/owner-profiles";
 import {
+  type BillingChoice,
   findTaxIdMerchant,
   type MerchantRef,
-  saveMerchantTaxId,
+  saveBillingChoice,
 } from "@/lib/merchant-profiles/profile-updates";
 import { sanitizeForLog } from "@/lib/sanitize-for-log";
 import type {
@@ -497,7 +497,7 @@ async function checkBillingPatch(
 }
 
 async function persistBillingPatch(
-  appId: string,
+  app: { id: string; ownerId: string },
   fields: BillingPatchFields,
   taxIdMerchant: MerchantRef | null,
 ): Promise<{
@@ -514,11 +514,6 @@ async function persistBillingPatch(
     supplierTaxId,
     stripeLivemode,
   } = fields;
-  // First, as it is refused when the merchant has a new owner by now.
-  const savedTaxId =
-    taxIdMerchant && supplierTaxId !== undefined
-      ? await saveMerchantTaxId(taxIdMerchant, supplierTaxId)
-      : null;
   // Persist OpenMeter profile settings before Neon billingMode/endUserCap so
   // a failed OM write cannot leave the app on a new revenue plane.
   const updated =
@@ -527,7 +522,7 @@ async function persistBillingPatch(
     softNegativeUsdMicros !== undefined ||
     applicationFeeBps !== undefined
       ? await updateAppBillingProfileSettings({
-          clientId: appId,
+          clientId: app.id,
           progressiveBilling,
           invoiceLeadUsdMicros,
           softNegativeUsdMicros,
@@ -535,30 +530,35 @@ async function persistBillingPatch(
         })
       : {};
 
-  if (savedTaxId) {
-    const { pushChangedSupplier } = await import(
-      "@/lib/openmeter/supplier-sync"
-    );
-    await pushChangedSupplier(savedTaxId);
+  const choice: BillingChoice = {
+    ...(billingMode === undefined ? {} : { billingMode }),
+    ...(endUserCap === undefined ? {} : { endUserCap }),
+  };
+  const sharedProfileId =
+    process.env.OPENMETER_MERCHANT_BILLING_PROFILE_ID?.trim();
+  if (billingMode === "merchant" && sharedProfileId) {
+    choice.openmeterMerchantBillingProfileId = sharedProfileId;
   }
+  const tax =
+    taxIdMerchant && supplierTaxId !== undefined
+      ? { merchant: taxIdMerchant, taxId: supplierTaxId }
+      : undefined;
+  const changedMerchant =
+    tax || Object.keys(choice).length > 0
+      ? await saveBillingChoice(app, choice, tax)
+      : null;
 
   const planeSwitch =
     stripeLivemode === undefined
       ? null
-      : await persistStripeLivemodePatch(appId, stripeLivemode);
+      : await persistStripeLivemodePatch(app.id, stripeLivemode);
 
-  if (billingMode !== undefined || endUserCap !== undefined) {
-    const merchantProfileId =
-      billingMode === "merchant"
-        ? process.env.OPENMETER_MERCHANT_BILLING_PROFILE_ID?.trim() || null
-        : null;
-    await upsertAppBillingConfig(appId, {
-      ...(billingMode !== undefined ? { billingMode } : {}),
-      ...(endUserCap !== undefined ? { endUserCap } : {}),
-      ...(merchantProfileId
-        ? { openmeterMerchantBillingProfileId: merchantProfileId }
-        : {}),
-    });
+  // Last: the app can change owner while OpenMeter answers.
+  if (changedMerchant) {
+    const { pushChangedSupplier } = await import(
+      "@/lib/openmeter/supplier-sync"
+    );
+    await pushChangedSupplier(changedMerchant);
   }
   return { updated, planeSwitch };
 }
@@ -634,7 +634,7 @@ export async function PATCH(
       return rejected;
     }
     const { updated, planeSwitch } = await persistBillingPatch(
-      access.auth.app.id,
+      access.auth.app,
       fields,
       taxIdMerchant,
     );

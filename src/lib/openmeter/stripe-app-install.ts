@@ -514,7 +514,12 @@ export async function getStripeConnectStatus(clientId: string) {
       live: connectPlanePayload(livePlane),
       sandbox: connectPlanePayload(sandboxPlane),
     },
-    // Without an account of its own, the app can still hold a previous owner's.
-    ...supplierStatusPayload((account && config) ?? {}),
+    // The row can hold a previous owner's seller, also when the app got an account
+    // of its own after the row was read.
+    ...supplierStatusPayload(
+      config && account?.accountId === config.stripeConnectedAccountId?.trim()
+        ? config
+        : {},
+    ),
   };
 }
