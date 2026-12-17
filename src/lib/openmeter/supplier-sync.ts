@@ -7,7 +7,8 @@
  */
 import { getHostedAdminClient } from "./admin-client";
 import {
-  saveAppTaxId,
+  type MerchantRef,
+  saveMerchantTaxId,
   saveStripeSupplier,
 } from "@/lib/merchant-profiles/profile-updates";
 import type { StripeAccountRef } from "@/lib/merchant-profiles/profiles";
@@ -216,24 +217,13 @@ export async function syncSupplierFromStripe(
   return "synced";
 }
 
-/**
- * Store the tax id the developer typed (see `saveAppTaxId`) and push it for
- * every app selling as that merchant.
- */
-export async function setAppSupplierTaxId(input: {
-  clientId: string;
-  taxId: string | null;
-  /** The app's active plane when omitted. */
-  livemode?: boolean;
-}): Promise<void> {
-  const taxId = input.taxId?.trim() || null;
-  const saved = await saveAppTaxId(input.clientId, taxId, input.livemode);
-  if (saved) {
-    await pushSupplier(saved.appIds, {
-      accountId: saved.profile.stripeConnectedAccountId,
-      livemode: saved.profile.livemode,
-    });
-  }
+/** Store the tax id the developer typed and push it for every app selling as that merchant. */
+export async function setSupplierTaxId(
+  merchant: MerchantRef,
+  taxId: string | null,
+): Promise<void> {
+  const saved = await saveMerchantTaxId(merchant, taxId?.trim() || null);
+  await pushSupplier(saved.appIds, merchant);
 }
 
 /** Prefer direct when supplier is complete; otherwise destination (platform MoR). */

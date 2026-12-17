@@ -152,20 +152,18 @@ export class NoMerchantAccountError extends Error {
   readonly status = 409;
 }
 
+/** A merchant profile by its owner and account, which a later change can name. */
+export type MerchantRef = StripeAccountRef & { ownerId: string };
+
 /**
- * Run `change` on the profile a tax id for the app belongs to: its merchant on
- * that plane (the active one when omitted). Throws `NoMerchantAccountError` when
- * it has none there: a tax id belongs to a merchant, so it cannot wait for one.
+ * The merchant a tax id for the app belongs to: its own on that plane (the active
+ * one when omitted). Throws `NoMerchantAccountError` when it has none there: a tax
+ * id belongs to a merchant, so it cannot wait for one.
  */
-async function withTaxIdProfile<T>(
+export async function findTaxIdMerchant(
   appId: string,
-  livemode: boolean | undefined,
-  change: (
-    tx: ConnectDb,
-    profile: MerchantProfile,
-    unusable: ReadonlySet<string>,
-  ) => Promise<T>,
-): Promise<T> {
+  livemode?: boolean,
+): Promise<MerchantRef> {
   return changeApp(appId, async (tx, app, unusable) => {
     const plane = livemode ?? app.billing.stripeLivemode;
     if (app.billing.stripeLivemode === plane && unusable.has(appId)) {
@@ -179,27 +177,29 @@ async function withTaxIdProfile<T>(
         `Connect a ${plane ? "live" : "sandbox"} Stripe account before saving a tax id`,
       );
     }
-    return change(tx, profile, unusable);
+    return {
+      ownerId: app.ownerId,
+      accountId: profile.stripeConnectedAccountId,
+      livemode: plane,
+    };
   });
 }
 
-/** Throw if `saveAppTaxId` would refuse, to find out before changing anything else. */
-export async function checkAppTakesTaxId(
-  appId: string,
-  livemode?: boolean,
-): Promise<void> {
-  await withTaxIdProfile(appId, livemode, async () => undefined);
-}
-
-/** Store the tax id the developer typed, for every app on that merchant. */
-export async function saveAppTaxId(
-  appId: string,
+/**
+ * Store the tax id the developer typed, for every app on the merchant. It is for
+ * that merchant even if the app has moved to another one since.
+ */
+export async function saveMerchantTaxId(
+  merchant: MerchantRef,
   taxId: string | null,
-  livemode?: boolean,
-): Promise<ProfileUpdate | null> {
-  return withTaxIdProfile(appId, livemode, (tx, profile, unusable) =>
-    updateProfile(tx, unusable, eq(merchantProfiles.id, profile.id), {
-      supplierTaxId: taxId,
-    }),
-  );
+): Promise<ProfileUpdate> {
+  const saved = await updateAccountProfile(merchant.ownerId, merchant, {
+    supplierTaxId: taxId,
+  });
+  if (!saved) {
+    throw new NoMerchantAccountError(
+      "This Stripe account moved to another developer account meanwhile",
+    );
+  }
+  return saved;
 }

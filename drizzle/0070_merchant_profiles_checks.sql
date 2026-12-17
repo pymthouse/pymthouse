@@ -1,4 +1,4 @@
--- Two checks 0067 should have made itself; staging had already applied it. They only look at profiles 0067
+-- What 0067 should have done itself; staging had already applied it. The first two statements only look at profiles 0067
 -- created in this same transaction (Drizzle runs all pending migrations in one), which carry its now(). On a
 -- database that already had profiles they do nothing.
 --
@@ -29,6 +29,10 @@ WHERE p."created_at" = to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:S
     JOIN "app_billing_config" c ON c."client_id" = l."client_id"
     WHERE l."merchant_profile_id" = p."id" AND btrim(c."stripe_connected_account_id") <> ''
   );
+--> statement-breakpoint
+-- 0067 trimmed account ids on the profiles, but not on the links of parked accounts.
+UPDATE "app_stripe_connect_accounts" SET "stripe_connected_account_id" = btrim("stripe_connected_account_id")
+WHERE "stripe_connected_account_id" <> btrim("stripe_connected_account_id");
 --> statement-breakpoint
 -- 0069 added this to tell whose tax id and seller older code left on the row. Those are no longer taken in.
 ALTER TABLE "app_billing_config" DROP COLUMN IF EXISTS "copied_from_profile_id";

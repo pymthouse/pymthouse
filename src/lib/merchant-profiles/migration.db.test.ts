@@ -117,6 +117,7 @@ async function links(sql: Sql) {
       SELECT l.client_id AS app, l.livemode, p.stripe_connected_account_id AS account
       FROM app_stripe_connect_accounts l
       JOIN merchant_profiles p ON p.id = l.merchant_profile_id AND p.livemode = l.livemode
+        AND p.stripe_connected_account_id = l.stripe_connected_account_id
       ORDER BY l.client_id, l.livemode`),
   ].map((row) => ({ ...row }));
 }
@@ -126,7 +127,7 @@ test("0067 gives every account one profile and every app a link for each plane i
   // An onboarding that never finished is only on the billing row.
   await addApp(sql, "active_only", "ann", { account: " acct_active ", livemode: false });
   await addApp(sql, "parked_only", "ann", { account: null, livemode: true });
-  await park(sql, "parked_only", "acct_parked", false);
+  await park(sql, "parked_only", " acct_parked ", false);
   await addApp(sql, "both", "bob", {
     account: "acct_both_live",
     livemode: true,
