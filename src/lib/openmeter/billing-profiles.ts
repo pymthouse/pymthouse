@@ -687,6 +687,29 @@ export async function applyTenantBillingProfileToCustomer(input: {
  * Persist progressive-billing / overage settings and sync progressiveBilling
  * to the OpenMeter tenant billing profile when connected.
  */
+/**
+ * Tell OpenMeter whether the app bills progressively, if that changes. Store it
+ * afterwards, with `updateAppBillingProfileSettings`.
+ */
+export async function syncAppProgressiveBilling(
+  clientId: string,
+  progressiveBilling: boolean,
+): Promise<void> {
+  const config = await getAppBillingConfig(clientId);
+  const profileId = config?.openmeterBillingProfileId?.trim();
+  if (
+    !profileId ||
+    !isAppBillingReady(config) ||
+    config?.progressiveBilling === progressiveBilling
+  ) {
+    return;
+  }
+  await syncProgressiveBillingToOpenMeterProfile({
+    profileId,
+    progressiveBilling,
+  });
+}
+
 export async function updateAppBillingProfileSettings(input: {
   clientId: string;
   progressiveBilling?: boolean;
@@ -720,20 +743,6 @@ export async function updateAppBillingProfileSettings(input: {
       : existing.softNegativeUsdMicros;
   const applicationFeeBps =
     input.applicationFeeBps ?? existing.applicationFeeBps ?? 0;
-
-  const progressiveChanged =
-    input.progressiveBilling !== undefined &&
-    input.progressiveBilling !== existing.progressiveBilling;
-
-  if (progressiveChanged && isAppBillingReady(existing)) {
-    const profileId = existing.openmeterBillingProfileId?.trim();
-    if (profileId) {
-      await syncProgressiveBillingToOpenMeterProfile({
-        profileId,
-        progressiveBilling,
-      });
-    }
-  }
 
   await upsertAppBillingConfig(input.clientId, {
     progressiveBilling,
