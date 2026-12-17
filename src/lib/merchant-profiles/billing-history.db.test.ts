@@ -2,11 +2,17 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import type { TestContext } from "node:test";
 
+import { eq } from "drizzle-orm";
+
+import { db } from "@/db/index";
+import { developerApps } from "@/db/schema";
 import { calendarMonthBoundsUtc } from "@/lib/billing-utils";
 import { upsertAppBillingConfig } from "@/lib/openmeter/billing-profiles";
 import { test } from "@/test-utils/db-guard";
 import {
   cleanupTestApp,
+  createTestUser,
+  deleteTestUser,
   seedDeveloperAppWithClient,
 } from "@/test-utils/fixtures";
 import {
@@ -16,6 +22,7 @@ import {
 } from "./billing-history";
 import { disconnectActiveMerchantAccount, linkAppToAccount } from "./app-link";
 import { upsertAppUserStripeCustomer } from "./customers";
+import { getAppOwnerId } from "./owner-profiles";
 import { switchMerchantConnectPlane } from "./plane-switch";
 
 const SANDBOX_KEY = "sk_test_billing_history";
@@ -335,6 +342,27 @@ test("losing access to the current account is an error, not a missing invoice", 
 
   await assert.rejects(link("in_second"), /403/);
   assert.equal(await link("in_first"), "https://invoice.example/first");
+});
+
+test("a previous owner's account that revoked our access does not hide the other invoices", async (t) => {
+  const { user, ids, link } = await seedReplacedAccount(t, { second: 403 });
+  const owner = await getAppOwnerId(user.clientId);
+  const nextOwner = await createTestUser();
+  // What older code does: the account stays on the app.
+  const setOwner = (ownerId: string) =>
+    db
+      .update(developerApps)
+      .set({ ownerId })
+      .where(eq(developerApps.id, user.clientId));
+  await setOwner(nextOwner);
+
+  try {
+    assert.deepEqual(await ids(), ["in_first"]);
+    assert.equal(await link("in_second"), null);
+  } finally {
+    await setOwner(owner);
+    await deleteTestUser(nextOwner);
+  }
 });
 
 test("an account Stripe restricted still shows its invoices", async (t) => {

@@ -14,6 +14,7 @@ import {
   resolveOpenMeterBillingIdentity,
 } from "@/lib/openmeter/billing-identity";
 import { createConnectedCustomer } from "@/lib/stripe/connect-accounts";
+import { getAppMerchantAccount } from "./account";
 
 /**
  * OpenMeter customer stamped on `app_user_stripe_customers`.
@@ -173,7 +174,6 @@ export async function listAppUserStripeAccounts(input: {
       accountId: appUserStripeCustomers.stripeConnectedAccountId,
       stripeCustomerId: appUserStripeCustomers.stripeCustomerId,
       livemode: appBillingConfig.stripeLivemode,
-      currentAccountId: appBillingConfig.stripeConnectedAccountId,
     })
     .from(appUserStripeCustomers)
     .innerJoin(
@@ -197,9 +197,10 @@ export async function listAppUserStripeAccounts(input: {
         ),
       ),
     );
-  return rows.map(({ currentAccountId, ...row }) => ({
+  const current = await getAppMerchantAccount(input.clientId);
+  return rows.map((row) => ({
     ...row,
-    current: row.accountId === currentAccountId?.trim(),
+    current: row.accountId === current?.accountId,
   }));
 }
 
