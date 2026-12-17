@@ -54,6 +54,10 @@ import {
   syncSupplierFromStripe,
 } from "@/lib/openmeter/supplier-sync";
 import { getStripeConnectStatus } from "@/lib/openmeter/stripe-app-install";
+import {
+  merchantActiveConnectedAccountMatches,
+  merchantTopUpAccountMatches,
+} from "@/lib/stripe/topup-ownership";
 import { test } from "@/test-utils/db-guard";
 import {
   cleanupTestApp,
@@ -912,11 +916,13 @@ test("an app older code gave to a new owner does not use the previous owner's ac
       });
     }
     assert.equal(await getAppMerchantAccount(one, true), null);
-    // But a payment made on it before is still credited.
+    // The webhook can settle an earlier payment, but cannot restore a card.
     assert.deepEqual(
       await resolveMerchantConnectAccountPlane(one, live.accountId),
       { livemode: true },
     );
+    assert.equal(await merchantTopUpAccountMatches(one, live.accountId), true);
+    assert.equal(await merchantActiveConnectedAccountMatches(one, live.accountId), false);
   }
   // Older code only keeps an active account on the billing row.
   await db
@@ -957,6 +963,9 @@ test("an app older code gave to a new owner does not use the previous owner's ac
   assert.equal(connected.accountId, account("new"));
   assert.equal((await getAppMerchantAccount(one))?.accountId, account("new"));
   assert.equal((await getProfileByAccount(account("new")))?.ownerUserId, nextOwner);
+  assert.equal(await merchantActiveConnectedAccountMatches(one, live.accountId), false);
+  assert.equal(await merchantActiveConnectedAccountMatches(one, connected.accountId), true);
+  assert.equal(await merchantTopUpAccountMatches(one, connected.accountId), true);
 });
 
 test("a late Stripe response cannot overwrite a concurrent Connect", async (t) => {

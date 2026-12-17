@@ -215,8 +215,9 @@ export async function appLivemodeMatchesWebhookPlane(
 /**
  * Which Stripe plane (active or parked) owns this Connected Account for the
  * app, if any. Used so plane-switch does not drop in-flight Connect settlements.
- * Also finds an account that is another owner's by now: a payment made on it
- * through this app must still be credited.
+ * A previous owner's account can match for settlement while still recorded.
+ * Replacing it in the same mode loses that association. See the rollback
+ * guidance in docs/adr-owner-vs-app-billing.md.
  */
 export async function resolveMerchantConnectAccountPlane(
   clientId: string,

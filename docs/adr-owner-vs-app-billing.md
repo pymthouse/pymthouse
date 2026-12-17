@@ -116,6 +116,28 @@ move out of owner-editable configuration entirely.
    *(Amended 2026-12-15: this first read "one Stripe connected account per
    owner".)*
 
+### Rolling back while Connect payments are in flight
+
+During the compatibility release, pause app transfers and Stripe account
+changes while a version from before merchant profiles can still write to the
+database. If that version has already transferred an app, wait until every
+pending payment on the previous account has settled and its credit has been
+verified before connecting a replacement in the same Stripe mode.
+
+A live-to-sandbox switch keeps the live account available for settlement. A
+replacement **in the same mode** overwrites that mode's only link. If a
+successful payment arrives late, retrying its webhook cannot recover the
+previous account ID. Match the Stripe payment ID, account, mode, app, end user
+and amount against the credit ledger. Reconcile any missing credit manually
+after checking that it has not already been granted. Never relink the previous
+owner's account to recover a payment.
+
+This is a known limit of the one-link-per-mode model. A separate change is
+needed to retain the account and mode for each payment independently of the
+app's current links. Only settlement may use that history. New charges,
+payment-method restoration and account access still require the current
+owner's active account.
+
 ### Usage reads follow customer id
 
 **OpenMeter must be able to charge without consulting PymtHouse.** Its billing
