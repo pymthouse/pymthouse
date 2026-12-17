@@ -138,6 +138,7 @@ test("a live payment after a move to sandbox uses the live merchant's tax id", a
   for (const livemode of [false, true]) {
     await linkAppToAccount({
       appId: app.clientId,
+      ownerId: app.userId,
       accountId: `acct_test_${livemode}_${suffix}`,
       livemode,
       onboardingMethod: "account_link",

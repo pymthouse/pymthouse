@@ -9,10 +9,7 @@ import {
   getAuthorizedProviderApp,
   merchantBillingForbiddenResponse,
 } from "@/lib/provider-apps";
-import {
-  getAppBillingConfig,
-  updateAppBillingProfileSettings,
-} from "@/lib/openmeter/billing-profiles";
+import { getAppBillingConfig } from "@/lib/openmeter/billing-profiles";
 import {
   parseInvoiceLeadUsdMicrosInput,
   parseProgressiveBillingInput,
@@ -30,33 +27,15 @@ import {
   type MerchantAccount,
 } from "@/lib/merchant-profiles/account";
 import { MerchantConflictError } from "@/lib/merchant-profiles/app-link";
-import { getAppOwnerId } from "@/lib/merchant-profiles/owner-profiles";
 import {
-  type BillingChoice,
+  type BillingPatchFields,
   findTaxIdMerchant,
-  type MerchantRef,
+  type ProfileUpdate,
   saveBillingChoice,
 } from "@/lib/merchant-profiles/profile-updates";
 import { sanitizeForLog } from "@/lib/sanitize-for-log";
-import type {
-  MerchantConnectPlaneSwitch,
-} from "@/lib/merchant-profiles/plane-switch";
-
-type BillingPatchFields = {
-  progressiveBilling?: boolean;
-  invoiceLeadUsdMicros?: string | null;
-  softNegativeUsdMicros?: string | null;
-  applicationFeeBps?: number;
-  billingMode?: "owner_rollup" | "merchant";
-  endUserCap?: number;
-  supplierTaxId?: string | null;
-  /**
-   * Active Merchant Connect plane (live vs sandbox). Switching parks the
-   * plane being left and restores the target — see switchMerchantConnectPlane.
-   * Must not be sent in the same PATCH as billingMode.
-   */
-  stripeLivemode?: boolean;
-};
+import type { StripeAccountRef } from "@/lib/merchant-profiles/profiles";
+import { refreshAfterPlaneSwitch } from "@/lib/merchant-profiles/plane-switch";
 
 type ParseResult =
   | { ok: true; fields: BillingPatchFields }
@@ -170,32 +149,43 @@ function merchantNotReadyResponse(): NextResponse {
   );
 }
 
-/** The refusal when the app cannot switch to merchant mode now, or null. */
-async function rejectIfMerchantModeNotReady(
-  appId: string,
+/** Keep the exact account checked here so the write can detect a later switch. */
+async function checkBillingPatch(
+  { id: appId, ownerId }: { id: string; ownerId: string },
   fields: BillingPatchFields,
-  taxIdMerchant: MerchantRef | null,
-): Promise<NextResponse | null> {
+): Promise<StripeAccountRef | NextResponse | null> {
+  const taxMerchant =
+    fields.supplierTaxId === undefined
+      ? null
+      : await findTaxIdMerchant(appId, ownerId, fields.stripeLivemode);
+  if (fields.billingMode !== "merchant") {
+    return taxMerchant;
+  }
   const account = await getAppMerchantAccount(appId);
   if (!isMerchantAccountReady(account)) {
     return merchantNotReadyResponse();
   }
-  // Self-heal: Connect may be ready before webhook/status synced supplier
-  // country/name into Neon. Refresh from Stripe before gating.
-  await refreshSupplierFromStripe(await getAppOwnerId(appId), account);
-  // Meanwhile the app can have switched plane or disconnected, and the refresh
-  // takes in what older code knew about the account.
+  // Connect may be ready before the webhook has supplied the invoice details.
+  await refreshSupplierFromStripe(ownerId, account);
   const current = await getAppMerchantAccount(appId);
-  if (current?.accountId !== (taxIdMerchant ?? account).accountId) {
-    return NextResponse.json(
-      { error: "The app's Stripe account changed meanwhile. Try again." },
-      { status: 409 },
+  const expected = taxMerchant ?? account;
+  if (
+    current?.accountId !== expected.accountId ||
+    current.livemode !== expected.livemode
+  ) {
+    throw new MerchantConflictError(
+      "The app's Stripe account changed meanwhile. Try again.",
     );
   }
   if (!isMerchantAccountReady(current)) {
     return merchantNotReadyResponse();
   }
-  return rejectIfSupplierIncomplete(await getAppBillingConfig(appId), fields);
+  return (
+    (await rejectIfSupplierIncomplete(
+      await getAppBillingConfig(appId),
+      fields,
+    )) ?? expected
+  );
 }
 
 function applyBillingModeField(
@@ -373,15 +363,20 @@ function parseBillingPatchBody(body: Record<string, unknown>): ParseResult {
     };
   }
 
-  // OpenMeter takes the one at once, and the other can still be refused after
-  // that: together they could be half applied.
-  if (body.supplierTaxId !== undefined && body.progressiveBilling !== undefined) {
+  // OpenMeter applies progressive billing immediately. Keep it separate from
+  // merchant changes that can conflict, but allow the Payments overage form.
+  if (
+    body.progressiveBilling !== undefined &&
+    (body.supplierTaxId !== undefined ||
+      body.billingMode !== undefined ||
+      body.stripeLivemode !== undefined)
+  ) {
     return {
       ok: false,
       response: NextResponse.json(
         {
           error:
-            "Cannot change supplierTaxId and progressiveBilling in the same request. Send them separately.",
+            "Send progressiveBilling separately from supplierTaxId, billingMode and stripeLivemode.",
         },
         { status: 400 },
       ),
@@ -436,10 +431,15 @@ function parseBillingPatchBody(body: Record<string, unknown>): ParseResult {
   return { ok: true, fields };
 }
 
-function openMeterPatchHttpStatus(message: string): number {
-  if (message.includes("not configured")) return 400;
-  if (message.includes("Cannot reach OpenMeter")) return 503;
-  return 502;
+function billingPatchError(err: unknown): NextResponse {
+  if (err instanceof MerchantConflictError) {
+    return NextResponse.json({ error: err.message }, { status: err.status });
+  }
+  const message = err instanceof Error ? err.message : String(err);
+  let status = 502;
+  if (message.includes("not configured")) status = 400;
+  else if (message.includes("Cannot reach OpenMeter")) status = 503;
+  return NextResponse.json({ error: message }, { status });
 }
 
 /** 403 when a non-admin PATCH tries to set platform-controlled fields. */
@@ -456,111 +456,19 @@ function rejectPlatformControlledForNonAdmin(
   );
 }
 
-/**
- * Move the app to the requested Stripe plane, parking the plane it leaves so
- * its Connected Account survives the round trip. No-ops when the app is
- * already on that plane (including after Connect linked an acct_ on the same
- * plane while this PATCH was in flight).
- */
-async function persistStripeLivemodePatch(
-  appId: string,
-  stripeLivemode: boolean,
-): Promise<MerchantConnectPlaneSwitch> {
-  const { switchMerchantConnectPlane } = await import(
-    "@/lib/merchant-profiles/plane-switch"
-  );
-  return switchMerchantConnectPlane({
-    clientId: appId,
-    livemode: stripeLivemode,
-  });
-}
-
-/** Whether the app can take the change now, before anything is changed. */
-async function checkBillingPatch(
-  { id: appId, ownerId }: { id: string; ownerId: string },
-  fields: BillingPatchFields,
-): Promise<{
-  rejected: NextResponse | null;
-  taxIdMerchant: MerchantRef | null;
-}> {
-  // Each plane's merchant has its own tax id: it is for the plane the app moves
-  // to. The tax id is saved on this one, whatever the app is moved to meanwhile.
-  const taxIdMerchant =
-    fields.supplierTaxId === undefined
-      ? null
-      : await findTaxIdMerchant(appId, ownerId, fields.stripeLivemode);
-  const rejected =
-    fields.billingMode === "merchant"
-      ? await rejectIfMerchantModeNotReady(appId, fields, taxIdMerchant)
-      : null;
-  return { rejected, taxIdMerchant };
-}
-
-async function persistBillingPatch(
-  app: { id: string; ownerId: string },
-  fields: BillingPatchFields,
-  taxIdMerchant: MerchantRef | null,
-): Promise<{
-  updated: Record<string, unknown>;
-  planeSwitch: MerchantConnectPlaneSwitch | null;
-}> {
-  const {
-    progressiveBilling,
-    invoiceLeadUsdMicros,
-    softNegativeUsdMicros,
-    applicationFeeBps,
-    billingMode,
-    endUserCap,
-    supplierTaxId,
-    stripeLivemode,
-  } = fields;
-  // Persist OpenMeter profile settings before Neon billingMode/endUserCap so
-  // a failed OM write cannot leave the app on a new revenue plane.
-  const updated =
-    progressiveBilling !== undefined ||
-    invoiceLeadUsdMicros !== undefined ||
-    softNegativeUsdMicros !== undefined ||
-    applicationFeeBps !== undefined
-      ? await updateAppBillingProfileSettings({
-          clientId: app.id,
-          progressiveBilling,
-          invoiceLeadUsdMicros,
-          softNegativeUsdMicros,
-          applicationFeeBps,
-        })
-      : {};
-
-  const choice: BillingChoice = {
-    ...(billingMode === undefined ? {} : { billingMode }),
-    ...(endUserCap === undefined ? {} : { endUserCap }),
-  };
-  const sharedProfileId =
-    process.env.OPENMETER_MERCHANT_BILLING_PROFILE_ID?.trim();
-  if (billingMode === "merchant" && sharedProfileId) {
-    choice.openmeterMerchantBillingProfileId = sharedProfileId;
-  }
-  const tax =
-    taxIdMerchant && supplierTaxId !== undefined
-      ? { merchant: taxIdMerchant, taxId: supplierTaxId }
-      : undefined;
-  const changedMerchant =
-    tax || Object.keys(choice).length > 0
-      ? await saveBillingChoice(app, choice, tax)
-      : null;
-
-  const planeSwitch =
-    stripeLivemode === undefined
-      ? null
-      : await persistStripeLivemodePatch(app.id, stripeLivemode);
-
-  // Last: the app can change owner while OpenMeter answers.
-  if (changedMerchant) {
-    const { pushChangedSupplier } = await import(
-      "@/lib/openmeter/supplier-sync"
+async function pushSupplierAfterCommit(change: ProfileUpdate): Promise<void> {
+  try {
+    const { pushChangedSupplier } =
+      await import("@/lib/openmeter/supplier-sync");
+    await pushChangedSupplier(change);
+  } catch {
+    // Status refreshes and account.updated retry from the saved profile.
+    // OpenMeter errors can contain supplier details, including the tax id.
+    console.warn(
+      "supplier push after billing change failed",
+      sanitizeForLog(change.profile.id),
     );
-    await pushChangedSupplier(changedMerchant);
   }
-  return { updated, planeSwitch };
 }
 
 export async function GET(
@@ -626,17 +534,14 @@ export async function PATCH(
 
   const { fields } = parsed;
   try {
-    const { rejected, taxIdMerchant } = await checkBillingPatch(
-      access.auth.app,
-      fields,
-    );
-    if (rejected) {
-      return rejected;
+    const merchant = await checkBillingPatch(access.auth.app, fields);
+    if (merchant instanceof NextResponse) {
+      return merchant;
     }
-    const { updated, planeSwitch } = await persistBillingPatch(
+    const { changedMerchant, planeChanged } = await saveBillingChoice(
       access.auth.app,
       fields,
-      taxIdMerchant,
+      merchant,
     );
     // Drop cached (clientId, externalUserId) → identity rows so the next mint
     // / debt / webhook resolve sees the new billingMode or stripeLivemode
@@ -647,6 +552,17 @@ export async function PATCH(
       fields.stripeLivemode !== undefined
     ) {
       resetBillingIdentityCache();
+    }
+    const planeSwitch =
+      fields.stripeLivemode === undefined
+        ? null
+        : await refreshAfterPlaneSwitch(
+            access.auth.app.id,
+            fields.stripeLivemode,
+            planeChanged,
+          );
+    if (changedMerchant) {
+      await pushSupplierAfterCommit(changedMerchant);
     }
     const status = await getStripeConnectStatus(access.auth.app.id);
     // Mode switches are mint-forward: identity/provision caches (default 300s)
@@ -664,19 +580,11 @@ export async function PATCH(
     return NextResponse.json({
       clientId: access.auth.app.id,
       ...status,
-      ...updated,
       ...modeSwitch,
       ...(planeSwitch ? { stripeLivemodeSwitch: planeSwitch } : {}),
     });
   } catch (err) {
-    if (err instanceof MerchantConflictError) {
-      return NextResponse.json({ error: err.message }, { status: err.status });
-    }
-    const message = err instanceof Error ? err.message : String(err);
-    return NextResponse.json(
-      { error: message },
-      { status: openMeterPatchHttpStatus(message) },
-    );
+    return billingPatchError(err);
   }
 }
 

@@ -6,6 +6,7 @@ import {
 } from "@/lib/provider-apps";
 import { getAppOpenMeterConfigRow } from "@/lib/openmeter/client-factory";
 import { sanitizeForLog } from "@/lib/sanitize-for-log";
+import { MerchantConflictError } from "@/lib/merchant-profiles/app-link";
 import {
   startMerchantConnect,
   type MerchantConnectMode,
@@ -106,8 +107,7 @@ export async function POST(
 
   try {
     const result = await startMerchantConnect({
-      clientId: auth.app.id,
-      userId: auth.userId,
+      app: auth.app,
       mode: parsed.mode,
       email: parsed.email,
       displayName: parsed.displayName,
@@ -115,6 +115,9 @@ export async function POST(
     });
     return NextResponse.json(result);
   } catch (err) {
+    if (err instanceof MerchantConflictError) {
+      return NextResponse.json({ error: err.message }, { status: err.status });
+    }
     const message = err instanceof Error ? err.message : String(err);
     console.error(
       "[stripe-connect]",

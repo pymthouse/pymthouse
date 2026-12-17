@@ -45,6 +45,15 @@ export async function switchMerchantConnectPlane(input: {
 }): Promise<MerchantConnectPlaneSwitch> {
   const { clientId, livemode } = input;
   const changed = await activateAppPlane(clientId, livemode);
+  return refreshAfterPlaneSwitch(clientId, livemode, changed);
+}
+
+/** Run Stripe and OpenMeter calls only after the plane change has committed. */
+export async function refreshAfterPlaneSwitch(
+  clientId: string,
+  livemode: boolean,
+  changed: boolean,
+): Promise<MerchantConnectPlaneSwitch> {
   const account = await getAppMerchantAccount(clientId, livemode);
   if (!changed || !account) {
     return {

@@ -25,9 +25,13 @@ import {
   disconnectActiveMerchantAccount,
   handAppToOwner,
   linkAppToAccount,
+  loadAppForUpdate,
   MerchantConflictError,
 } from "@/lib/merchant-profiles/app-link";
-import { getAppOwnerId } from "@/lib/merchant-profiles/owner-profiles";
+import {
+  changeOwnerProfiles,
+  getAppOwnerId,
+} from "@/lib/merchant-profiles/owner-profiles";
 import {
   refreshMerchantAccountLink,
   startMerchantConnect,
@@ -50,6 +54,10 @@ import {
   syncSupplierFromStripe,
 } from "@/lib/openmeter/supplier-sync";
 import { getStripeConnectStatus } from "@/lib/openmeter/stripe-app-install";
+import {
+  merchantActiveConnectedAccountMatches,
+  merchantTopUpAccountMatches,
+} from "@/lib/stripe/topup-ownership";
 import { test } from "@/test-utils/db-guard";
 import {
   cleanupTestApp,
@@ -133,9 +141,10 @@ function useSelfHostedOpenMeter(t: TestContext) {
   });
 }
 
-function link(appId: string, accountId: string, livemode: boolean) {
+async function link(appId: string, accountId: string, livemode: boolean) {
   return linkAppToAccount({
     appId,
+    ownerId: await getAppOwnerId(appId),
     accountId,
     livemode,
     onboardingMethod: "account_link",
@@ -170,6 +179,60 @@ test("account.updated reaches every app on the profile, on any plane, with one S
   assert.equal(other?.stripeConnectedAccountId, account("sandbox"));
   assert.equal(other?.stripeChargesEnabled, false);
   assert.equal(other?.supplierName, null);
+});
+
+test("copy-back leaves a sibling's first account inserted after import alone", async (t) => {
+  const { ownerId, one, two, account } = await seedTwoApps(t);
+  await link(one, account("existing"), true);
+  assert.equal(await getAppBillingConfig(two), null);
+  const accountId = account("late");
+  await changeOwnerProfiles([ownerId], async () => {
+    // A separate connection commits the old Connect write before it parks the account.
+    await upsertAppBillingConfig(two, {
+      stripeLivemode: true,
+      stripeConnectedAccountId: accountId,
+      stripeOnboardingMethod: "account_link",
+    });
+  });
+  assert.equal((await getAppBillingConfig(two))?.stripeConnectedAccountId, accountId);
+  await saveAccountFlags(ownerId, { accountId, livemode: true }, READY);
+  assert.equal((await getAppProfile(two, true))?.stripeConnectedAccountId, accountId);
+  assert.equal((await getAppMerchantAccount(two))?.chargesEnabled, true);
+});
+
+test("a change retries when older Connect inserts its target after import", async (t) => {
+  const { ownerId, one, account } = await seedTwoApps(t);
+  const accountId = account("concurrent");
+  await assert.rejects(
+    changeOwnerProfiles([ownerId], async (tx, _unusable, reconciled) => {
+      await upsertAppBillingConfig(one, { stripeConnectedAccountId: accountId });
+      await loadAppForUpdate(tx, one, ownerId, reconciled);
+    }),
+    MerchantConflictError,
+  );
+  assert.equal((await getAppBillingConfig(one))?.stripeConnectedAccountId, accountId);
+});
+
+test("Starter installation does not date a linked account's first Stripe readiness", async (t) => {
+  const { ownerId, one, account } = await seedTwoApps(t);
+  const merchant = { accountId: account("waiting"), livemode: true };
+  await link(one, merchant.accountId, true);
+  const installed = "2025-01-01T00:00:00.000Z";
+  await upsertAppBillingConfig(one, {
+    openmeterStripeAppId: "starter",
+    openmeterBillingProfileId: "profile",
+    connectedAt: installed,
+  });
+  const restricted = { ...READY, chargesEnabled: false };
+  await saveAccountFlags(ownerId, merchant, restricted);
+  assert.equal((await getAppProfile(one, true))?.connectedAt, null);
+  assert.equal((await getMerchantConnectPlane(one, true))?.connectedAt, null);
+  assert.equal((await getAppBillingConfig(one))?.connectedAt, null);
+  await saveAccountFlags(ownerId, merchant, READY);
+  const firstReady = (await getAppProfile(one, true))?.connectedAt;
+  assert.ok(firstReady && firstReady !== installed);
+  await saveAccountFlags(ownerId, merchant, restricted);
+  assert.equal((await getAppBillingConfig(one))?.connectedAt, firstReady);
 });
 
 test("an account older code stored gets its profile from the first webhook", async (t) => {
@@ -788,7 +851,7 @@ test("an app older code gave to a new owner cannot change the profile left behin
   // It cannot take the profile to a third owner, only go back to it.
   const third = await createTestUser();
   t.after(() => deleteTestUser(third));
-  assert.equal(await handAppToOwner(one, third), false);
+  assert.equal(await handAppToOwner({ id: one, ownerId: nextOwner }, third), false);
   await switchMerchantConnectPlane({ clientId: one, livemode: true });
   assert.deepEqual(await getProfileByAccount(account("live")), before);
   assert.deepEqual(
@@ -803,7 +866,7 @@ test("an app older code gave to a new owner cannot change the profile left behin
     { ...READY, payoutsEnabled: false },
   );
   const now = await getProfileByAccount(account("live"));
-  assert.equal(await handAppToOwner(one, ownerId), true);
+  assert.equal(await handAppToOwner({ id: one, ownerId: nextOwner }, ownerId), true);
   assert.equal(await getAppOwnerId(one), ownerId);
   const back = await getAppBillingConfig(one);
   assert.equal(back?.stripeConnectedAccountId, account("live"));
@@ -853,11 +916,13 @@ test("an app older code gave to a new owner does not use the previous owner's ac
       });
     }
     assert.equal(await getAppMerchantAccount(one, true), null);
-    // But a payment made on it before is still credited.
+    // The webhook can settle an earlier payment, but cannot restore a card.
     assert.deepEqual(
       await resolveMerchantConnectAccountPlane(one, live.accountId),
       { livemode: true },
     );
+    assert.equal(await merchantTopUpAccountMatches(one, live.accountId), true);
+    assert.equal(await merchantActiveConnectedAccountMatches(one, live.accountId), false);
   }
   // Older code only keeps an active account on the billing row.
   await db
@@ -871,7 +936,10 @@ test("an app older code gave to a new owner does not use the previous owner's ac
     await resolveMerchantConnectAccountPlane(one, live.accountId),
     { livemode: true },
   );
-  await assert.rejects(refreshMerchantAccountLink(one), /No Connected Account yet/);
+  await assert.rejects(
+    refreshMerchantAccountLink({ id: one, ownerId: nextOwner }),
+    /No Connected Account yet/,
+  );
   // Nor does the Payments page show whose account it was.
   await upsertAppBillingConfig(one, { supplierName: "Acme GmbH", supplierTaxId: "DE1" });
   const status = await getStripeConnectStatus(one);
@@ -889,13 +957,31 @@ test("an app older code gave to a new owner does not use the previous owner's ac
     );
   });
   const connected = await startMerchantConnect({
-    clientId: one,
-    userId: nextOwner,
+    app: { id: one, ownerId: nextOwner },
     stripeLivemode: true,
   });
   assert.equal(connected.accountId, account("new"));
   assert.equal((await getAppMerchantAccount(one))?.accountId, account("new"));
   assert.equal((await getProfileByAccount(account("new")))?.ownerUserId, nextOwner);
+  assert.equal(await merchantActiveConnectedAccountMatches(one, live.accountId), false);
+  assert.equal(await merchantActiveConnectedAccountMatches(one, connected.accountId), true);
+  assert.equal(await merchantTopUpAccountMatches(one, connected.accountId), true);
+});
+
+test("a late Stripe response cannot overwrite a concurrent Connect", async (t) => {
+  const { one, ownerId, account } = await seedTwoApps(t);
+  const stripe = mockStripe(t, GERMAN_SELLER);
+  stripe.mock.mockImplementation(async () => {
+    await link(one, account("first"), false);
+    return Response.json({ id: account("late") });
+  });
+  await assert.rejects(
+    startMerchantConnect({ app: { id: one, ownerId } }),
+    MerchantConflictError,
+  );
+  assert.equal(stripe.mock.callCount(), 1);
+  assert.equal((await getAppMerchantAccount(one))?.accountId, account("first"));
+  assert.equal(await getProfileByAccount(account("late")), null);
 });
 
 test("users cannot be made to pay on an account that cannot sell to them", async (t) => {
@@ -903,7 +989,8 @@ test("users cannot be made to pay on an account that cannot sell to them", async
   mockStripe(t, GERMAN_SELLER);
   await link(one, account("live"), true);
   const app = { id: one, ownerId };
-  const choose = () => saveBillingChoice(app, { billingMode: "merchant" });
+  const live = { accountId: account("live"), livemode: true };
+  const choose = () => saveBillingChoice(app, { billingMode: "merchant" }, live);
 
   await assert.rejects(choose(), MerchantConflictError);
   await saveAccountFlags(
@@ -911,13 +998,51 @@ test("users cannot be made to pay on an account that cannot sell to them", async
     { accountId: account("live"), livemode: true },
     READY,
   );
-  const live = { accountId: account("live"), livemode: true };
   await syncSupplierFromStripe(ownerId, live);
   // A German seller needs a tax id.
   await assert.rejects(choose(), MerchantConflictError);
   await setAppSupplierTaxId({ clientId: one, taxId: "DE1" });
   await choose();
   assert.equal((await getAppBillingConfig(one))?.billingMode, "merchant");
+});
+
+test("a different ready account cannot replace the one validated for merchant billing", async (t) => {
+  const { ownerId, one, account } = await seedTwoApps(t);
+  mockStripe(t, { ...GERMAN_SELLER, country: "US" });
+  const sandbox = { accountId: account("sandbox"), livemode: false };
+  const live = { accountId: account("live"), livemode: true };
+  const replacement = { accountId: account("replacement"), livemode: true };
+  for (const merchant of [sandbox, live, replacement]) {
+    await link(one, merchant.accountId, merchant.livemode);
+    await syncConnectedAccountFlags(one, merchant.accountId, merchant.livemode);
+  }
+  for (const validated of [sandbox, live]) {
+    for (const supplierTaxId of [undefined, "US-1"]) {
+      await assert.rejects(
+        saveBillingChoice(
+          { id: one, ownerId },
+          {
+            billingMode: "merchant",
+            softNegativeUsdMicros: "0",
+            supplierTaxId,
+          },
+          validated,
+        ),
+        MerchantConflictError,
+      );
+      const config = await getAppBillingConfig(one);
+      assert.equal(config?.billingMode, "owner_rollup");
+      assert.equal(config.softNegativeUsdMicros, null);
+      assert.equal(
+        (await getProfileByAccount(validated.accountId))?.supplierTaxId,
+        null,
+      );
+      assert.equal(
+        (await getProfileByAccount(replacement.accountId))?.supplierTaxId,
+        null,
+      );
+    }
+  }
 });
 
 test("an account stored under the wrong Stripe mode is not used there", async (t) => {
@@ -953,8 +1078,7 @@ for (const { stored, linked } of [
       );
       return assert.rejects(
         startMerchantConnect({
-          clientId: appId,
-          userId: nextOwner,
+          app: { id: appId, ownerId: nextOwner },
           stripeLivemode: false,
         }),
       );
@@ -1020,7 +1144,7 @@ test("handing an app over leaves behind an account it no longer uses", async (t)
     });
   }
 
-  assert.equal(await handAppToOwner(one, recipient.userId), true);
+  assert.equal(await handAppToOwner({ id: one, ownerId }, recipient.userId), true);
 
   assert.equal((await getProfileByAccount(account("own")))?.ownerUserId, ownerId);
   assert.equal((await getAppMerchantAccount(one))?.accountId, account("theirs"));
@@ -1028,7 +1152,7 @@ test("handing an app over leaves behind an account it no longer uses", async (t)
   assert.equal(linked?.stripeConnectedAccountId, account("theirs"));
   // Back to its first owner, so the test apps can be removed.
   await disconnectActiveMerchantAccount(one);
-  assert.equal(await handAppToOwner(one, ownerId), true);
+  assert.equal(await handAppToOwner({ id: one, ownerId: recipient.userId }, ownerId), true);
 });
 
 test("a merchant's tax id does not follow the app to another account", async (t) => {
@@ -1222,7 +1346,7 @@ test("a link and a transfer at the same time never leave an app on another owner
     await link(one, accountId, true);
     const [linked, moved] = await Promise.allSettled([
       link(two, accountId, true),
-      handAppToOwner(one, nextOwner),
+      handAppToOwner({ id: one, ownerId }, nextOwner),
     ]);
 
     const transferred = moved.status === "fulfilled" && moved.value;
@@ -1232,7 +1356,7 @@ test("a link and a transfer at the same time never leave an app on another owner
 
     await disconnectActiveMerchantAccount(two);
     if (transferred) {
-      await handAppToOwner(one, ownerId);
+      await handAppToOwner({ id: one, ownerId: nextOwner }, ownerId);
     }
   }
 });

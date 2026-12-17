@@ -3,6 +3,7 @@
  */
 import { and, eq, sql, type SQL } from "drizzle-orm";
 import type { PgUpdateSetSource } from "drizzle-orm/pg-core";
+import { db } from "@/db/index";
 import {
   appBillingConfig,
   appStripeConnectAccounts,
@@ -11,7 +12,12 @@ import {
 } from "@/db/schema";
 import { supplierIsComplete } from "@/lib/openmeter/billing-supplier";
 import type { ConnectDb } from "./account";
-import { changeApp, MerchantConflictError } from "./app-link";
+import {
+  changeApp,
+  loadAppForUpdate,
+  MerchantConflictError,
+  setActivePlane,
+} from "./app-link";
 import { changeOwnerProfiles } from "./owner-profiles";
 import {
   getAppProfile,
@@ -144,17 +150,6 @@ export async function saveStripeSupplier(
   });
 }
 
-function requireOwner(app: { ownerId: string }, ownerId: string): void {
-  if (app.ownerId !== ownerId) {
-    throw new MerchantConflictError(
-      "This app moved to another developer account meanwhile",
-    );
-  }
-}
-
-/** A merchant profile by its owner and account, which a later change can name. */
-export type MerchantRef = StripeAccountRef & { ownerId: string };
-
 /**
  * The merchant a tax id for the app belongs to: its own on that plane (the active
  * one when omitted). Throws `MerchantConflictError` when it has none there: a tax
@@ -165,9 +160,8 @@ export async function findTaxIdMerchant(
   appId: string,
   ownerId: string,
   livemode?: boolean,
-): Promise<MerchantRef> {
-  return changeApp(appId, async (tx, app, unusable) => {
-    requireOwner(app, ownerId);
+): Promise<StripeAccountRef> {
+  return changeApp({ id: appId, ownerId }, async (tx, app, unusable) => {
     const plane = livemode ?? app.billing.stripeLivemode;
     if (app.billing.stripeLivemode === plane && unusable.has(appId)) {
       throw new MerchantConflictError(
@@ -181,69 +175,133 @@ export async function findTaxIdMerchant(
       );
     }
     return {
-      ownerId,
       accountId: profile.stripeConnectedAccountId,
       livemode: plane,
     };
   });
 }
 
-/** Who pays for usage, as an app's billing row stores it. */
-export type BillingChoice = Partial<
-  Pick<
-    typeof appBillingConfig.$inferInsert,
-    "billingMode" | "endUserCap" | "openmeterMerchantBillingProfileId"
-  >
->;
+/** Validated PATCH fields. Only the billing row stores the app-wide settings. */
+export type BillingPatchFields = {
+  billingMode?: "owner_rollup" | "merchant";
+  endUserCap?: number;
+  progressiveBilling?: boolean;
+  invoiceLeadUsdMicros?: string | null;
+  softNegativeUsdMicros?: string | null;
+  applicationFeeBps?: number;
+  stripeLivemode?: boolean;
+  supplierTaxId?: string | null;
+};
 
-/**
- * Store who pays and the merchant's tax id together, or neither. `ownerId` is who
- * owned the app when the caller was allowed to change it: refused when the app has
- * another owner by now, or no account that can sell to its users. The tax
- * id is for every app on `merchant`, also if this app has left it since. Returns
- * the merchant whose tax id changed.
- */
+function canSell(profile: MerchantProfile, taxId: string | null | undefined) {
+  return (
+    profile.stripeChargesEnabled &&
+    profile.stripeDetailsSubmitted &&
+    supplierIsComplete({
+      country: profile.supplierCountry,
+      name: profile.supplierName,
+      taxId: taxId === undefined ? profile.supplierTaxId : taxId,
+      taxIdOnFileAtStripe: profile.supplierTaxIdOnFileAtStripe,
+    })
+  );
+}
+
+async function saveSettings(
+  tx: ConnectDb,
+  appId: string,
+  settings: Omit<BillingPatchFields, "stripeLivemode" | "supplierTaxId">,
+) {
+  if (Object.keys(settings).length === 0) return;
+  const sharedProfileId =
+    process.env.OPENMETER_MERCHANT_BILLING_PROFILE_ID?.trim();
+  await tx
+    .update(appBillingConfig)
+    .set({
+      ...settings,
+      ...(settings.billingMode === "merchant" && sharedProfileId
+        ? { openmeterMerchantBillingProfileId: sharedProfileId }
+        : {}),
+      updatedAt: new Date().toISOString(),
+    })
+    .where(eq(appBillingConfig.clientId, appId));
+}
+
+/** Commit the app settings, plane and tax change under the authorized owner. */
 export async function saveBillingChoice(
-  { id: appId, ownerId }: { id: string; ownerId: string },
-  choice: BillingChoice,
-  tax?: { merchant: MerchantRef; taxId: string | null },
-): Promise<ProfileUpdate | null> {
-  return changeApp(appId, async (tx, app, unusable) => {
-    requireOwner(app, ownerId);
-    const saved =
-      tax &&
-      (await updateProfile(tx, unusable, ownProfile(ownerId, tax.merchant), {
-        supplierTaxId: tax.taxId?.trim() || null,
-      }));
-    if (saved === null) {
-      throw new MerchantConflictError(
-        "This Stripe account moved to another developer account meanwhile",
-      );
-    }
-    if (choice.billingMode === "merchant") {
-      const profile = await getAppProfile(appId, app.billing.stripeLivemode, tx);
+  target: { id: string; ownerId: string },
+  { supplierTaxId, stripeLivemode, ...settings }: BillingPatchFields,
+  merchant: StripeAccountRef | null,
+) {
+  const { id: appId, ownerId } = target;
+  const enablingMerchant = settings.billingMode === "merchant";
+  // App-only settings don't need the owner's other apps locked while OpenMeter
+  // answers. A failed progressive billing change rolls back the overage form too.
+  if (
+    !enablingMerchant &&
+    supplierTaxId === undefined &&
+    stripeLivemode === undefined
+  ) {
+    return db.transaction(async (tx) => {
+      const { billing } = await loadAppForUpdate(tx, appId, ownerId);
+      await saveSettings(tx, appId, settings);
       if (
-        unusable.has(appId) ||
-        !profile?.stripeChargesEnabled ||
-        !profile.stripeDetailsSubmitted ||
-        !supplierIsComplete({
-          country: profile.supplierCountry,
-          name: profile.supplierName,
-          taxId: profile.supplierTaxId,
-          taxIdOnFileAtStripe: profile.supplierTaxIdOnFileAtStripe,
-        })
+        settings.progressiveBilling !== undefined &&
+        settings.progressiveBilling !== billing.progressiveBilling
+      ) {
+        const { syncProgressiveBillingToOpenMeterProfile } =
+          await import("@/lib/openmeter/billing-profiles");
+        await syncProgressiveBillingToOpenMeterProfile(
+          billing,
+          settings.progressiveBilling,
+        );
+      }
+      return { changedMerchant: null, planeChanged: false };
+    });
+  }
+
+  return changeApp(target, async (tx, app, unusable) => {
+    let changedMerchant: ProfileUpdate | null = null;
+    if (enablingMerchant || supplierTaxId !== undefined) {
+      // A different account can be just as ready, even on the other plane.
+      const active = app.billing.stripeLivemode;
+      const plane = enablingMerchant
+        ? active
+        : (stripeLivemode ?? merchant?.livemode ?? active);
+      const profile = await getAppProfile(appId, plane, tx);
+      if (
+        !profile ||
+        profile.livemode !== merchant?.livemode ||
+        profile.stripeConnectedAccountId !== merchant.accountId ||
+        (plane === active && unusable.has(appId)) ||
+        (enablingMerchant && !canSell(profile, supplierTaxId))
       ) {
         throw new MerchantConflictError(
           "The app's Stripe account changed meanwhile. Try again.",
         );
       }
+      if (supplierTaxId !== undefined) {
+        changedMerchant = await updateProfile(
+          tx,
+          unusable,
+          ownProfile(ownerId, merchant),
+          {
+            supplierTaxId: supplierTaxId?.trim() || null,
+          },
+        );
+        if (!changedMerchant) {
+          throw new MerchantConflictError(
+            "This Stripe account moved to another developer account meanwhile",
+          );
+        }
+      }
     }
-    if (Object.keys(choice).length > 0) {
-      await tx
-        .update(appBillingConfig)
-        .set({ ...choice, updatedAt: new Date().toISOString() })
-        .where(eq(appBillingConfig.clientId, appId));
+    const planeChanged =
+      stripeLivemode !== undefined &&
+      stripeLivemode !== app.billing.stripeLivemode;
+    if (planeChanged) {
+      await setActivePlane(tx, app, stripeLivemode, unusable);
     }
-    return saved ?? null;
+    await saveSettings(tx, appId, settings);
+    return { changedMerchant, planeChanged };
   });
 }

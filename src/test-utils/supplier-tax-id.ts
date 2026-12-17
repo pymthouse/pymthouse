@@ -18,11 +18,12 @@ export async function setAppSupplierTaxId(input: {
     ownerId,
     input.livemode,
   );
-  const changed = await saveBillingChoice({ id: input.clientId, ownerId }, {}, {
+  const { changedMerchant } = await saveBillingChoice(
+    { id: input.clientId, ownerId },
+    { supplierTaxId: input.taxId },
     merchant,
-    taxId: input.taxId,
-  });
-  if (changed) {
-    await pushChangedSupplier(changed);
+  );
+  if (changedMerchant) {
+    await pushChangedSupplier(changedMerchant);
   }
 }

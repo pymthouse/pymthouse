@@ -15,13 +15,16 @@ import {
   createMerchantConnectedAccount,
   exchangeConnectOAuthCode,
 } from "@/lib/stripe/connect-accounts";
-import {
-  appStripeLivemode,
-  getAppMerchantAccount,
-  getParkedMerchantAccount,
-} from "./account";
+import { appStripeLivemode, getAppMerchantAccount } from "./account";
 import { syncConnectedAccountFlags } from "./account-flags";
-import { activateAppPlane, linkAppToAccount } from "./app-link";
+import {
+  changeApp,
+  issueMerchantLink,
+  linkAppToAccount,
+  setActivePlane,
+  type MerchantApp,
+} from "./app-link";
+import { getAppProfile, type StripeAccountRef } from "./profiles";
 
 export type MerchantConnectMode = "account_link";
 
@@ -76,39 +79,38 @@ async function ensureOmStarterSideEffect(clientId: string): Promise<void> {
 }
 
 export async function startMerchantConnect({
-  clientId,
+  app,
   email,
   displayName,
   stripeLivemode: requestedLivemode,
 }: {
-  clientId: string;
-  /** Reserved for audit / future session binding; Account Links do not persist OAuth state. */
-  userId: string;
+  app: MerchantApp;
   mode?: MerchantConnectMode;
   email?: string;
   displayName?: string;
   /** Selected Live/Sandbox mode from Payments. Ignored once an acct_ is linked. */
   stripeLivemode?: boolean;
 }): Promise<{ method: "account_link"; url: string; accountId: string }> {
-  await ensureOmStarterSideEffect(clientId);
-
-  const linked = await getAppMerchantAccount(clientId);
-  // Persist the Payments toggle on this request. Complete-onboarding used to
-  // ignore the selected mode and fall through to the owner_rollup sandbox default.
-  if (typeof requestedLivemode === "boolean" && !linked) {
-    await activateAppPlane(clientId, requestedLivemode);
-  }
-  // The app can switch plane meanwhile: an account and its plane go together.
-  const livemode =
-    linked?.livemode ??
-    resolveStartMerchantConnectLivemode({
-      requestedLivemode,
-      config: await getAppBillingConfig(clientId),
-    });
-  // Resume this plane's own onboarding. After a plane switch the active config
-  // has no account, but the plane may already have a parked acct_ to finish.
-  const account = linked ?? (await getParkedMerchantAccount(clientId, livemode));
-  let accountId = account?.accountId;
+  const { id: clientId } = app;
+  // Decide which account to resume under the same owner lock as the toggle.
+  const { livemode, existing } = await changeApp(
+    app,
+    async (tx, current, unusable) => {
+      const { billing } = current;
+      const plane = resolveStartMerchantConnectLivemode({
+        requestedLivemode,
+        config: unusable.has(clientId)
+          ? { ...billing, stripeConnectedAccountId: null }
+          : billing,
+      });
+      if (plane !== billing.stripeLivemode) {
+        await setActivePlane(tx, current, plane, unusable);
+      }
+      const profile = await getAppProfile(clientId, plane, tx);
+      return { livemode: plane, existing: profile?.stripeConnectedAccountId };
+    },
+  );
+  let accountId = existing;
   if (!accountId) {
     accountId = await createMerchantConnectedAccount({
       clientId,
@@ -116,48 +118,45 @@ export async function startMerchantConnect({
       displayName,
       livemode,
     });
-  }
-  if (accountId !== linked?.accountId) {
     await linkAppToAccount({
       appId: clientId,
+      ownerId: app.ownerId,
+      requireEmptyPlane: true,
       accountId,
       livemode,
       onboardingMethod: "account_link",
     });
   }
 
-  const urls = connectAccountLinkUrls(clientId);
-  const linkUrl = await createAccountOnboardingLink({
-    accountId,
-    refreshUrl: urls.refreshUrl,
-    returnUrl: urls.returnUrl,
-    livemode,
-  });
-  await syncConnectedAccountFlags(clientId, accountId, livemode);
-  return { method: "account_link", url: linkUrl, accountId };
+  await ensureOmStarterSideEffect(clientId);
+  const url = await onboardingUrl(app, { accountId, livemode });
+  return { method: "account_link", url, accountId };
 }
 
-export async function refreshMerchantAccountLink(clientId: string): Promise<{
+function onboardingUrl(app: MerchantApp, account: StripeAccountRef) {
+  return issueMerchantLink(app, account, async () => {
+    const url = await createAccountOnboardingLink({
+      ...account,
+      ...connectAccountLinkUrls(app.id),
+    });
+    await syncConnectedAccountFlags(app.id, account.accountId, account.livemode);
+    return url;
+  });
+}
+
+export async function refreshMerchantAccountLink(app: MerchantApp): Promise<{
   url: string;
   accountId: string;
 }> {
-  const account = await getAppMerchantAccount(clientId);
+  const account = await getAppMerchantAccount(app.id);
   if (!account) {
     throw new Error("No Connected Account yet — start onboarding first");
   }
   if (account.onboardingMethod === "oauth" && account.chargesEnabled) {
     throw new Error("OAuth-linked accounts do not use Account Links");
   }
-  const { accountId, livemode } = account;
-  const urls = connectAccountLinkUrls(clientId);
-  const url = await createAccountOnboardingLink({
-    accountId,
-    refreshUrl: urls.refreshUrl,
-    returnUrl: urls.returnUrl,
-    livemode,
-  });
-  await syncConnectedAccountFlags(clientId, accountId, livemode);
-  return { url, accountId };
+  const url = await onboardingUrl(app, account);
+  return { url, accountId: account.accountId };
 }
 
 export async function completeMerchantConnectOAuth(input: {
@@ -187,6 +186,7 @@ export async function completeMerchantConnectOAuth(input: {
   const accountId = await exchangeConnectOAuthCode(input.code, livemode);
   await linkAppToAccount({
     appId: input.clientId,
+    ownerId: row.userId,
     accountId,
     livemode,
     onboardingMethod: "oauth",
