@@ -92,14 +92,7 @@ export async function linkAppToAccount(input: {
       tx,
       { ownerId: app.ownerId, label: app.name },
       { accountId, livemode },
-      {
-        stripeOnboardingMethod: input.onboardingMethod,
-        // Older code lets one be typed before the app's first account. With an
-        // account already connected, the tax id is that merchant's.
-        supplierTaxId: app.billing.stripeConnectedAccountId
-          ? null
-          : app.billing.supplierTaxId,
-      },
+      { stripeOnboardingMethod: input.onboardingMethod },
     );
     if (!profile) {
       throw new Error(

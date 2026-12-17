@@ -19,6 +19,8 @@
  * Known limits, for what older code does after this code has run:
  * - a tax id typed for an account connected since, or switched to, is dropped.
  *   That account's seller is too, until the next read from Stripe;
+ * - a tax id typed while the app was on another account, then moved back, is
+ *   taken for the account it is on now;
  * - of two apps on one account given different tax ids, the one whose row
  *   changed last wins;
  * - an app given to another owner misses webhooks for its account until it is
@@ -175,9 +177,7 @@ function legacyAccount(app: OwnerApp, livemode: boolean) {
       : null;
   // Older code leaves the last merchant's tax id and seller on the row.
   const ownDetails =
-    active &&
-    (!app.copiedFrom ||
-      app.copiedFrom.stripeConnectedAccountId === accountId);
+    active && app.copiedFrom?.stripeConnectedAccountId === accountId;
   return {
     app,
     accountId,
@@ -305,13 +305,11 @@ export async function takeInLegacyWrites(
       tx,
       { ownerId, label: app.name },
       account,
-      { ...account.account, ...account.seller, ...taxId },
+      account.account,
     );
     if (profile) {
       await setAppProfile(tx, app.id, profile);
-      // The same account connected again: the tax id was changed since.
-      const values = app.copiedFrom?.id === profile.id ? taxId : {};
-      copies.push({ ...copy, profile, values });
+      copies.push({ ...copy, profile, values: taxId });
     } else if (account.livemode === app.config.stripeLivemode) {
       unusable.push(app.id);
     }
@@ -319,15 +317,6 @@ export async function takeInLegacyWrites(
 
   await updateProfilesFrom(tx, copies);
 
-  for (const app of apps) {
-    if (app.copiedFrom && !accountIdOf(app.config)) {
-      // Older code disconnected that merchant, or moved to a plane without one.
-      await tx
-        .update(appBillingConfig)
-        .set(NO_MERCHANT)
-        .where(eq(appBillingConfig.clientId, app.id));
-    }
-  }
   return unusable;
 }
 
@@ -374,6 +363,6 @@ function activeColumns({ config, links }: OwnerApp) {
       copiedFromProfileId: active.id,
     };
   }
-  // Older code lets a tax id be typed before the app's first account.
-  return accountIdOf(config) ? NO_MERCHANT : null;
+  // Older code clears the account on a disconnect, but not its details.
+  return accountIdOf(config) || config.copiedFromProfileId ? NO_MERCHANT : null;
 }

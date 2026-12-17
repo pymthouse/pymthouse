@@ -181,8 +181,9 @@ test("an account older code stored gets its profile from the first webhook", asy
   const profile = await getProfileByAccount(accountId);
   assert.equal(profile?.ownerUserId, ownerId);
   assert.equal(profile?.stripeOnboardingMethod, "account_link");
-  assert.equal(profile?.supplierTaxId, "DE123");
-  assert.equal((await getAppBillingConfig(one))?.supplierTaxId, "DE123");
+  // Older code could have left it there from an account before this one.
+  assert.equal(profile?.supplierTaxId, null);
+  assert.equal((await getAppBillingConfig(one))?.supplierTaxId, null);
 
   // The profile exists now; a second app stored the same way still joins it.
   await upsertAppBillingConfig(two, {
@@ -459,7 +460,7 @@ test("a tax id older code left on the row after a plane switch reaches neither p
 });
 
 test("a tax id older code left on the row after a disconnect does not reach the next account", async (t) => {
-  const { one, account } = await seedTwoApps(t);
+  const { ownerId, one, account } = await seedTwoApps(t);
   mockStripe(t, GERMAN_SELLER);
   await link(one, account("first"), true);
   await setAppSupplierTaxId({ clientId: one, taxId: "DE-FIRST" });
@@ -471,6 +472,13 @@ test("a tax id older code left on the row after a disconnect does not reach the 
     supplierTaxId: "DE-WHOSE",
   });
 
+  // Any change to the owner's profiles clears it.
+  await saveAccountFlags(
+    ownerId,
+    { accountId: account("first"), livemode: true },
+    READY,
+  );
+  assert.equal((await getAppBillingConfig(one))?.supplierTaxId, null);
   await link(one, account("second"), true);
 
   assert.equal((await getProfileByAccount(account("second")))?.supplierTaxId, null);
@@ -964,16 +972,18 @@ test("the last seller older code read wins, whole, whichever row changed last", 
   }
 });
 
-test("a tax id older code saved, or typed before joining a merchant, is kept", async (t) => {
+test("a tax id older code saved for a merchant is kept, one from before it is not", async (t) => {
   const { one, two, account } = await seedTwoApps(t);
   mockStripe(t, GERMAN_SELLER);
   const live = { accountId: account("live"), ...READY, expectedLivemode: true };
   await link(one, live.accountId, true);
 
-  // Older code takes one before the app's first account.
+  // Left by an account the app disconnected before profiles existed.
   await upsertAppBillingConfig(two, { supplierTaxId: "DE1" });
   await link(two, live.accountId, true);
-  assert.equal((await getAppBillingConfig(one))?.supplierTaxId, "DE1");
+  for (const appId of [one, two]) {
+    assert.equal((await getAppBillingConfig(appId))?.supplierTaxId, null);
+  }
 
   // Older code changes one app's column only.
   await upsertAppBillingConfig(one, { supplierTaxId: "DE2" });
