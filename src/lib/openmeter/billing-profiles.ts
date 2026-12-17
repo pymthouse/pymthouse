@@ -683,108 +683,52 @@ export async function applyTenantBillingProfileToCustomer(input: {
   await prepareAppCustomerStripeBilling(input);
 }
 
-/**
- * Persist progressive-billing / overage settings and sync progressiveBilling
- * to the OpenMeter tenant billing profile when connected.
- */
-export async function updateAppBillingProfileSettings(input: {
-  clientId: string;
-  progressiveBilling?: boolean;
-  invoiceLeadUsdMicros?: string | null;
-  softNegativeUsdMicros?: string | null;
-  applicationFeeBps?: number;
-}): Promise<{
-  progressiveBilling: boolean;
-  invoiceLeadUsdMicros: string | null;
-  softNegativeUsdMicros: string | null;
-  applicationFeeBps: number;
-}> {
-  let existing = await getAppBillingConfig(input.clientId);
-  if (!existing) {
-    await upsertAppBillingConfig(input.clientId, {});
-    existing = await getAppBillingConfig(input.clientId);
-  }
-  if (!existing) {
-    throw new Error("Billing is not configured for this app");
-  }
+/** Only called after the app's owner has been checked under the billing lock. */
+export async function syncProgressiveBillingToOpenMeterProfile(
+  billing: typeof appBillingConfig.$inferSelect,
+  progressiveBilling: boolean,
+): Promise<void> {
+  const profileId = billing.openmeterBillingProfileId?.trim();
+  if (!profileId || !isAppBillingReady(billing)) return;
 
-  const progressiveBilling =
-    input.progressiveBilling ?? existing.progressiveBilling;
-  const invoiceLeadUsdMicros =
-    input.invoiceLeadUsdMicros !== undefined
-      ? input.invoiceLeadUsdMicros
-      : existing.invoiceLeadUsdMicros;
-  const softNegativeUsdMicros =
-    input.softNegativeUsdMicros !== undefined
-      ? input.softNegativeUsdMicros
-      : existing.softNegativeUsdMicros;
-  const applicationFeeBps =
-    input.applicationFeeBps ?? existing.applicationFeeBps ?? 0;
-
-  const progressiveChanged =
-    input.progressiveBilling !== undefined &&
-    input.progressiveBilling !== existing.progressiveBilling;
-
-  if (progressiveChanged && isAppBillingReady(existing)) {
-    const profileId = existing.openmeterBillingProfileId?.trim();
-    if (profileId) {
-      await syncProgressiveBillingToOpenMeterProfile({
-        profileId,
-        progressiveBilling,
-      });
-    }
-  }
-
-  await upsertAppBillingConfig(input.clientId, {
-    progressiveBilling,
-    invoiceLeadUsdMicros,
-    softNegativeUsdMicros,
-    applicationFeeBps,
-  });
-
-  return {
-    progressiveBilling,
-    invoiceLeadUsdMicros: invoiceLeadUsdMicros ?? null,
-    softNegativeUsdMicros: softNegativeUsdMicros ?? null,
-    applicationFeeBps,
-  };
-}
-
-async function syncProgressiveBillingToOpenMeterProfile(input: {
-  profileId: string;
-  progressiveBilling: boolean;
-}): Promise<void> {
+  // Bound the time spent holding this app's billing lock across the read and write.
+  const signal = AbortSignal.timeout(6_000);
   const useKonnect = shouldUseKonnectRoutes(
     getHostedOpenMeterUrl(),
     process.env.OPENMETER_API_KEY,
   );
   if (useKonnect) {
     await updateKonnectBillingProfileProgressiveBilling({
-      profileId: input.profileId,
-      progressiveBilling: input.progressiveBilling,
+      profileId,
+      progressiveBilling,
+      signal,
     });
     return;
   }
 
   const client = getHostedAdminClient();
-  const profile = await client.billing.profiles.get(input.profileId);
+  const profile = await client.billing.profiles.get(profileId, { signal });
   if (!profile?.id) {
     throw new Error("OpenMeter billing profile not found");
   }
 
-  await client.billing.profiles.update(input.profileId, {
-    name: profile.name,
-    default: profile.default ?? false,
-    supplier: profile.supplier,
-    workflow: {
-      ...profile.workflow,
-      collection: profile.workflow?.collection ?? buildCollectionSettings(),
-      invoicing: {
-        ...profile.workflow?.invoicing,
-        progressiveBilling: input.progressiveBilling,
+  await client.billing.profiles.update(
+    profileId,
+    {
+      name: profile.name,
+      default: profile.default ?? false,
+      supplier: profile.supplier,
+      workflow: {
+        ...profile.workflow,
+        collection: profile.workflow?.collection ?? buildCollectionSettings(),
+        invoicing: {
+          ...profile.workflow?.invoicing,
+          progressiveBilling,
+        },
       },
-    },
-  } as Parameters<typeof client.billing.profiles.update>[1]);
+    } as Parameters<typeof client.billing.profiles.update>[1],
+    { signal },
+  );
 }
 
 /**

@@ -38,8 +38,12 @@ export class MerchantConflictError extends Error {
   readonly status = 409;
 }
 
-/** The app and its billing row, made when it has none. */
-async function loadApp(tx: ConnectDb, appId: string): Promise<AppRow> {
+/** Lock the billing row and the app itself, including against older owner transfers. */
+export async function loadAppForUpdate(
+  tx: ConnectDb,
+  appId: string,
+  ownerId: string,
+): Promise<AppRow> {
   await tx
     .insert(appBillingConfig)
     .values({
@@ -55,30 +59,39 @@ async function loadApp(tx: ConnectDb, appId: string): Promise<AppRow> {
       name: developerApps.name,
       billing: appBillingConfig,
     })
-    .from(developerApps)
-    .innerJoin(appBillingConfig, eq(appBillingConfig.clientId, developerApps.id))
-    .where(eq(developerApps.id, appId));
+    .from(appBillingConfig)
+    .innerJoin(developerApps, eq(appBillingConfig.clientId, developerApps.id))
+    .where(eq(developerApps.id, appId))
+    .for("no key update");
+  if (app?.ownerId !== ownerId) {
+    throw new MerchantConflictError(
+      "This app moved to another developer account meanwhile",
+    );
+  }
   return app;
 }
 
 /** `changeOwnerProfiles` for one app. Name any owner besides the app's. */
 export async function changeApp<T>(
-  appId: string,
+  target: string | { id: string; ownerId: string },
   change: (tx: ConnectDb, app: AppRow, unusable: Set<string>) => Promise<T>,
   otherOwnerIds: string[] = [],
 ): Promise<T> {
-  const ownerId = await getAppOwnerId(appId);
-  return changeOwnerProfiles([ownerId, ...otherOwnerIds], async (tx, unusable) => {
-    const app = await loadApp(tx, appId);
-    if (app.ownerId !== ownerId) {
-      throw new MerchantConflictError("The app changed owner meanwhile. Try again.");
-    }
-    return change(tx, app, unusable);
-  });
+  const { id: appId, ownerId } =
+    typeof target === "string"
+      ? { id: target, ownerId: await getAppOwnerId(target) }
+      : target;
+  return changeOwnerProfiles(
+    [ownerId, ...otherOwnerIds],
+    async (tx, unusable) => {
+      const app = await loadAppForUpdate(tx, appId, ownerId);
+      return change(tx, app, unusable);
+    },
+  );
 }
 
 /** Make the plane active. The app then uses its own account there, or none. */
-async function setActivePlane(
+export async function setActivePlane(
   tx: ConnectDb,
   { billing }: AppRow,
   livemode: boolean,

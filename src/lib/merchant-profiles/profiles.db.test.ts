@@ -903,7 +903,8 @@ test("users cannot be made to pay on an account that cannot sell to them", async
   mockStripe(t, GERMAN_SELLER);
   await link(one, account("live"), true);
   const app = { id: one, ownerId };
-  const choose = () => saveBillingChoice(app, { billingMode: "merchant" });
+  const live = { accountId: account("live"), livemode: true };
+  const choose = () => saveBillingChoice(app, { billingMode: "merchant" }, live);
 
   await assert.rejects(choose(), MerchantConflictError);
   await saveAccountFlags(
@@ -911,13 +912,51 @@ test("users cannot be made to pay on an account that cannot sell to them", async
     { accountId: account("live"), livemode: true },
     READY,
   );
-  const live = { accountId: account("live"), livemode: true };
   await syncSupplierFromStripe(ownerId, live);
   // A German seller needs a tax id.
   await assert.rejects(choose(), MerchantConflictError);
   await setAppSupplierTaxId({ clientId: one, taxId: "DE1" });
   await choose();
   assert.equal((await getAppBillingConfig(one))?.billingMode, "merchant");
+});
+
+test("a different ready account cannot replace the one validated for merchant billing", async (t) => {
+  const { ownerId, one, account } = await seedTwoApps(t);
+  mockStripe(t, { ...GERMAN_SELLER, country: "US" });
+  const sandbox = { accountId: account("sandbox"), livemode: false };
+  const live = { accountId: account("live"), livemode: true };
+  const replacement = { accountId: account("replacement"), livemode: true };
+  for (const merchant of [sandbox, live, replacement]) {
+    await link(one, merchant.accountId, merchant.livemode);
+    await syncConnectedAccountFlags(one, merchant.accountId, merchant.livemode);
+  }
+  for (const validated of [sandbox, live]) {
+    for (const supplierTaxId of [undefined, "US-1"]) {
+      await assert.rejects(
+        saveBillingChoice(
+          { id: one, ownerId },
+          {
+            billingMode: "merchant",
+            softNegativeUsdMicros: "0",
+            supplierTaxId,
+          },
+          validated,
+        ),
+        MerchantConflictError,
+      );
+      const config = await getAppBillingConfig(one);
+      assert.equal(config?.billingMode, "owner_rollup");
+      assert.equal(config.softNegativeUsdMicros, null);
+      assert.equal(
+        (await getProfileByAccount(validated.accountId))?.supplierTaxId,
+        null,
+      );
+      assert.equal(
+        (await getProfileByAccount(replacement.accountId))?.supplierTaxId,
+        null,
+      );
+    }
+  }
 });
 
 test("an account stored under the wrong Stripe mode is not used there", async (t) => {

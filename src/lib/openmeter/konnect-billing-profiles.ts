@@ -445,9 +445,11 @@ function sanitizeProfileForReplace(
 async function patchKonnectBillingProfileWorkflow(
   profileId: string,
   mutate: (workflow: Record<string, unknown>) => void,
+  signal?: AbortSignal,
 ): Promise<void> {
   const existing = await billingFetch<Record<string, unknown>>(
     `/profiles/${encodeURIComponent(profileId)}`,
+    { signal },
   );
   if (!existing || typeof existing !== "object") {
     throw new Error("Konnect billing profile not found");
@@ -473,6 +475,7 @@ async function patchKonnectBillingProfileWorkflow(
 
   await billingFetch(`/profiles/${encodeURIComponent(profileId)}`, {
     method: "PUT",
+    signal,
     body: JSON.stringify({
       ...sanitizeProfileForReplace(replaceable),
       workflow,
@@ -484,15 +487,20 @@ async function patchKonnectBillingProfileWorkflow(
 export async function updateKonnectBillingProfileProgressiveBilling(input: {
   profileId: string;
   progressiveBilling: boolean;
+  signal?: AbortSignal;
 }): Promise<void> {
-  await patchKonnectBillingProfileWorkflow(input.profileId, (workflow) => {
-    const invoicing =
-      workflow.invoicing && typeof workflow.invoicing === "object"
-        ? { ...(workflow.invoicing as Record<string, unknown>) }
-        : {};
-    invoicing.progressive_billing = input.progressiveBilling;
-    workflow.invoicing = invoicing;
-  });
+  await patchKonnectBillingProfileWorkflow(
+    input.profileId,
+    (workflow) => {
+      const invoicing =
+        workflow.invoicing && typeof workflow.invoicing === "object"
+          ? { ...(workflow.invoicing as Record<string, unknown>) }
+          : {};
+      invoicing.progressive_billing = input.progressiveBilling;
+      workflow.invoicing = invoicing;
+    },
+    input.signal,
+  );
 }
 
 /** Move an existing Konnect profile onto anchored daily collection. */
