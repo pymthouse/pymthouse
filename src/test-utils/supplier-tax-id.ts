@@ -1,3 +1,4 @@
+import { getAppOwnerId } from "@/lib/merchant-profiles/owner-profiles";
 import {
   findTaxIdMerchant,
   saveMerchantTaxId,
@@ -11,6 +12,10 @@ export async function setAppSupplierTaxId(input: {
   /** The app's active plane when omitted. */
   livemode?: boolean;
 }): Promise<void> {
-  const merchant = await findTaxIdMerchant(input.clientId, input.livemode);
+  const merchant = await findTaxIdMerchant(
+    input.clientId,
+    await getAppOwnerId(input.clientId),
+    input.livemode,
+  );
   await pushChangedSupplier(await saveMerchantTaxId(merchant, input.taxId));
 }
