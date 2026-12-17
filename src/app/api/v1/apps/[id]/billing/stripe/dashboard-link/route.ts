@@ -2,6 +2,10 @@ import { NextRequest, NextResponse } from "next/server";
 
 import { getAppMerchantAccount } from "@/lib/merchant-profiles/account";
 import {
+  issueMerchantLink,
+  MerchantConflictError,
+} from "@/lib/merchant-profiles/app-link";
+import {
   canManageMerchantBilling,
   getAuthorizedProviderApp,
   merchantBillingForbiddenResponse,
@@ -31,12 +35,14 @@ export async function POST(
   }
 
   try {
-    const url = await createConnectedAccountDashboardUrl(
-      account.accountId,
-      account.livemode,
+    const url = await issueMerchantLink(auth.app, account, () =>
+      createConnectedAccountDashboardUrl(account.accountId, account.livemode),
     );
     return NextResponse.json({ url });
   } catch (err) {
+    if (err instanceof MerchantConflictError) {
+      return NextResponse.json({ error: err.message }, { status: err.status });
+    }
     console.error(
       "[stripe-dashboard-link] failed:",
       sanitizeForLog(err instanceof Error ? err.message : String(err)),

@@ -109,8 +109,34 @@ move out of owner-editable configuration entirely.
    still pays PymtHouse for the underlying network usage. Both are shown.
 4. **Platform-protection fields are admin-only.** `end_user_cap` and
    `application_fee_bps` are rejected with `403` on the owner path.
-5. **One Stripe connected account per owner**, opted into per app. A Builder
-   onboards Connect once.
+5. **A Stripe connected account belongs to an owner, not to an app.** It is
+   stored once, as a *merchant profile* (one account on one Stripe plane), and
+   apps link to it, one profile per plane. A Builder onboards an account once
+   and can have several. An app may only link to a profile of its own owner.
+   *(Amended 2026-12-15: this first read "one Stripe connected account per
+   owner".)*
+
+### Rolling back while Connect payments are in flight
+
+During the compatibility release, pause app transfers and Stripe account
+changes while a version from before merchant profiles can still write to the
+database. If that version has already transferred an app, wait until every
+pending payment on the previous account has settled and its credit has been
+verified before connecting a replacement in the same Stripe mode.
+
+A live-to-sandbox switch keeps the live account available for settlement. A
+replacement **in the same mode** overwrites that mode's only link. If a
+successful payment arrives late, retrying its webhook cannot recover the
+previous account ID. Match the Stripe payment ID, account, mode, app, end user
+and amount against the credit ledger. Reconcile any missing credit manually
+after checking that it has not already been granted. Never relink the previous
+owner's account to recover a payment.
+
+This is a known limit of the one-link-per-mode model. A separate change is
+needed to retain the account and mode for each payment independently of the
+app's current links. Only settlement may use that history. New charges,
+payment-method restoration and account access still require the current
+owner's active account.
 
 ### Usage reads follow customer id
 
@@ -261,6 +287,20 @@ Shipped (PR #348):
 - Usage reads follow customer id — `resolveCustomerSubjectKeys` backs the owner
   read path, and `classifyUsageAttributionConsistency` reports unattributed
   usage.
+
+Rule 5, in progress:
+
+- `merchant_profiles` holds each account's flags and invoice supplier, and
+  `app_stripe_connect_accounts.merchant_profile_id` links each app and plane to
+  one. `account.updated`, flag refreshes, seller details and the tax id are
+  written to the profile and reach every app on it.
+- For one release the older columns on `app_billing_config` and
+  `app_stripe_connect_accounts` are still read, and are kept as copies of the
+  profile (`src/lib/merchant-profiles/legacy-columns.ts`). Code from before
+  profiles therefore works on the same database. Next, `getAppMerchantAccount`
+  and the supplier readers move to profiles and the columns are dropped.
+- Not built yet: listing, naming and choosing profiles. Until then each app
+  still onboards its own account.
 
 Outstanding:
 

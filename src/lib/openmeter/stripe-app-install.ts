@@ -385,18 +385,18 @@ export async function disconnectStripeConnect(clientId: string): Promise<void> {
       /* best effort */
     }
   }
+  // Disconnect drops the plane the operator was looking at. The other plane's
+  // parked onboarding survives, so switching to it still restores an account.
+  const { disconnectActiveMerchantAccount } = await import(
+    "@/lib/merchant-profiles/app-link"
+  );
+  await disconnectActiveMerchantAccount(clientId);
   await upsertAppBillingConfig(clientId, {
     stripeConnectStatus: "disconnected",
     openmeterStripeAppId: null,
     openmeterBillingProfileId: null,
     connectPaymentsOnly: false,
   });
-  // Disconnect drops the plane the operator was looking at. The other plane's
-  // parked onboarding survives, so switching to it still restores an account.
-  const { disconnectActiveMerchantAccount } = await import(
-    "@/lib/merchant-profiles/account-flags"
-  );
-  await disconnectActiveMerchantAccount(clientId);
 }
 
 export async function purgeExpiredOAuthStates(): Promise<void> {
@@ -514,6 +514,12 @@ export async function getStripeConnectStatus(clientId: string) {
       live: connectPlanePayload(livePlane),
       sandbox: connectPlanePayload(sandboxPlane),
     },
-    ...supplierStatusPayload(config ?? {}),
+    // The row can hold a previous owner's seller, also when the app got an account
+    // of its own after the row was read.
+    ...supplierStatusPayload(
+      config && account?.accountId === config.stripeConnectedAccountId?.trim()
+        ? config
+        : {},
+    ),
   };
 }

@@ -18,11 +18,8 @@ import {
   buildOpenMeterCustomerKey,
   buildSandboxEndUserCustomerKey,
 } from "@/lib/openmeter/customer-key";
-import {
-  applyConnectedAccountWebhookUpdate,
-  disconnectActiveMerchantAccount,
-  __persistConnectedAccountFlagsForTests,
-} from "@/lib/merchant-profiles/account-flags";
+import { applyConnectedAccountWebhookUpdate } from "@/lib/merchant-profiles/account-flags";
+import { disconnectActiveMerchantAccount } from "@/lib/merchant-profiles/app-link";
 import {
   ensureMerchantOwnedStripeCustomer,
   getAppUserStripeCustomer,
@@ -34,11 +31,19 @@ import {
 } from "@/lib/merchant-profiles/account";
 import { startMerchantConnect } from "@/lib/merchant-profiles/onboarding";
 import { switchMerchantConnectPlane } from "@/lib/merchant-profiles/plane-switch";
+import { getAppOwnerId } from "@/lib/merchant-profiles/owner-profiles";
+import { saveAccountFlags } from "@/lib/merchant-profiles/profile-updates";
 import { test } from "@/test-utils/db-guard";
 import {
   cleanupTestApp,
   seedDeveloperAppWithClient,
 } from "@/test-utils/fixtures";
+
+const READY = {
+  chargesEnabled: true,
+  payoutsEnabled: true,
+  detailsSubmitted: true,
+};
 
 test("upsertAppUserStripeCustomer persists the canonical sandbox sbx_eu_ key, not a compound key", async (t) => {
   const app = await seedDeveloperAppWithClient({
@@ -236,7 +241,7 @@ test("applyConnectedAccountWebhookUpdate ignores livemode mismatch", async (t) =
     expectedLivemode: false,
   });
   assert.equal(result.updated, false);
-  assert.equal(result.clientId, app.clientId);
+  assert.deepEqual(result.clientIds, []);
   assert.equal(result.ignored, "livemode_mismatch");
 
   const config = await getAppBillingConfig(app.clientId);
@@ -325,14 +330,11 @@ test("stale Connect flag persist after plane switch does not corrupt active acct
   assert.equal(activeBefore?.stripeConnectedAccountId, "acct_race_sandbox");
 
   // Flag refresh that started on live before the switch finishes afterward.
-  await __persistConnectedAccountFlagsForTests({
-    clientId: app.clientId,
-    accountId: "acct_race_live",
-    livemode: true,
-    chargesEnabled: true,
-    payoutsEnabled: true,
-    detailsSubmitted: true,
-  });
+  await saveAccountFlags(
+    await getAppOwnerId(app.clientId),
+    { accountId: "acct_race_live", livemode: true },
+    READY,
+  );
 
   const activeAfter = await getAppBillingConfig(app.clientId);
   assert.equal(activeAfter?.stripeLivemode, false);
@@ -408,8 +410,7 @@ test("startMerchantConnect uses live Stripe when stripeLivemode true is requeste
   });
 
   const result = await startMerchantConnect({
-    clientId: app.clientId,
-    userId: app.userId,
+    app: { id: app.clientId, ownerId: app.userId },
     stripeLivemode: true,
   });
   assert.equal(result.accountId, "acct_live_onboard");
@@ -473,8 +474,7 @@ test("startMerchantConnect defaults first Connect to sandbox without stripeLivem
   });
 
   const result = await startMerchantConnect({
-    clientId: app.clientId,
-    userId: app.userId,
+    app: { id: app.clientId, ownerId: app.userId },
   });
   assert.equal(result.accountId, "acct_sandbox_onboard");
   assert.ok(auths.every((auth) => auth === "Bearer sk_test_sandbox_connect"));
@@ -785,20 +785,19 @@ test("disconnectActiveMerchantAccount keeps the other plane's account", async (t
   await upsertAppBillingConfig(clientId, {
     stripeConnectedAccountId: accountId("live"),
   });
-  const liveRefresh = {
-    clientId,
-    accountId: accountId("live"),
-    livemode: true,
-    chargesEnabled: true,
-    payoutsEnabled: true,
-    detailsSubmitted: true,
-  };
-  await __persistConnectedAccountFlagsForTests(liveRefresh);
+  const ownerId = await getAppOwnerId(clientId);
+  const liveRefresh = () =>
+    saveAccountFlags(
+      ownerId,
+      { accountId: accountId("live"), livemode: true },
+      READY,
+    );
+  await liveRefresh();
   assert.ok(await getMerchantConnectPlane(clientId, true));
 
   await disconnectActiveMerchantAccount(clientId);
   // A status refresh that started before the disconnect finishes after it.
-  await __persistConnectedAccountFlagsForTests(liveRefresh);
+  await liveRefresh();
 
   assert.equal(await getAppMerchantAccount(clientId), null);
   assert.equal(await getMerchantConnectPlane(clientId, true), null);

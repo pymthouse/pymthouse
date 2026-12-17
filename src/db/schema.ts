@@ -753,15 +753,76 @@ export const appBillingConfig = pgTable(
 );
 
 /**
- * Merchant Connect state parked per Stripe plane, so an app can move between
- * sandbox and live without losing either onboarding.
+ * A merchant profile: one Stripe connected account, on one plane, and who sells
+ * through it. Owned by a developer account and usable by several of its apps,
+ * each linked through `app_stripe_connect_accounts`.
  *
- * `app_billing_config` still holds the *active* plane (`stripe_livemode` plus
- * the `stripe_connected_account_id` / capability flags every consumer reads).
- * This table is the durable copy for each plane the app has onboarded; a plane
- * switch restores the target row into `app_billing_config` and re-syncs flags
- * from Stripe. Supplier columns are deliberately not parked — they are
- * re-derived from the connected account on the next flag sync.
+ * Written only by `src/lib/merchant-profiles/`, which copies each change to the
+ * older columns on `app_billing_config` and `app_stripe_connect_accounts` that
+ * readers still use for one release.
+ */
+export const merchantProfiles = pgTable(
+  "merchant_profiles",
+  {
+    id: text("id").primaryKey(),
+    /** Null means platform-owned. */
+    ownerUserId: text("owner_user_id").references(() => users.id, {
+      onDelete: "cascade",
+    }),
+    /** true = live Stripe platform, false = sandbox. */
+    livemode: boolean("livemode").notNull(),
+    label: text("label").notNull(),
+    stripeConnectedAccountId: text("stripe_connected_account_id").notNull(),
+    /** How the merchant linked: account_link | oauth */
+    stripeOnboardingMethod: text("stripe_onboarding_method"),
+    stripeChargesEnabled: boolean("stripe_charges_enabled")
+      .notNull()
+      .default(false),
+    stripePayoutsEnabled: boolean("stripe_payouts_enabled")
+      .notNull()
+      .default(false),
+    stripeDetailsSubmitted: boolean("stripe_details_submitted")
+      .notNull()
+      .default(false),
+    /** Stripe's `crypto_payments` capability. Null until something reads it. */
+    stripeCryptoPaymentsStatus: text("stripe_crypto_payments_status"),
+    /** When the account could first take payments. */
+    connectedAt: text("connected_at"),
+    /** Invoice supplier. See the same columns on `app_billing_config`. */
+    supplierCountry: text("supplier_country"),
+    supplierName: text("supplier_name"),
+    supplierBusinessType: text("supplier_business_type"),
+    supplierAddressLine1: text("supplier_address_line1"),
+    supplierAddressLine2: text("supplier_address_line2"),
+    supplierAddressCity: text("supplier_address_city"),
+    supplierAddressState: text("supplier_address_state"),
+    supplierAddressPostalCode: text("supplier_address_postal_code"),
+    supplierTaxId: text("supplier_tax_id"),
+    supplierTaxIdOnFileAtStripe: boolean("supplier_tax_id_on_file_at_stripe")
+      .notNull()
+      .default(false),
+    supplierSyncedAt: text("supplier_synced_at"),
+    createdAt: text("created_at")
+      .notNull()
+      .$defaultFn(() => new Date().toISOString()),
+    updatedAt: text("updated_at")
+      .notNull()
+      .$defaultFn(() => new Date().toISOString()),
+  },
+  (t) => [
+    uniqueIndex("idx_merchant_profiles_account").on(t.stripeConnectedAccountId),
+    index("idx_merchant_profiles_owner").on(t.ownerUserId),
+  ],
+);
+
+/**
+ * Which merchant profile an app uses on each Stripe plane. Both links are kept,
+ * so an app can move between sandbox and live (`app_billing_config.stripe_livemode`
+ * picks the active one) without onboarding again.
+ *
+ * The account id and flags here, and on `app_billing_config` for the active
+ * plane, are copies of the profile, kept for one release so older code still
+ * works on this database.
  */
 export const appStripeConnectAccounts = pgTable(
   "app_stripe_connect_accounts",
@@ -772,6 +833,11 @@ export const appStripeConnectAccounts = pgTable(
       .references(() => developerApps.id),
     /** true = live Stripe platform, false = sandbox. */
     livemode: boolean("livemode").notNull(),
+    /** Null only on a row written by code older than merchant profiles. */
+    merchantProfileId: text("merchant_profile_id").references(
+      () => merchantProfiles.id,
+      { onDelete: "restrict" },
+    ),
     stripeConnectedAccountId: text("stripe_connected_account_id").notNull(),
     /** How the merchant linked: account_link | oauth */
     stripeOnboardingMethod: text("stripe_onboarding_method"),
@@ -797,6 +863,7 @@ export const appStripeConnectAccounts = pgTable(
       t.clientId,
       t.livemode,
     ),
+    index("idx_app_stripe_connect_accounts_profile").on(t.merchantProfileId),
     index("idx_app_stripe_connect_accounts_account").on(
       t.stripeConnectedAccountId,
     ),
