@@ -270,8 +270,7 @@ export async function saveBillingChoice(
       const profile = await getAppProfile(appId, plane, tx);
       if (
         !profile ||
-        !merchant ||
-        profile.livemode !== merchant.livemode ||
+        profile.livemode !== merchant?.livemode ||
         profile.stripeConnectedAccountId !== merchant.accountId ||
         (plane === active && unusable.has(appId)) ||
         (enablingMerchant && !canSell(profile, supplierTaxId))

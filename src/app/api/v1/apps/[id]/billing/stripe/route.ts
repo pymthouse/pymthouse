@@ -431,10 +431,15 @@ function parseBillingPatchBody(body: Record<string, unknown>): ParseResult {
   return { ok: true, fields };
 }
 
-function openMeterPatchHttpStatus(message: string): number {
-  if (message.includes("not configured")) return 400;
-  if (message.includes("Cannot reach OpenMeter")) return 503;
-  return 502;
+function billingPatchError(err: unknown): NextResponse {
+  if (err instanceof MerchantConflictError) {
+    return NextResponse.json({ error: err.message }, { status: err.status });
+  }
+  const message = err instanceof Error ? err.message : String(err);
+  let status = 502;
+  if (message.includes("not configured")) status = 400;
+  else if (message.includes("Cannot reach OpenMeter")) status = 503;
+  return NextResponse.json({ error: message }, { status });
 }
 
 /** 403 when a non-admin PATCH tries to set platform-controlled fields. */
@@ -579,14 +584,7 @@ export async function PATCH(
       ...(planeSwitch ? { stripeLivemodeSwitch: planeSwitch } : {}),
     });
   } catch (err) {
-    if (err instanceof MerchantConflictError) {
-      return NextResponse.json({ error: err.message }, { status: err.status });
-    }
-    const message = err instanceof Error ? err.message : String(err);
-    return NextResponse.json(
-      { error: message },
-      { status: openMeterPatchHttpStatus(message) },
-    );
+    return billingPatchError(err);
   }
 }
 
