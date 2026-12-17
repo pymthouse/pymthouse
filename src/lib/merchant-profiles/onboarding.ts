@@ -7,7 +7,6 @@ import { db } from "@/db/index";
 import { appBillingOauthStates } from "@/db/schema";
 import {
   getAppBillingConfig,
-  upsertAppBillingConfig,
   ensureAppStripeBillingReady,
 } from "@/lib/openmeter/billing-profiles";
 import {
@@ -22,7 +21,7 @@ import {
   getParkedMerchantAccount,
 } from "./account";
 import { syncConnectedAccountFlags } from "./account-flags";
-import { linkAppToAccount } from "./app-link";
+import { activateAppPlane, linkAppToAccount } from "./app-link";
 
 export type MerchantConnectMode = "account_link";
 
@@ -93,18 +92,19 @@ export async function startMerchantConnect({
 }): Promise<{ method: "account_link"; url: string; accountId: string }> {
   await ensureOmStarterSideEffect(clientId);
 
-  let existing = await getAppBillingConfig(clientId);
   const linked = await getAppMerchantAccount(clientId);
   // Persist the Payments toggle on this request. Complete-onboarding used to
   // ignore the selected mode and fall through to the owner_rollup sandbox default.
   if (typeof requestedLivemode === "boolean" && !linked) {
-    await upsertAppBillingConfig(clientId, { stripeLivemode: requestedLivemode });
-    existing = await getAppBillingConfig(clientId);
+    await activateAppPlane(clientId, requestedLivemode);
   }
   // The app can switch plane meanwhile: an account and its plane go together.
   const livemode =
     linked?.livemode ??
-    resolveStartMerchantConnectLivemode({ requestedLivemode, config: existing });
+    resolveStartMerchantConnectLivemode({
+      requestedLivemode,
+      config: await getAppBillingConfig(clientId),
+    });
   // Resume this plane's own onboarding. After a plane switch the active config
   // has no account, but the plane may already have a parked acct_ to finish.
   const account = linked ?? (await getParkedMerchantAccount(clientId, livemode));
