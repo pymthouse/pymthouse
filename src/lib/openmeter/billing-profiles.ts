@@ -412,10 +412,9 @@ async function stampMerchantSettlementMetadata(input: {
   > | null | undefined;
   let supplierTaxId = input.config.supplierTaxId;
   if (input.parked) {
-    // `config` has the active merchant's tax id. An account only code older
-    // than merchant profiles knows has no profile, and shared that one.
+    // `config` has the active merchant's tax id.
     const profile = await getProfileByAccount(input.accountId);
-    supplierTaxId = profile ? profile.supplierTaxId : supplierTaxId;
+    supplierTaxId = profile?.supplierTaxId ?? null;
     try {
       accountIdentity = await fetchConnectedAccountIdentity(
         input.accountId,

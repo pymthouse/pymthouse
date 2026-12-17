@@ -45,7 +45,7 @@ export async function getProfileByAccount(
 
 /**
  * The owner's profile for the account, created from `initial` when the account
- * has none. A profile that exists only takes the tax id, if it has none yet.
+ * has none.
  * Null when the account is another owner's, or is on the other plane.
  */
 export async function findOrCreateProfile(
@@ -73,15 +73,7 @@ export async function findOrCreateProfile(
   ) {
     return null;
   }
-  if (profile.supplierTaxId || !initial.supplierTaxId) {
-    return profile;
-  }
-  const [filled] = await tx
-    .update(merchantProfiles)
-    .set({ supplierTaxId: initial.supplierTaxId })
-    .where(eq(merchantProfiles.id, profile.id))
-    .returning();
-  return filled;
+  return profile;
 }
 
 /** Point one plane of the app at `profile`. */
