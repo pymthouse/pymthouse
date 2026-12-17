@@ -17,4 +17,9 @@ test("firstFound gives null only when every answer is null", async () => {
   assert.equal(await firstFound([]), null);
   assert.equal(await firstFound([Promise.resolve(null)]), null);
   await assert.rejects(firstFound([Promise.resolve(null), down()]), /down/);
+  const failed = await firstFound([Promise.reject(undefined)]).then(
+    () => false,
+    () => true,
+  );
+  assert.equal(failed, true);
 });

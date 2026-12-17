@@ -18,9 +18,9 @@ export async function firstFound<T>(
     );
   } catch (err) {
     const { errors } = err as AggregateError;
-    const failure = errors.find((reason) => reason !== nothing);
-    if (failure) {
-      throw failure;
+    const failures = errors.filter((reason) => reason !== nothing);
+    if (failures.length > 0) {
+      throw failures[0];
     }
     return null;
   }
