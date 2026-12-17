@@ -6,7 +6,10 @@ import { formatUsdMicrosForDisplay } from "@/lib/billing/pay-per-use-threshold";
 import { getUnbilledDebtDetails } from "@/lib/billing/unbilled-debt";
 import { calendarMonthBoundsUtc } from "@/lib/billing-utils";
 import { isLegacyAutoTopUpPaymentIntentMetadata } from "@/lib/stripe/legacy-auto-topup";
-import { resolveStripePlatformSecretKey } from "@/lib/stripe/connect-accounts";
+import {
+  resolveStripePlatformSecretKey,
+  StripeRequestError,
+} from "@/lib/stripe/connect-accounts";
 import { firstFound } from "@/lib/first-found";
 import { sanitizeForLog } from "@/lib/sanitize-for-log";
 import { listAppUserStripeAccounts, type AppUserStripeAccount } from "./customers";
@@ -149,15 +152,6 @@ function invoiceDate(seconds: number | null | undefined): string | undefined {
     : undefined;
 }
 
-class StripeConnectRequestError extends Error {
-  constructor(
-    message: string,
-    readonly status: number,
-  ) {
-    super(message);
-  }
-}
-
 async function stripeConnectInvoiceRequest<T>(
   accountId: string,
   path: string,
@@ -174,7 +168,7 @@ async function stripeConnectInvoiceRequest<T>(
     error?: { message?: string };
   };
   if (!response.ok) {
-    throw new StripeConnectRequestError(
+    throw new StripeRequestError(
       `Stripe Connect invoice request failed (${response.status}): ${
         body.error?.message ?? "unknown error"
       }`,
@@ -682,7 +676,7 @@ async function readInvoiceLinks(
 /** Whether the account does not have it, or is a former one we lost access to. */
 function isNotOnAccount(err: unknown, { current }: AppUserStripeAccount): boolean {
   return (
-    err instanceof StripeConnectRequestError &&
+    err instanceof StripeRequestError &&
     (err.status === 404 || (err.status === 403 && !current))
   );
 }

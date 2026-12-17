@@ -61,6 +61,8 @@ test("an app that now covers usage still opens invoices its users paid the merch
   const invoices = [
     { id: "om_merchant", stripeId: "in_merchant", account: accountId },
     { id: "om_platform", stripeId: "in_platform", account: null },
+    // On an account the app's merchant has closed or taken away from us.
+    { id: "om_gone", stripeId: "in_gone", account: "acct_gone" },
   ];
   let merchantAccountDown = false;
   let openMeterDown = false;
@@ -129,6 +131,8 @@ test("an app that now covers usage still opens invoices its users paid the merch
     200,
     "https://invoice.example/in_platform",
   ]);
+
+  assert.deepEqual(await open("om_gone"), [404, undefined]);
 
   // The id the invoice list gave out while the app's users paid the merchant.
   openMeterDown = true;

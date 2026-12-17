@@ -60,7 +60,7 @@ export async function GET(
 
   try {
     const links = await retrievePlatformInvoiceLinks(invoice.externalInvoicingId);
-    if (!links.hostedInvoiceUrl && !links.invoicePdf) {
+    if (!links?.hostedInvoiceUrl && !links?.invoicePdf) {
       return NextResponse.json(
         { error: "Stripe has no hosted page for this invoice." },
         { status: 404 },
