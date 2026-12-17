@@ -467,6 +467,19 @@ async function persistBillingPatch(
     supplierTaxId,
     stripeLivemode,
   } = fields;
+  // First, so a tax id that is refused changes nothing else. Each plane's
+  // merchant has its own: it is for the plane the app moves to.
+  if (supplierTaxId !== undefined) {
+    const { setAppSupplierTaxId } = await import(
+      "@/lib/openmeter/supplier-sync"
+    );
+    await setAppSupplierTaxId({
+      clientId: appId,
+      taxId: supplierTaxId,
+      livemode: stripeLivemode,
+    });
+  }
+
   // Persist OpenMeter profile settings before Neon billingMode/endUserCap so
   // a failed OM write cannot leave the app on a new revenue plane.
   const updated =
@@ -482,19 +495,6 @@ async function persistBillingPatch(
           applicationFeeBps,
         })
       : {};
-
-  // Before the switch, so a tax id that cannot be saved leaves the app where it
-  // is. Each plane's merchant has its own: it is for the plane the app moves to.
-  if (supplierTaxId !== undefined) {
-    const { setAppSupplierTaxId } = await import(
-      "@/lib/openmeter/supplier-sync"
-    );
-    await setAppSupplierTaxId({
-      clientId: appId,
-      taxId: supplierTaxId,
-      livemode: stripeLivemode,
-    });
-  }
 
   const planeSwitch =
     stripeLivemode === undefined
