@@ -32,7 +32,7 @@ import {
 } from "@/lib/merchant-profiles/account";
 import { getAppOwnerId } from "@/lib/merchant-profiles/owner-profiles";
 import {
-  checkAppTakesTaxId,
+  findTaxIdMerchant,
   NoMerchantAccountError,
 } from "@/lib/merchant-profiles/profile-updates";
 import { sanitizeForLog } from "@/lib/sanitize-for-log";
@@ -471,10 +471,12 @@ async function persistBillingPatch(
     stripeLivemode,
   } = fields;
   // Each plane's merchant has its own tax id: it is for the plane the app moves
-  // to. Find out first if it has none there, so a refusal changes nothing.
-  if (supplierTaxId !== undefined) {
-    await checkAppTakesTaxId(appId, stripeLivemode);
-  }
+  // to. Find that merchant first, so a refusal changes nothing, and so the tax id
+  // is saved on it whatever the app is moved to meanwhile.
+  const taxIdMerchant =
+    supplierTaxId === undefined
+      ? null
+      : await findTaxIdMerchant(appId, stripeLivemode);
 
   // Persist OpenMeter profile settings before Neon billingMode/endUserCap so
   // a failed OM write cannot leave the app on a new revenue plane.
@@ -492,16 +494,9 @@ async function persistBillingPatch(
         })
       : {};
 
-  // Before the switch, which waits for Stripe: the account could change meanwhile.
-  if (supplierTaxId !== undefined) {
-    const { setAppSupplierTaxId } = await import(
-      "@/lib/openmeter/supplier-sync"
-    );
-    await setAppSupplierTaxId({
-      clientId: appId,
-      taxId: supplierTaxId,
-      livemode: stripeLivemode,
-    });
+  if (taxIdMerchant && supplierTaxId !== undefined) {
+    const { setSupplierTaxId } = await import("@/lib/openmeter/supplier-sync");
+    await setSupplierTaxId(taxIdMerchant, supplierTaxId);
   }
 
   const planeSwitch =

@@ -38,7 +38,6 @@ import {
 } from "@/lib/openmeter/billing-profiles";
 import { resetHostedOpenMeterClientForTests } from "@/lib/openmeter/client";
 import {
-  setAppSupplierTaxId,
   syncSupplierFromStripe,
 } from "@/lib/openmeter/supplier-sync";
 import { test } from "@/test-utils/db-guard";
@@ -48,6 +47,7 @@ import {
   deleteTestUser,
   seedDeveloperAppWithClient,
 } from "@/test-utils/fixtures";
+import { setAppSupplierTaxId } from "@/test-utils/supplier-tax-id";
 
 const READY = {
   chargesEnabled: true,
@@ -947,7 +947,7 @@ test("spaces around the account id on an app's link are removed, and its tax id 
   const { one, account } = await seedTwoApps(t);
   await link(one, account("live"), true);
   await link(one, account("sandbox"), false);
-  // Migration 0067 trims the id on the profile, not on a parked link.
+  // Older code can store it with spaces again after the migration.
   await db
     .update(appStripeConnectAccounts)
     .set({ stripeConnectedAccountId: ` ${account("live")} ` })

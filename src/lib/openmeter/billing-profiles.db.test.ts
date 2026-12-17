@@ -10,7 +10,6 @@ import { developerApps } from "@/db/schema";
 import { getAppMerchantAccount } from "@/lib/merchant-profiles/account";
 import { linkAppToAccount } from "@/lib/merchant-profiles/app-link";
 import { switchMerchantConnectPlane } from "@/lib/merchant-profiles/plane-switch";
-import { saveAppTaxId } from "@/lib/merchant-profiles/profile-updates";
 import { test } from "@/test-utils/db-guard";
 import {
   cleanupTestApp,
@@ -18,6 +17,7 @@ import {
   deleteTestUser,
   seedDeveloperAppWithClient,
 } from "@/test-utils/fixtures";
+import { setAppSupplierTaxId } from "@/test-utils/supplier-tax-id";
 import {
   prepareAppCustomerStripeBilling,
   upsertAppBillingConfig,
@@ -143,7 +143,9 @@ test("a live payment after a move to sandbox uses the live merchant's tax id", a
       onboardingMethod: "account_link",
     });
   }
-  await saveAppTaxId(app.clientId, "DE1", true);
+  const setLiveTaxId = (taxId: string | null) =>
+    setAppSupplierTaxId({ clientId: app.clientId, taxId, livemode: true });
+  await setLiveTaxId("DE1");
   await switchMerchantConnectPlane({ clientId: app.clientId, livemode: false });
 
   const stamped: Array<Record<string, string> | undefined> = [];
@@ -156,10 +158,10 @@ test("a live payment after a move to sandbox uses the live merchant's tax id", a
     });
   await settle();
   // Without it, a German seller cannot invoice and PymtHouse sells instead.
-  await saveAppTaxId(app.clientId, null, true);
+  await setLiveTaxId(null);
   await settle();
   // Older code gave the app to a new owner: the tax id is still the old one's.
-  await saveAppTaxId(app.clientId, "DE1", true);
+  await setLiveTaxId("DE1");
   const nextOwner = await createTestUser();
   t.after(() => deleteTestUser(nextOwner));
   await db
