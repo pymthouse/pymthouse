@@ -11,7 +11,6 @@ import {
   uniqueIndex,
   index,
   jsonb,
-  type AnyPgColumn,
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
 import type { DiscoveryPolicy } from "@/lib/discovery-plans";
@@ -743,14 +742,6 @@ export const appBillingConfig = pgTable(
     /** ISO timestamp of the last successful sync from the connected account. */
     supplierSyncedAt: text("supplier_synced_at"),
     connectedAt: text("connected_at"),
-    /**
-     * The merchant profile the account, flags, seller and tax id above were last
-     * copied from (`src/lib/merchant-profiles/legacy-columns.ts`).
-     */
-    copiedFromProfileId: text("copied_from_profile_id").references(
-      (): AnyPgColumn => merchantProfiles.id,
-      { onDelete: "set null" },
-    ),
     createdAt: text("created_at")
       .notNull()
       .$defaultFn(() => new Date().toISOString()),

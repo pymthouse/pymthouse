@@ -35,8 +35,8 @@ export async function getAppOwnerId(appId: string): Promise<string> {
  * or apps it touches.
  *
  * `unusable` holds the apps whose active account is not their owner's to use.
- * Their active columns are left alone, so a change that replaces such an app's account must
- * take it out of the set.
+ * They keep it but cannot charge on it, so a change that replaces such an app's
+ * account must take it out of the set.
  */
 export async function changeOwnerProfiles<T>(
   ownerIds: string[],
@@ -64,13 +64,10 @@ export async function changeOwnerProfiles<T>(
   });
 }
 
-/**
- * Create the profile of an account that only older code stored. When
- * two owners stored it, one of them gets it and the other cannot use it.
- */
-export async function createProfileFromLegacyColumns(
+/** The owners of the apps that store the account, on any plane. */
+export async function listAccountAppOwnerIds(
   accountId: string,
-): Promise<void> {
+): Promise<string[]> {
   const rows = await db
     .selectDistinct({ ownerId: developerApps.ownerId })
     .from(developerApps)
@@ -85,7 +82,16 @@ export async function createProfileFromLegacyColumns(
         eq(appStripeConnectAccounts.stripeConnectedAccountId, accountId),
       ),
     );
-  for (const { ownerId } of rows) {
-    await changeOwnerProfiles([ownerId], async () => undefined);
-  }
+  return rows.map(({ ownerId }) => ownerId);
+}
+
+/**
+ * Create the profile of an account that only older code stored. When
+ * two owners stored it, one of them gets it and the other cannot use it.
+ */
+export async function createProfileFromLegacyColumns(
+  accountId: string,
+): Promise<void> {
+  const ownerIds = await listAccountAppOwnerIds(accountId);
+  await changeOwnerProfiles(ownerIds, async () => undefined);
 }

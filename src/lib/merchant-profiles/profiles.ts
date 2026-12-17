@@ -6,7 +6,11 @@
 import { and, eq } from "drizzle-orm";
 import { v4 as uuidv4 } from "uuid";
 import { db } from "@/db/index";
-import { appStripeConnectAccounts, merchantProfiles } from "@/db/schema";
+import {
+  appStripeConnectAccounts,
+  developerApps,
+  merchantProfiles,
+} from "@/db/schema";
 import type { ConnectDb } from "./account";
 
 export type MerchantProfile = typeof merchantProfiles.$inferSelect;
@@ -15,20 +19,42 @@ export type MerchantProfile = typeof merchantProfiles.$inferSelect;
 export type StripeAccountRef = { accountId: string; livemode: boolean };
 
 /**
- * Joins an app's link to its profile, but only where that profile is the owner's
- * and for the stored account and plane: older code can give an app to a new
- * owner, or store another account, and leave the link's profile as it was.
+ * Joins an app and its link to the link's profile, but only where that profile is
+ * the app owner's and for the stored account and plane: older code can give an app
+ * to a new owner, or store another account, and leave the link's profile as it was.
  */
-export function linkedProfileOf(ownerId: string) {
-  return and(
-    eq(merchantProfiles.id, appStripeConnectAccounts.merchantProfileId),
-    eq(merchantProfiles.ownerUserId, ownerId),
-    eq(merchantProfiles.livemode, appStripeConnectAccounts.livemode),
-    eq(
-      merchantProfiles.stripeConnectedAccountId,
-      appStripeConnectAccounts.stripeConnectedAccountId,
-    ),
-  );
+export const ownLinkedProfile = and(
+  eq(merchantProfiles.id, appStripeConnectAccounts.merchantProfileId),
+  eq(merchantProfiles.ownerUserId, developerApps.ownerId),
+  eq(merchantProfiles.livemode, appStripeConnectAccounts.livemode),
+  eq(
+    merchantProfiles.stripeConnectedAccountId,
+    appStripeConnectAccounts.stripeConnectedAccountId,
+  ),
+);
+
+/** The profile the app uses on one plane, if it is its owner's. */
+export async function getAppProfile(
+  appId: string,
+  livemode: boolean,
+  exec: ConnectDb = db,
+): Promise<MerchantProfile | null> {
+  const [row] = await exec
+    .select({ profile: merchantProfiles })
+    .from(appStripeConnectAccounts)
+    .innerJoin(
+      developerApps,
+      eq(developerApps.id, appStripeConnectAccounts.clientId),
+    )
+    .innerJoin(merchantProfiles, ownLinkedProfile)
+    .where(
+      and(
+        eq(appStripeConnectAccounts.clientId, appId),
+        eq(appStripeConnectAccounts.livemode, livemode),
+      ),
+    )
+    .limit(1);
+  return row?.profile ?? null;
 }
 
 export async function getProfileByAccount(

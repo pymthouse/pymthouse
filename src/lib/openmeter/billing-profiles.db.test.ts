@@ -3,6 +3,10 @@ import { randomUUID } from "node:crypto";
 import type { TestContext } from "node:test";
 
 import type { OpenMeter } from "@openmeter/sdk";
+import { eq } from "drizzle-orm";
+
+import { db } from "@/db/index";
+import { developerApps } from "@/db/schema";
 import { getAppMerchantAccount } from "@/lib/merchant-profiles/account";
 import { linkAppToAccount } from "@/lib/merchant-profiles/app-link";
 import { switchMerchantConnectPlane } from "@/lib/merchant-profiles/plane-switch";
@@ -10,6 +14,8 @@ import { saveAppTaxId } from "@/lib/merchant-profiles/profile-updates";
 import { test } from "@/test-utils/db-guard";
 import {
   cleanupTestApp,
+  createTestUser,
+  deleteTestUser,
   seedDeveloperAppWithClient,
 } from "@/test-utils/fixtures";
 import {
@@ -152,9 +158,22 @@ test("a live payment after a move to sandbox uses the live merchant's tax id", a
   // Without it, a German seller cannot invoice and PymtHouse sells instead.
   await saveAppTaxId(app.clientId, null, true);
   await settle();
+  // Older code gave the app to a new owner: the tax id is still the old one's.
+  await saveAppTaxId(app.clientId, "DE1", true);
+  const nextOwner = await createTestUser();
+  t.after(() => deleteTestUser(nextOwner));
+  await db
+    .update(developerApps)
+    .set({ ownerId: nextOwner })
+    .where(eq(developerApps.id, app.clientId));
+  await settle();
+  await db
+    .update(developerApps)
+    .set({ ownerId: app.userId })
+    .where(eq(developerApps.id, app.clientId));
 
   assert.deepEqual(
     stamped.map((metadata) => metadata?.[SETTLEMENT_CHARGE_MODEL_KEY]),
-    ["direct", "destination"],
+    ["direct", "destination", "destination"],
   );
 });

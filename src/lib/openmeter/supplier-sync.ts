@@ -130,7 +130,7 @@ function savedSellerProfileId(config: {
  * whose active account is not this one sell as another merchant now, or as none:
  * one can switch or disconnect while another's is pushed. A sandbox merchant is
  * never pushed: real invoices are made from these profiles, and its customers
- * are on the free one.
+ * are on the free one. Nor is one Stripe has not told us the country of yet.
  */
 async function pushSupplier(
   appIds: string[],
@@ -144,7 +144,10 @@ async function pushSupplier(
   for (const appId of appIds) {
     try {
       const config = await getAppBillingConfig(appId);
-      if (config?.stripeConnectedAccountId?.trim() !== accountId) {
+      if (
+        config?.stripeConnectedAccountId?.trim() !== accountId ||
+        !config.supplierCountry
+      ) {
         continue;
       }
       const profileId = savedSellerProfileId(config);
@@ -167,14 +170,11 @@ async function pushSupplier(
   }
 }
 
-/**
- * Push the supplier stored for the app's active merchant, without asking
- * Stripe. Does nothing until Stripe has told us who that merchant is.
- */
+/** Push the supplier stored for the app's active merchant, without asking Stripe. */
 export async function pushStoredSupplier(appId: string): Promise<void> {
   const config = await getAppBillingConfig(appId);
   const accountId = config?.stripeConnectedAccountId?.trim();
-  if (accountId && config?.supplierCountry) {
+  if (accountId && config) {
     await pushSupplier([appId], { accountId, livemode: config.stripeLivemode });
   }
 }
@@ -228,10 +228,12 @@ export async function setAppSupplierTaxId(input: {
 }): Promise<void> {
   const taxId = input.taxId?.trim() || null;
   const saved = await saveAppTaxId(input.clientId, taxId, input.livemode);
-  await pushSupplier(saved.appIds, {
-    accountId: saved.profile.stripeConnectedAccountId,
-    livemode: saved.profile.livemode,
-  });
+  if (saved) {
+    await pushSupplier(saved.appIds, {
+      accountId: saved.profile.stripeConnectedAccountId,
+      livemode: saved.profile.livemode,
+    });
+  }
 }
 
 /** Prefer direct when supplier is complete; otherwise destination (platform MoR). */

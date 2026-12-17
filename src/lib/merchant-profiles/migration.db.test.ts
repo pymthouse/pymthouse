@@ -12,15 +12,12 @@ import postgres from "postgres";
 
 import { test } from "@/test-utils/db-guard";
 
-const STATEMENTS = [
+const FILES = [
   "0067_merchant_profiles.sql",
   "0068_merchant_profiles_shared.sql",
   "0069_merchant_profile_copied_from.sql",
-].flatMap((file) =>
-  readFileSync(path.join(process.cwd(), "drizzle", file), "utf8").split(
-    "--> statement-breakpoint",
-  ),
-);
+  "0070_merchant_profiles_checks.sql",
+];
 
 type Sql = postgres.ReservedSql;
 
@@ -50,14 +47,17 @@ async function beforeMigration(t: TestContext): Promise<Sql> {
     );
   }
   await sql`ALTER TABLE app_stripe_connect_accounts DROP COLUMN merchant_profile_id`;
-  await sql`ALTER TABLE app_billing_config DROP COLUMN copied_from_profile_id`;
   return sql;
 }
 
-async function migrate(sql: Sql): Promise<void> {
+/** Like Drizzle: everything pending in one transaction. */
+async function migrate(sql: Sql, files = FILES): Promise<void> {
   await sql`BEGIN`;
-  for (const statement of STATEMENTS) {
-    await sql.unsafe(statement);
+  for (const file of files) {
+    const text = readFileSync(path.join(process.cwd(), "drizzle", file), "utf8");
+    for (const statement of text.split("--> statement-breakpoint")) {
+      await sql.unsafe(statement);
+    }
   }
   await sql`COMMIT`;
 }
@@ -135,19 +135,9 @@ test("0067 gives every account one profile and every app a link for each plane i
   });
   await park(sql, "both", "acct_both_live", true);
   await park(sql, "both", "acct_both_sandbox", false);
-  await addApp(sql, "shared_1", "cat", {
-    account: "acct_shared",
-    livemode: true,
-    supplier: "Old name",
-    syncedAt: "2026-01-01",
-  });
-  await addApp(sql, "shared_2", "cat", {
-    account: "acct_shared",
-    livemode: true,
-    supplier: "Cat LLC",
-    syncedAt: "2026-02-01",
-    taxId: "DE2",
-  });
+  // A disconnect left the sandbox merchant's tax id on the app.
+  await addApp(sql, "left_tax", "cat", { account: null, livemode: false, taxId: "DE2" });
+  await park(sql, "left_tax", "acct_left_tax", true);
   // The parked copy disagrees with the account the app uses.
   await addApp(sql, "mismatch", "dan", { account: "acct_used", livemode: true });
   await park(sql, "mismatch", "acct_stale", true);
@@ -160,10 +150,9 @@ test("0067 gives every account one profile and every app a link for each plane i
     { app: "active_only", livemode: false, account: "acct_active" },
     { app: "both", livemode: false, account: "acct_both_sandbox" },
     { app: "both", livemode: true, account: "acct_both_live" },
+    { app: "left_tax", livemode: true, account: "acct_left_tax" },
     { app: "mismatch", livemode: true, account: "acct_used" },
     { app: "parked_only", livemode: false, account: "acct_parked" },
-    { app: "shared_1", livemode: true, account: "acct_shared" },
-    { app: "shared_2", livemode: true, account: "acct_shared" },
   ]);
 
   const profiles = await sql`
@@ -177,44 +166,11 @@ test("0067 gives every account one profile and every app a link for each plane i
       ["acct_both_live", "bob", "Name of both", true, "Bob GmbH", "DE1"],
       // Stripe's details describe the live account; the typed tax id was shared.
       ["acct_both_sandbox", "bob", "Name of both", false, null, "DE1"],
+      ["acct_left_tax", "cat", "Name of left_tax", false, null, null],
       ["acct_parked", "ann", "Name of parked_only", false, null, null],
-      ["acct_shared", "cat", "Name of shared_2", true, "Cat LLC", "DE2"],
       // Still the owner's, with no app on it.
       ["acct_stale", "dan", "Name of mismatch", false, null, null],
       ["acct_used", "dan", "Name of mismatch", true, null, null],
-    ],
-  );
-
-  // Apps on one account now agree: on the copy last read from Stripe.
-  const shared = await sql`
-    SELECT c.client_id AS app, c.supplier_tax_id AS tax, c.supplier_name AS supplier,
-      l.stripe_charges_enabled AS charges
-    FROM app_billing_config c
-    JOIN app_stripe_connect_accounts l ON l.client_id = c.client_id
-    WHERE c.client_id LIKE 'shared%' ORDER BY 1`;
-  assert.deepEqual(
-    shared.map((row) => Object.values(row)),
-    [
-      ["shared_1", "DE2", "Cat LLC", true],
-      ["shared_2", "DE2", "Cat LLC", true],
-    ],
-  );
-
-  // Each billing row names the merchant its details are from.
-  const copied = await sql`
-    SELECT c.client_id AS app, p.stripe_connected_account_id AS account
-    FROM app_billing_config c LEFT JOIN merchant_profiles p ON p.id = c.copied_from_profile_id
-    ORDER BY 1`;
-  assert.deepEqual(
-    copied.map((row) => Object.values(row)),
-    [
-      ["active_only", "acct_active"],
-      ["blank", null],
-      ["both", "acct_both_live"],
-      ["mismatch", "acct_used"],
-      ["parked_only", null],
-      ["shared_1", "acct_shared"],
-      ["shared_2", "acct_shared"],
     ],
   );
 
@@ -222,6 +178,24 @@ test("0067 gives every account one profile and every app a link for each plane i
   await sql`DELETE FROM users WHERE id = 'dan'`;
   const left = await sql`SELECT 1 FROM merchant_profiles WHERE owner_user_id = 'dan'`;
   assert.equal(left.length, 0);
+});
+
+test("0070 leaves alone what was there before it, as on staging", async (t) => {
+  const sql = await beforeMigration(t);
+  const before0070 = FILES.slice(0, -1);
+  await addApp(sql, "one", "ann", { account: "acct_x", livemode: true });
+  await addApp(sql, "two", "ann", { account: "acct_x", livemode: true });
+  await addApp(sql, "left_tax", "ann", { account: null, livemode: false, taxId: "DE1" });
+  await park(sql, "left_tax", "acct_left_tax", true);
+  await migrate(sql, before0070);
+
+  await migrate(sql, FILES.slice(-1));
+
+  assert.equal((await links(sql)).length, 3);
+  const [profile] = await sql`
+    SELECT supplier_tax_id AS tax FROM merchant_profiles
+    WHERE stripe_connected_account_id = 'acct_left_tax'`;
+  assert.equal(profile.tax, "DE1");
 });
 
 const CONFLICTS: Array<[string, RegExp, (sql: Sql) => Promise<void>]> = [
@@ -242,6 +216,15 @@ const CONFLICTS: Array<[string, RegExp, (sql: Sql) => Promise<void>]> = [
     },
   ],
   [
+    // Their flags can disagree, and 0068 has made them the same.
+    "apps share an account",
+    /apps share a Stripe account, .*: acct_x$/,
+    async (sql) => {
+      await addApp(sql, "one", "ann", { account: "acct_x", livemode: true });
+      await addApp(sql, "two", "ann", { account: "acct_x", livemode: true });
+    },
+  ],
+  [
     "apps sharing an account have different tax ids",
     /different tax ids: acct_x/,
     async (sql) => {
@@ -252,7 +235,7 @@ const CONFLICTS: Array<[string, RegExp, (sql: Sql) => Promise<void>]> = [
 ];
 
 for (const [name, message, seed] of CONFLICTS) {
-  test(`0067 stops and changes nothing when ${name}`, async (t) => {
+  test(`the migration stops and changes nothing when ${name}`, async (t) => {
     const sql = await beforeMigration(t);
     await seed(sql);
     await assert.rejects(migrate(sql), message);
