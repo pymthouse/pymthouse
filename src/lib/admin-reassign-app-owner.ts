@@ -7,18 +7,14 @@ import {
   ownerHasPrepaidCredits,
 } from "@/lib/account-deletion";
 import { loadAppBalanceBinding } from "@/lib/clearinghouse/authority";
-import { handAppToOwner } from "@/lib/merchant-profiles/app-link";
+import { handAppToOwner, MerchantConflictError } from "@/lib/merchant-profiles/app-link";
 import { getOwnerPrepaidCreditBalance } from "@/lib/openmeter/credit-allowance-summary";
 import { isPlatformDefaultAppRow } from "@/lib/platform-default-app";
-import {
-  ensureProviderAdminMembership,
-  getProviderApp,
-  removeProviderAdminMembership,
-} from "@/lib/provider-apps";
+import { getProviderApp } from "@/lib/provider-apps";
 
 export type ReassignAppOwnerResult =
   | { ok: true; ownerId: string }
-  | { ok: false; status: 400 | 404; error: string };
+  | { ok: false; status: 400 | 404 | 409; error: string };
 
 export async function reassignAppOwner(input: {
   appId: string;
@@ -75,16 +71,20 @@ export async function reassignAppOwner(input: {
     };
   }
 
-  const previousOwnerId = app.ownerId;
-  if (!(await handAppToOwner(app.id, newOwnerUserId))) {
-    return {
-      ok: false,
-      status: 400,
-      error:
-        "This app's Stripe account is used by another app or belongs to another owner. Disconnect Stripe from this app first.",
-    };
+  try {
+    if (await handAppToOwner(app, newOwnerUserId)) {
+      return { ok: true, ownerId: newOwnerUserId };
+    }
+  } catch (err) {
+    if (err instanceof MerchantConflictError) {
+      return { ok: false, status: err.status, error: err.message };
+    }
+    throw err;
   }
-  await removeProviderAdminMembership(previousOwnerId, app.id);
-  await ensureProviderAdminMembership(newOwnerUserId, app.id);
-  return { ok: true, ownerId: newOwnerUserId };
+  return {
+    ok: false,
+    status: 400,
+    error:
+      "This app's Stripe account is used by another app or belongs to another owner. Disconnect Stripe from this app first.",
+  };
 }

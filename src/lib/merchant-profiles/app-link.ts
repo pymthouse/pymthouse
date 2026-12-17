@@ -16,6 +16,10 @@ import {
   platformDefaultEndUserCap,
 } from "@/lib/billing/platform-billing-defaults";
 import type { StripeOnboardingMethod } from "@/lib/stripe/connect-accounts";
+import {
+  ensureProviderAdminMembership,
+  removeProviderAdminMembership,
+} from "@/lib/provider-apps";
 import type { ConnectDb } from "./account";
 import { changeOwnerProfiles, getAppOwnerId } from "./owner-profiles";
 import {
@@ -30,9 +34,10 @@ import {
 /** The app and its owner at authorization time, including for platform admins. */
 export type MerchantApp = { id: string; ownerId: string };
 
-type AppRow = {
-  ownerId: string;
-  name: string;
+type AppRow = Pick<
+  typeof developerApps.$inferSelect,
+  "ownerId" | "name" | "balanceAuthority" | "isPlatformDefault"
+> & {
   billing: typeof appBillingConfig.$inferSelect;
 };
 
@@ -66,6 +71,8 @@ export async function loadAppForUpdate(
     .select({
       ownerId: developerApps.ownerId,
       name: developerApps.name,
+      balanceAuthority: developerApps.balanceAuthority,
+      isPlatformDefault: developerApps.isPlatformDefault,
       billing: appBillingConfig,
     })
     .from(appBillingConfig)
@@ -236,19 +243,23 @@ export async function disconnectActiveMerchantAccount(
 }
 
 /**
- * Give the app, and the profiles it uses, to a new owner. False, and nothing
- * changed, when another app uses one of them too, or when the app stores a
- * third owner's account: it would collect on somebody else's account.
+ * Move the app, its owner's membership and its profiles together. The caller
+ * supplies the owner whose balance it checked. Return false if another app
+ * uses a profile or the app stores a third owner's account.
  */
 export async function handAppToOwner(
-  appId: string,
+  target: MerchantApp,
   newOwnerId: string,
 ): Promise<boolean> {
+  const appId = target.id;
   const handOver = async (
     tx: ConnectDb,
     app: AppRow,
     unusable: Set<string>,
   ) => {
+    if (app.balanceAuthority === "m4" || app.isPlatformDefault === 1) {
+      throw new MerchantConflictError("This app can no longer be reassigned.");
+    }
     const links = await tx
       .select({
         accountId: appStripeConnectAccounts.stripeConnectedAccountId,
@@ -299,6 +310,8 @@ export async function handAppToOwner(
       .update(developerApps)
       .set({ ownerId: newOwnerId, updatedAt })
       .where(eq(developerApps.id, appId));
+    await removeProviderAdminMembership(app.ownerId, appId, tx);
+    await ensureProviderAdminMembership(newOwnerId, appId, tx);
     // Older code can have moved the app and left its profile behind. Back with
     // that profile's owner, the app uses it again.
     for (const profile of profiles) {
@@ -309,5 +322,5 @@ export async function handAppToOwner(
     unusable.delete(appId);
     return true;
   };
-  return changeApp(appId, handOver, [newOwnerId]);
+  return changeApp(target, handOver, [newOwnerId]);
 }

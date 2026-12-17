@@ -380,7 +380,7 @@ test("PATCH cannot change billing settings or switch planes after an owner trans
     const response = await PATCH(
       {
         json: async () => {
-          assert.equal(await handAppToOwner(app.clientId, newOwnerId), true);
+          assert.equal(await handAppToOwner({ id: app.clientId, ownerId: app.userId }, newOwnerId), true);
           return body;
         },
       } as never,
@@ -394,7 +394,7 @@ test("PATCH cannot change billing settings or switch planes after an owner trans
     assert.equal(row.invoiceLeadUsdMicros, null);
     assert.equal(row.progressiveBilling, true);
     assert.equal(remote.mock.callCount(), 0);
-    assert.equal(await handAppToOwner(app.clientId, app.userId), true);
+    assert.equal(await handAppToOwner({ id: app.clientId, ownerId: newOwnerId }, app.userId), true);
   }
 });
 
@@ -554,7 +554,7 @@ test("PATCH cannot set the tax id of an app that gets a new owner while it is re
   const response = await PATCH(
     {
       json: async () => {
-        assert.equal(await handAppToOwner(app.clientId, newOwnerId), true);
+        assert.equal(await handAppToOwner({ id: app.clientId, ownerId: app.userId }, newOwnerId), true);
         return { supplierTaxId: "DE1" };
       },
     } as never,
@@ -616,11 +616,11 @@ for (const { meanwhile, change, status, error } of [
   },
   {
     meanwhile: "app goes to a new owner",
-    change: async ({ clientId }: SeededDeveloperApp, _: string, t: TestContext) => {
+    change: async ({ clientId, userId }: SeededDeveloperApp, _: string, t: TestContext) => {
       const newOwnerId = await createTestUser();
       // After the app's own cleanup, which removes it first.
       t.after(() => deleteTestUser(newOwnerId));
-      assert.equal(await handAppToOwner(clientId, newOwnerId), true);
+      assert.equal(await handAppToOwner({ id: clientId, ownerId: userId }, newOwnerId), true);
     },
     status: 409,
     error: /another developer account/,
@@ -825,7 +825,7 @@ for (const step of [
       openmeterStripeAppId: "om_stripe",
       openmeterBillingProfileId: "om_profile",
     });
-    const transfer = () => handAppToOwner(app.clientId, nextOwner);
+    const transfer = () => handAppToOwner({ id: app.clientId, ownerId: app.userId }, nextOwner);
     let issued = 0;
     t.mock.method(globalThis, "fetch", async (url: string) => {
       if (url.endsWith("/v2/core/accounts")) {

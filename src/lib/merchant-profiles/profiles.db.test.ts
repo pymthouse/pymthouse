@@ -847,7 +847,7 @@ test("an app older code gave to a new owner cannot change the profile left behin
   // It cannot take the profile to a third owner, only go back to it.
   const third = await createTestUser();
   t.after(() => deleteTestUser(third));
-  assert.equal(await handAppToOwner(one, third), false);
+  assert.equal(await handAppToOwner({ id: one, ownerId: nextOwner }, third), false);
   await switchMerchantConnectPlane({ clientId: one, livemode: true });
   assert.deepEqual(await getProfileByAccount(account("live")), before);
   assert.deepEqual(
@@ -862,7 +862,7 @@ test("an app older code gave to a new owner cannot change the profile left behin
     { ...READY, payoutsEnabled: false },
   );
   const now = await getProfileByAccount(account("live"));
-  assert.equal(await handAppToOwner(one, ownerId), true);
+  assert.equal(await handAppToOwner({ id: one, ownerId: nextOwner }, ownerId), true);
   assert.equal(await getAppOwnerId(one), ownerId);
   const back = await getAppBillingConfig(one);
   assert.equal(back?.stripeConnectedAccountId, account("live"));
@@ -1135,7 +1135,7 @@ test("handing an app over leaves behind an account it no longer uses", async (t)
     });
   }
 
-  assert.equal(await handAppToOwner(one, recipient.userId), true);
+  assert.equal(await handAppToOwner({ id: one, ownerId }, recipient.userId), true);
 
   assert.equal((await getProfileByAccount(account("own")))?.ownerUserId, ownerId);
   assert.equal((await getAppMerchantAccount(one))?.accountId, account("theirs"));
@@ -1143,7 +1143,7 @@ test("handing an app over leaves behind an account it no longer uses", async (t)
   assert.equal(linked?.stripeConnectedAccountId, account("theirs"));
   // Back to its first owner, so the test apps can be removed.
   await disconnectActiveMerchantAccount(one);
-  assert.equal(await handAppToOwner(one, ownerId), true);
+  assert.equal(await handAppToOwner({ id: one, ownerId: recipient.userId }, ownerId), true);
 });
 
 test("a merchant's tax id does not follow the app to another account", async (t) => {
@@ -1337,7 +1337,7 @@ test("a link and a transfer at the same time never leave an app on another owner
     await link(one, accountId, true);
     const [linked, moved] = await Promise.allSettled([
       link(two, accountId, true),
-      handAppToOwner(one, nextOwner),
+      handAppToOwner({ id: one, ownerId }, nextOwner),
     ]);
 
     const transferred = moved.status === "fulfilled" && moved.value;
@@ -1347,7 +1347,7 @@ test("a link and a transfer at the same time never leave an app on another owner
 
     await disconnectActiveMerchantAccount(two);
     if (transferred) {
-      await handAppToOwner(one, ownerId);
+      await handAppToOwner({ id: one, ownerId: nextOwner }, ownerId);
     }
   }
 });
