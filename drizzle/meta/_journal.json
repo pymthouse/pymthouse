@@ -498,6 +498,13 @@
       "when": 1788500800000,
       "tag": "0069_merchant_profile_copied_from",
       "breakpoints": true
+    },
+    {
+      "idx": 71,
+      "version": "7",
+      "when": 1788500900000,
+      "tag": "0070_merchant_profiles_checks",
+      "breakpoints": true
     }
   ]
 }

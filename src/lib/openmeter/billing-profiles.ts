@@ -6,7 +6,7 @@ import {
   appStripeLivemode,
   getAppMerchantAccount,
 } from "@/lib/merchant-profiles/account";
-import { getProfileByAccount } from "@/lib/merchant-profiles/profiles";
+import { getAppProfile } from "@/lib/merchant-profiles/profiles";
 import { sanitizeForLog } from "@/lib/sanitize-for-log";
 import { eq } from "drizzle-orm";
 import { v4 as uuidv4 } from "uuid";
@@ -413,8 +413,11 @@ async function stampMerchantSettlementMetadata(input: {
   let supplierTaxId = input.config.supplierTaxId;
   if (input.parked) {
     // `config` has the active merchant's tax id.
-    const profile = await getProfileByAccount(input.accountId);
-    supplierTaxId = profile?.supplierTaxId ?? null;
+    const profile = await getAppProfile(input.clientId, input.livemode);
+    supplierTaxId =
+      profile?.stripeConnectedAccountId === input.accountId
+        ? profile.supplierTaxId
+        : null;
     try {
       accountIdentity = await fetchConnectedAccountIdentity(
         input.accountId,

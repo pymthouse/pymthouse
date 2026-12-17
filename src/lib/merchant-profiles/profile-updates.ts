@@ -4,26 +4,31 @@
 import { and, eq, sql, type SQL } from "drizzle-orm";
 import type { PgUpdateSetSource } from "drizzle-orm/pg-core";
 import {
+  appBillingConfig,
   appStripeConnectAccounts,
+  developerApps,
   merchantProfiles,
 } from "@/db/schema";
 import type { ConnectDb } from "./account";
 import { changeApp } from "./app-link";
-import { changeOwnerProfiles } from "./owner-profiles";
+import { changeOwnerProfiles, listAccountAppOwnerIds } from "./owner-profiles";
 import {
-  linkedProfileOf,
+  getAppProfile,
+  ownLinkedProfile,
   type MerchantProfile,
   type StripeAccountRef,
 } from "./profiles";
 
 export type ProfileUpdate = {
   profile: MerchantProfile;
-  /** Every app linked to the profile, on whichever plane is active. */
+  /** Every app that uses the profile, on whichever plane is active. */
   appIds: string[];
 };
 
+/** `unusable` is the set `changeOwnerProfiles` gives. */
 async function updateProfile(
   tx: ConnectDb,
+  unusable: ReadonlySet<string>,
   profileWhere: SQL | undefined,
   values: PgUpdateSetSource<typeof merchantProfiles>,
 ): Promise<ProfileUpdate | null> {
@@ -36,10 +41,27 @@ async function updateProfile(
     return null;
   }
   const links = await tx
-    .select({ appId: appStripeConnectAccounts.clientId })
+    .select({
+      appId: appStripeConnectAccounts.clientId,
+      activeLivemode: appBillingConfig.stripeLivemode,
+    })
     .from(appStripeConnectAccounts)
-    .where(eq(appStripeConnectAccounts.merchantProfileId, profile.id));
-  return { profile, appIds: links.map((link) => link.appId) };
+    .innerJoin(
+      developerApps,
+      eq(developerApps.id, appStripeConnectAccounts.clientId),
+    )
+    .innerJoin(
+      appBillingConfig,
+      eq(appBillingConfig.clientId, appStripeConnectAccounts.clientId),
+    )
+    .innerJoin(merchantProfiles, ownLinkedProfile)
+    .where(eq(merchantProfiles.id, profile.id));
+  // On its active plane, an unusable app is on another account than it links to.
+  const usedBy = links.filter(
+    (link) =>
+      link.activeLivemode !== profile.livemode || !unusable.has(link.appId),
+  );
+  return { profile, appIds: usedBy.map((link) => link.appId) };
 }
 
 /**
@@ -51,9 +73,13 @@ async function updateAccountProfile(
   account: StripeAccountRef,
   values: PgUpdateSetSource<typeof merchantProfiles>,
 ): Promise<ProfileUpdate | null> {
-  return changeOwnerProfiles([ownerId], (tx) =>
+  // Older code can have given an app on the account to another owner. Naming
+  // that owner too keeps the app from charging on an account it cannot follow.
+  const appOwnerIds = await listAccountAppOwnerIds(account.accountId);
+  return changeOwnerProfiles([ownerId, ...appOwnerIds], (tx, unusable) =>
     updateProfile(
       tx,
+      unusable,
       and(
         eq(merchantProfiles.ownerUserId, ownerId),
         eq(merchantProfiles.stripeConnectedAccountId, account.accountId),
@@ -127,15 +153,19 @@ export class NoMerchantAccountError extends Error {
 }
 
 /**
- * Store the tax id the developer typed, on the merchant the app uses on that
- * plane (the active one when omitted). Throws `NoMerchantAccountError` when it
- * has none there: a tax id belongs to a merchant, so it cannot wait for one.
+ * Run `change` on the profile a tax id for the app belongs to: its merchant on
+ * that plane (the active one when omitted). Throws `NoMerchantAccountError` when
+ * it has none there: a tax id belongs to a merchant, so it cannot wait for one.
  */
-export async function saveAppTaxId(
+async function withTaxIdProfile<T>(
   appId: string,
-  taxId: string | null,
-  livemode?: boolean,
-): Promise<ProfileUpdate> {
+  livemode: boolean | undefined,
+  change: (
+    tx: ConnectDb,
+    profile: MerchantProfile,
+    unusable: ReadonlySet<string>,
+  ) => Promise<T>,
+): Promise<T> {
   return changeApp(appId, async (tx, app, unusable) => {
     const plane = livemode ?? app.billing.stripeLivemode;
     if (app.billing.stripeLivemode === plane && unusable.has(appId)) {
@@ -143,26 +173,33 @@ export async function saveAppTaxId(
         "This Stripe account belongs to another developer account",
       );
     }
-    const [link] = await tx
-      .select({ profileId: merchantProfiles.id })
-      .from(appStripeConnectAccounts)
-      .innerJoin(merchantProfiles, linkedProfileOf(app.ownerId))
-      .where(
-        and(
-          eq(appStripeConnectAccounts.clientId, appId),
-          eq(appStripeConnectAccounts.livemode, plane),
-        ),
-      );
-    const saved =
-      link &&
-      (await updateProfile(tx, eq(merchantProfiles.id, link.profileId), {
-        supplierTaxId: taxId,
-      }));
-    if (!saved) {
+    const profile = await getAppProfile(appId, plane, tx);
+    if (!profile) {
       throw new NoMerchantAccountError(
         `Connect a ${plane ? "live" : "sandbox"} Stripe account before saving a tax id`,
       );
     }
-    return saved;
+    return change(tx, profile, unusable);
   });
+}
+
+/** Throw if `saveAppTaxId` would refuse, to find out before changing anything else. */
+export async function checkAppTakesTaxId(
+  appId: string,
+  livemode?: boolean,
+): Promise<void> {
+  await withTaxIdProfile(appId, livemode, async () => undefined);
+}
+
+/** Store the tax id the developer typed, for every app on that merchant. */
+export async function saveAppTaxId(
+  appId: string,
+  taxId: string | null,
+  livemode?: boolean,
+): Promise<ProfileUpdate | null> {
+  return withTaxIdProfile(appId, livemode, (tx, profile, unusable) =>
+    updateProfile(tx, unusable, eq(merchantProfiles.id, profile.id), {
+      supplierTaxId: taxId,
+    }),
+  );
 }

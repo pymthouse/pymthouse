@@ -306,6 +306,43 @@ test("PATCH with a tax id for a plane without an account changes nothing", async
   assert.equal(config?.softNegativeUsdMicros, null);
 });
 
+test("PATCH does not save the tax id when the settings before it fail", async (t) => {
+  const app = await seedDeveloperAppWithClient({ status: "approved" });
+  installSession(app, "developer");
+  t.after(async () => {
+    setProviderAppSessionResolverForTests(null);
+    await cleanupTestApp(app);
+  });
+  t.mock.method(globalThis, "fetch", async () => {
+    throw new Error("offline");
+  });
+  const accountId = `acct_sandbox_${app.clientId}`;
+  await linkAppToAccount({
+    appId: app.clientId,
+    accountId,
+    livemode: false,
+    onboardingMethod: "account_link",
+  });
+  await upsertAppBillingConfig(app.clientId, {
+    openmeterStripeAppId: "stripe_app",
+    openmeterBillingProfileId: "prof_tenant",
+    progressiveBilling: true,
+  });
+
+  const { PATCH } = await import("./route");
+  const response = await PATCH(
+    new Request(`http://localhost/api/v1/apps/${app.clientId}/billing/stripe`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ progressiveBilling: false, supplierTaxId: "DE1" }),
+    }) as never,
+    { params: Promise.resolve({ id: app.clientId }) },
+  );
+
+  assert.notEqual(response.status, 200);
+  assert.equal((await getProfileByAccount(accountId))?.supplierTaxId, null);
+});
+
 test("PATCH rejects billingMode and stripeLivemode in the same body", async (t) => {
   const app = await seedDeveloperAppWithClient({ status: "approved" });
   installSession(app, "developer");

@@ -148,13 +148,22 @@ export async function handAppToOwner(
     unusable: Set<string>,
   ) => {
     const links = await tx
-      .select({ accountId: appStripeConnectAccounts.stripeConnectedAccountId })
+      .select({
+        accountId: appStripeConnectAccounts.stripeConnectedAccountId,
+        livemode: appStripeConnectAccounts.livemode,
+      })
       .from(appStripeConnectAccounts)
       .where(eq(appStripeConnectAccounts.clientId, appId));
+    // Older code can have replaced the active account and left the link to the
+    // one before, which the app no longer uses: that one stays with its owner.
+    const active = app.billing.stripeConnectedAccountId?.trim();
+    const used = links.filter(
+      (link) => !active || link.livemode !== app.billing.stripeLivemode,
+    );
     const accountIds = [
-      app.billing.stripeConnectedAccountId ?? "",
-      ...links.map((link) => link.accountId),
-    ].map((accountId) => accountId.trim());
+      ...(active ? [active] : []),
+      ...used.map((link) => link.accountId.trim()),
+    ];
     const profiles = await tx
       .select()
       .from(merchantProfiles)
