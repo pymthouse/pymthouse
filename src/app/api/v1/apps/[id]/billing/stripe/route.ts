@@ -31,6 +31,7 @@ import {
   type MerchantAccount,
 } from "@/lib/merchant-profiles/account";
 import { getAppOwnerId } from "@/lib/merchant-profiles/owner-profiles";
+import { NoMerchantAccountError } from "@/lib/merchant-profiles/profile-updates";
 import { sanitizeForLog } from "@/lib/sanitize-for-log";
 import type {
   MerchantConnectPlaneSwitch,
@@ -482,12 +483,8 @@ async function persistBillingPatch(
         })
       : {};
 
-  const planeSwitch =
-    stripeLivemode === undefined
-      ? null
-      : await persistStripeLivemodePatch(appId, stripeLivemode);
-
-  // After the switch: each plane's merchant has its own tax id.
+  // Before the switch, so a tax id that cannot be saved leaves the app where it
+  // is. Each plane's merchant has its own: it is for the plane the app moves to.
   if (supplierTaxId !== undefined) {
     const { setAppSupplierTaxId } = await import(
       "@/lib/openmeter/supplier-sync"
@@ -495,10 +492,14 @@ async function persistBillingPatch(
     await setAppSupplierTaxId({
       clientId: appId,
       taxId: supplierTaxId,
-      // Another request can move the app again before this one saves.
       livemode: stripeLivemode,
     });
   }
+
+  const planeSwitch =
+    stripeLivemode === undefined
+      ? null
+      : await persistStripeLivemodePatch(appId, stripeLivemode);
 
   if (billingMode !== undefined || endUserCap !== undefined) {
     const merchantProfileId =
@@ -609,6 +610,9 @@ export async function PATCH(
       ...(planeSwitch ? { stripeLivemodeSwitch: planeSwitch } : {}),
     });
   } catch (err) {
+    if (err instanceof NoMerchantAccountError) {
+      return NextResponse.json({ error: err.message }, { status: err.status });
+    }
     const message = err instanceof Error ? err.message : String(err);
     return NextResponse.json(
       { error: message },

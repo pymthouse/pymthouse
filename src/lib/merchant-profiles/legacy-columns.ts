@@ -12,21 +12,21 @@
  * code. Older code has one tax id per app and leaves it there when it switches
  * plane or disconnects; `copiedFromProfileId` says whose it was.
  *
- * Known limits. Older code does not record which account a value was for, so
- * these sequences, run on older code after this code has run, are misread:
- * - a tax id changed on one plane, then a switch: it goes to the plane now active;
- * - a seller read from Stripe, then another account put in its place, before that
- *   one is read: the new account gets the old seller until the next read;
- * - the same account disconnected and connected again, then a new tax id: the
- *   profile keeps the one it had;
- * - an app given to another owner: it misses webhooks for its account until it
- *   is handed over again with this code;
- * - apps on one account that read different sellers: the one whose row changed
- *   last wins, field by field.
+ * Older code does not record which account a tax id or a seller was for. Both are
+ * taken in only for the merchant the row was copied from, so one merchant's never
+ * end up on another's invoices.
+ *
+ * Known limits, for what older code does after this code has run:
+ * - a tax id typed for an account connected since, or switched to, is dropped.
+ *   That account's seller is too, until the next read from Stripe;
+ * - of two apps on one account given different tax ids, the one whose row
+ *   changed last wins;
+ * - an app given to another owner misses webhooks for its account until it is
+ *   handed over again with this code.
  * So after a rollback, do not change tax ids, Stripe accounts or app owners
  * until this code runs again.
  */
-import { and, asc, eq, sql } from "drizzle-orm";
+import { asc, eq } from "drizzle-orm";
 import {
   appBillingConfig,
   appStripeConnectAccounts,
@@ -36,6 +36,7 @@ import {
 import type { ConnectDb } from "./account";
 import {
   findOrCreateProfile,
+  linkedProfileOf,
   setAppProfile,
   type MerchantProfile,
 } from "./profiles";
@@ -111,9 +112,7 @@ function accountIdOf(
 
 /**
  * The owner's apps with their billing row, locked, and their links. `profile`
- * is null where the linked one is not this owner's, or not for the stored
- * account: older code can give an app to a new owner, or store another account,
- * and leave the link to the profile as it was. `copiedFrom` is the profile the
+ * is null where `linkedProfileOf` finds none. `copiedFrom` is the profile the
  * billing row was last copied from, as it still was then.
  */
 async function loadOwnerApps(tx: ConnectDb, ownerId: string) {
@@ -140,18 +139,7 @@ async function loadOwnerApps(tx: ConnectDb, ownerId: string) {
       developerApps,
       eq(developerApps.id, appStripeConnectAccounts.clientId),
     )
-    .leftJoin(
-      merchantProfiles,
-      and(
-        eq(merchantProfiles.id, appStripeConnectAccounts.merchantProfileId),
-        eq(merchantProfiles.ownerUserId, ownerId),
-        eq(merchantProfiles.livemode, appStripeConnectAccounts.livemode),
-        eq(
-          merchantProfiles.stripeConnectedAccountId,
-          sql`btrim(${appStripeConnectAccounts.stripeConnectedAccountId})`,
-        ),
-      ),
-    )
+    .leftJoin(merchantProfiles, linkedProfileOf(ownerId))
     .where(eq(developerApps.ownerId, ownerId));
   return apps.map((app) => ({
     ...app,
@@ -167,17 +155,6 @@ function typedTaxId({ config, copiedFrom }: OwnerApp) {
   return supplierTaxId === (copiedFrom?.supplierTaxId ?? null)
     ? {}
     : { supplierTaxId };
-}
-
-/**
- * The seller, if older code read it from Stripe since the billing row was
- * copied. It blanks the date on a plane switch, but keeps it on a disconnect.
- */
-function syncedSupplier({ config, copiedFrom }: OwnerApp) {
-  const isNew =
-    config.supplierSyncedAt &&
-    config.supplierSyncedAt !== copiedFrom?.supplierSyncedAt;
-  return isNew ? supplierColumns(config) : {};
 }
 
 /** What the older columns say about the app's account on one plane. */
@@ -196,45 +173,103 @@ function legacyAccount(app: OwnerApp, livemode: boolean) {
     linked?.profile?.stripeConnectedAccountId === accountId
       ? linked.profile
       : null;
-  /** What older code last read from Stripe. */
-  const fromStripe = {
-    stripeChargesEnabled: row.stripeChargesEnabled,
-    stripePayoutsEnabled: row.stripePayoutsEnabled,
-    stripeDetailsSubmitted: row.stripeDetailsSubmitted,
-    ...(active ? syncedSupplier(app) : {}),
-  };
+  // Older code leaves the last merchant's tax id and seller on the row.
+  const ownDetails =
+    active &&
+    (!app.copiedFrom ||
+      app.copiedFrom.stripeConnectedAccountId === accountId);
   return {
     app,
     accountId,
     livemode,
-    fromStripe,
     /** Null when the app is not linked to this account's profile. */
     profile,
     updatedAt: row.updatedAt,
-    values: {
+    account: {
       ...accountColumns(row),
       // Connecting OpenMeter's Stripe app writes this column too.
       connectedAt: profile?.connectedAt ?? row.connectedAt,
-      ...fromStripe,
-      // One typed while the app has no account is for the next one it gets.
-      ...(active || (!profile && !accountIdOf(config)) ? typedTaxId(app) : {}),
     },
+    taxId: ownDetails ? typedTaxId(app) : {},
+    /** The seller older code last read from Stripe. */
+    seller:
+      ownDetails && config.supplierSyncedAt ? supplierColumns(config) : null,
   };
 }
 
-type LegacyAccount = NonNullable<ReturnType<typeof legacyAccount>>;
+/** What one app's older columns say about the account of `profile`. */
+type LegacyCopy = {
+  profile: MerchantProfile;
+  flags: Pick<
+    AccountColumns,
+    "stripeChargesEnabled" | "stripePayoutsEnabled" | "stripeDetailsSubmitted"
+  >;
+  /** The other columns older code can have changed. */
+  values: Partial<AccountColumns> & { supplierTaxId?: string | null };
+  seller: SupplierColumns | null;
+  updatedAt: string;
+};
 
 /**
  * Older code refreshes one app at a time, so apps on one account can disagree on
  * whether Stripe lets it charge. Only yes when they all say so: the next refresh
  * corrects a wrong no, while a wrong yes takes payments on a restricted account.
  */
-function agreedFlags(copies: { values: LegacyAccount["fromStripe"] }[]) {
+function agreedFlags(copies: LegacyCopy[]): LegacyCopy["flags"] {
   return {
-    stripeChargesEnabled: copies.every((c) => c.values.stripeChargesEnabled),
-    stripePayoutsEnabled: copies.every((c) => c.values.stripePayoutsEnabled),
-    stripeDetailsSubmitted: copies.every((c) => c.values.stripeDetailsSubmitted),
+    stripeChargesEnabled: copies.every((c) => c.flags.stripeChargesEnabled),
+    stripePayoutsEnabled: copies.every((c) => c.flags.stripePayoutsEnabled),
+    stripeDetailsSubmitted: copies.every((c) => c.flags.stripeDetailsSubmitted),
   };
+}
+
+/** The last seller read from Stripe, whole, if it is newer than the profile's. */
+function newestSeller(profile: MerchantProfile, copies: LegacyCopy[]) {
+  let newest: SupplierColumns = profile;
+  for (const { seller } of copies) {
+    if (
+      seller?.supplierSyncedAt &&
+      seller.supplierSyncedAt > (newest.supplierSyncedAt ?? "")
+    ) {
+      newest = seller;
+    }
+  }
+  return supplierColumns(newest);
+}
+
+/** What the copies of one profile, oldest first, change on it. */
+function changesFrom(profile: MerchantProfile, copies: LegacyCopy[]) {
+  // Only what each copy changed: apps on one account can have changed others.
+  const changed: Partial<MerchantProfile> = {};
+  for (const { values } of copies) {
+    Object.assign(changed, differing(profile, values));
+  }
+  return differing(profile, {
+    ...changed,
+    ...newestSeller(profile, copies),
+    ...agreedFlags(copies),
+  });
+}
+
+/** Bring the profiles up to date with what older code wrote on their copies. */
+async function updateProfilesFrom(
+  tx: ConnectDb,
+  copies: LegacyCopy[],
+): Promise<void> {
+  copies.sort((a, b) => a.updatedAt.localeCompare(b.updatedAt));
+  const profiles = new Map(copies.map(({ profile }) => [profile.id, profile]));
+  for (const profile of profiles.values()) {
+    const changed = changesFrom(
+      profile,
+      copies.filter((copy) => copy.profile.id === profile.id),
+    );
+    if (Object.keys(changed).length > 0) {
+      await tx
+        .update(merchantProfiles)
+        .set({ ...changed, updatedAt: new Date().toISOString() })
+        .where(eq(merchantProfiles.id, profile.id));
+    }
+  }
 }
 
 /**
@@ -254,51 +289,42 @@ export async function takeInLegacyWrites(
   );
 
   const unusable: string[] = [];
-  const copies: {
-    profile: MerchantProfile;
-    values: LegacyAccount["fromStripe"];
-    updatedAt: string;
-  }[] = [];
-  for (const account of accounts) {
-    const { app, profile: linked, updatedAt } = account;
+  const copies: LegacyCopy[] = [];
+  for (const { app, profile: linked, taxId, ...account } of accounts) {
+    const copy = {
+      flags: account.account,
+      seller: account.seller,
+      updatedAt: account.updatedAt,
+    };
     if (linked) {
-      copies.push({ profile: linked, values: account.values, updatedAt });
+      const values = { ...account.account, ...taxId };
+      copies.push({ ...copy, profile: linked, values });
       continue;
     }
     const profile = await findOrCreateProfile(
       tx,
       { ownerId, label: app.name },
       account,
-      account.values,
+      { ...account.account, ...account.seller, ...taxId },
     );
     if (profile) {
       await setAppProfile(tx, app.id, profile);
-      copies.push({ profile, values: account.fromStripe, updatedAt });
+      // The same account connected again: the tax id was changed since.
+      const values = app.copiedFrom?.id === profile.id ? taxId : {};
+      copies.push({ ...copy, profile, values });
     } else if (account.livemode === app.config.stripeLivemode) {
       unusable.push(app.id);
     }
   }
 
-  // Only the fields each app's copy changed, as apps on one account can each
-  // have changed others. Oldest first, so the latest change to a field wins.
-  copies.sort((a, b) => a.updatedAt.localeCompare(b.updatedAt));
-  for (const { profile, values } of copies) {
-    const flags = agreedFlags(copies.filter((c) => c.profile.id === profile.id));
-    const changed = differing(profile, { ...values, ...flags });
-    if (Object.keys(changed).length > 0) {
-      await tx
-        .update(merchantProfiles)
-        .set({ ...changed, updatedAt: new Date().toISOString() })
-        .where(eq(merchantProfiles.id, profile.id));
-    }
-  }
+  await updateProfilesFrom(tx, copies);
 
   for (const app of apps) {
     if (app.copiedFrom && !accountIdOf(app.config)) {
       // Older code disconnected that merchant, or moved to a plane without one.
       await tx
         .update(appBillingConfig)
-        .set({ ...NO_MERCHANT, ...typedTaxId(app) })
+        .set(NO_MERCHANT)
         .where(eq(appBillingConfig.clientId, app.id));
     }
   }
@@ -348,6 +374,6 @@ function activeColumns({ config, links }: OwnerApp) {
       copiedFromProfileId: active.id,
     };
   }
-  // A tax id typed while the app has no account is for the one it connects.
+  // Older code lets a tax id be typed before the app's first account.
   return accountIdOf(config) ? NO_MERCHANT : null;
 }

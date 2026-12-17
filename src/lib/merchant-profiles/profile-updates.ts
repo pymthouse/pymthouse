@@ -4,14 +4,17 @@
 import { and, eq, sql, type SQL } from "drizzle-orm";
 import type { PgUpdateSetSource } from "drizzle-orm/pg-core";
 import {
-  appBillingConfig,
   appStripeConnectAccounts,
   merchantProfiles,
 } from "@/db/schema";
 import type { ConnectDb } from "./account";
 import { changeApp } from "./app-link";
 import { changeOwnerProfiles } from "./owner-profiles";
-import type { MerchantProfile, StripeAccountRef } from "./profiles";
+import {
+  linkedProfileOf,
+  type MerchantProfile,
+  type StripeAccountRef,
+} from "./profiles";
 
 export type ProfileUpdate = {
   profile: MerchantProfile;
@@ -118,52 +121,48 @@ export async function saveStripeSupplier(
   });
 }
 
+/** The app has no account of its own to store the value on. */
+export class NoMerchantAccountError extends Error {
+  readonly status = 409;
+}
+
 /**
  * Store the tax id the developer typed, on the merchant the app uses on that
- * plane (the active one when omitted). With no account there yet, the app keeps
- * it for the account it connects, and the result is null.
+ * plane (the active one when omitted). Throws `NoMerchantAccountError` when it
+ * has none there: a tax id belongs to a merchant, so it cannot wait for one.
  */
 export async function saveAppTaxId(
   appId: string,
   taxId: string | null,
   livemode?: boolean,
-): Promise<ProfileUpdate | null> {
+): Promise<ProfileUpdate> {
   return changeApp(appId, async (tx, app, unusable) => {
     const plane = livemode ?? app.billing.stripeLivemode;
-    const isActive = app.billing.stripeLivemode === plane;
-    if (isActive && unusable.has(appId)) {
-      throw new Error("This Stripe account belongs to another developer account");
+    if (app.billing.stripeLivemode === plane && unusable.has(appId)) {
+      throw new NoMerchantAccountError(
+        "This Stripe account belongs to another developer account",
+      );
     }
     const [link] = await tx
       .select({ profileId: merchantProfiles.id })
       .from(appStripeConnectAccounts)
-      .innerJoin(
-        merchantProfiles,
-        eq(merchantProfiles.id, appStripeConnectAccounts.merchantProfileId),
-      )
+      .innerJoin(merchantProfiles, linkedProfileOf(app.ownerId))
       .where(
         and(
           eq(appStripeConnectAccounts.clientId, appId),
           eq(appStripeConnectAccounts.livemode, plane),
-          eq(merchantProfiles.ownerUserId, app.ownerId),
-          eq(
-            merchantProfiles.stripeConnectedAccountId,
-            appStripeConnectAccounts.stripeConnectedAccountId,
-          ),
         ),
       );
-    if (link) {
-      return updateProfile(tx, eq(merchantProfiles.id, link.profileId), {
+    const saved =
+      link &&
+      (await updateProfile(tx, eq(merchantProfiles.id, link.profileId), {
         supplierTaxId: taxId,
-      });
+      }));
+    if (!saved) {
+      throw new NoMerchantAccountError(
+        `Connect a ${plane ? "live" : "sandbox"} Stripe account before saving a tax id`,
+      );
     }
-    if (!isActive) {
-      throw new Error("The app moved to the other Stripe mode. Try again.");
-    }
-    await tx
-      .update(appBillingConfig)
-      .set({ supplierTaxId: taxId, updatedAt: new Date().toISOString() })
-      .where(eq(appBillingConfig.clientId, appId));
-    return null;
+    return saved;
   });
 }

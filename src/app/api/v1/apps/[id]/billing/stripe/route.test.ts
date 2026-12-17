@@ -267,6 +267,40 @@ test("PATCH with a tax id and a plane saves the tax id for the plane it moves to
   assert.equal(await taxId("live"), "DE-LIVE");
 });
 
+test("PATCH with a tax id for a plane without an account leaves the app where it is", async (t) => {
+  const app = await seedDeveloperAppWithClient({ status: "approved" });
+  installSession(app, "developer");
+  t.after(async () => {
+    setProviderAppSessionResolverForTests(null);
+    await cleanupTestApp(app);
+  });
+  await linkAppToAccount({
+    appId: app.clientId,
+    accountId: `acct_sandbox_${app.clientId}`,
+    livemode: false,
+    onboardingMethod: "account_link",
+  });
+
+  const { PATCH } = await import("./route");
+  const response = await PATCH(
+    new Request(`http://localhost/api/v1/apps/${app.clientId}/billing/stripe`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ stripeLivemode: true, supplierTaxId: "DE1" }),
+    }) as never,
+    { params: Promise.resolve({ id: app.clientId }) },
+  );
+
+  assert.equal(response.status, 409);
+  assert.match((await response.json()).error, /Connect a live Stripe account/);
+  const { getAppBillingConfig } = await import(
+    "@/lib/openmeter/billing-profiles"
+  );
+  const config = await getAppBillingConfig(app.clientId);
+  assert.equal(config?.stripeLivemode, false);
+  assert.equal(config?.supplierTaxId, null);
+});
+
 test("PATCH rejects billingMode and stripeLivemode in the same body", async (t) => {
   const app = await seedDeveloperAppWithClient({ status: "approved" });
   installSession(app, "developer");

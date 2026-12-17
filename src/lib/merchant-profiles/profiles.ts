@@ -14,6 +14,23 @@ export type MerchantProfile = typeof merchantProfiles.$inferSelect;
 /** A Stripe connected account and the plane it is on. */
 export type StripeAccountRef = { accountId: string; livemode: boolean };
 
+/**
+ * Joins an app's link to its profile, but only where that profile is the owner's
+ * and for the stored account and plane: older code can give an app to a new
+ * owner, or store another account, and leave the link's profile as it was.
+ */
+export function linkedProfileOf(ownerId: string) {
+  return and(
+    eq(merchantProfiles.id, appStripeConnectAccounts.merchantProfileId),
+    eq(merchantProfiles.ownerUserId, ownerId),
+    eq(merchantProfiles.livemode, appStripeConnectAccounts.livemode),
+    eq(
+      merchantProfiles.stripeConnectedAccountId,
+      appStripeConnectAccounts.stripeConnectedAccountId,
+    ),
+  );
+}
+
 export async function getProfileByAccount(
   accountId: string,
   exec: ConnectDb = db,
