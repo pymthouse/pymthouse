@@ -306,6 +306,37 @@ test("PATCH with a tax id for a plane without an account changes nothing", async
   assert.equal(config?.softNegativeUsdMicros, null);
 });
 
+test("PATCH with a tax id and merchant billing but no account says it is not ready", async (t) => {
+  const app = await seedDeveloperAppWithClient({ status: "approved" });
+  installSession(app, "developer");
+  t.after(async () => {
+    setProviderAppSessionResolverForTests(null);
+    await cleanupTestApp(app);
+  });
+
+  const { PATCH } = await import("./route");
+  const response = await PATCH(
+    new Request(`http://localhost/api/v1/apps/${app.clientId}/billing/stripe`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        billingMode: "merchant",
+        supplierTaxId: "DE1",
+        softNegativeUsdMicros: "5000000",
+      }),
+    }) as never,
+    { params: Promise.resolve({ id: app.clientId }) },
+  );
+
+  assert.equal(response.status, 400);
+  const { getAppBillingConfig } = await import(
+    "@/lib/openmeter/billing-profiles"
+  );
+  const config = await getAppBillingConfig(app.clientId);
+  assert.equal(config?.softNegativeUsdMicros ?? null, null);
+  assert.notEqual(config?.billingMode, "merchant");
+});
+
 test("PATCH does not save the tax id when the settings before it fail", async (t) => {
   const app = await seedDeveloperAppWithClient({ status: "approved" });
   installSession(app, "developer");
