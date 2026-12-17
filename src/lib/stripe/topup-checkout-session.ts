@@ -20,6 +20,7 @@ import {
   getAppMerchantAccount,
   isMerchantAccountReady,
 } from "@/lib/merchant-profiles/account";
+import { recordConnectPayment } from "@/lib/merchant-profiles/connect-payments";
 import { ensureMerchantOwnedStripeCustomer } from "@/lib/merchant-profiles/customers";
 import {
   resolveTopUpReturnUrl,
@@ -134,6 +135,14 @@ export async function createMerchantEndUserTopUpCheckoutSession(input: {
       amount_usd_micros: input.amountUsdMicros.toString(),
       ...creditRouting,
     },
+  });
+  // Settles on this account even if the app is relinked before it is paid.
+  // Nothing is paid yet, so a failure here fails the request.
+  await recordConnectPayment({
+    paymentId: session.sessionId,
+    appId,
+    accountId,
+    livemode,
   });
 
   return {

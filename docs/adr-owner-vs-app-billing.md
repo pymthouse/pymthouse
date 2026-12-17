@@ -120,23 +120,27 @@ move out of owner-editable configuration entirely.
 
 During the compatibility release, pause app transfers and Stripe account
 changes while a version from before merchant profiles can still write to the
-database. If that version has already transferred an app, wait until every
-pending payment on the previous account has settled and its credit has been
-verified before connecting a replacement in the same Stripe mode.
+database.
 
-A live-to-sandbox switch keeps the live account available for settlement. A
-replacement **in the same mode** overwrites that mode's only link. If a
-successful payment arrives late, retrying its webhook cannot recover the
-previous account ID. Match the Stripe payment ID, account, mode, app, end user
-and amount against the credit ledger. Reconcile any missing credit manually
-after checking that it has not already been granted. Never relink the previous
-owner's account to recover a payment.
+Each Connect payment carries its own record of the connected account and Stripe
+mode that took it (`stripe_connect_payments`, keyed by the Checkout session or
+PaymentIntent ID Stripe assigned). The record is written when the payment is
+created. A late payment therefore settles on that account and mode, even after
+the app moves to another owner and connects a replacement in the same mode.
+The record is keyed by an ID Stripe assigns, so a later payment on the same
+account cannot claim it. Only settlement reads it. New charges, payment-method
+restoration and account access still require the current owner's active
+account. Never relink the previous owner's account to recover a payment.
 
-This is a known limit of the one-link-per-mode model. A separate change is
-needed to retain the account and mode for each payment independently of the
-app's current links. Only settlement may use that history. New charges,
-payment-method restoration and account access still require the current
-owner's active account.
+An auto top-up records its PaymentIntent after Stripe has charged the card, so a
+failed write only logs. The payment then settles the way an unrecorded one
+does.
+
+A payment created by a version that does not write these records still settles
+through the app's links: the active account for its mode, or the account a
+live-to-sandbox switch kept. Before connecting a replacement in the same mode,
+wait until every payment such a version created on the previous account has
+settled.
 
 ### Usage reads follow customer id
 

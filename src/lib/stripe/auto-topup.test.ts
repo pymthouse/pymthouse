@@ -55,6 +55,7 @@ function merchantRuntime(
       id: "pi_ok",
       status: "succeeded",
     }),
+    recordConnectPayment: async () => {},
     grantAllowanceUsdMicros: async () => GRANT_RESULT,
     resolveAppUserExternalId: async ({ externalUserId }) => externalUserId,
     prepaidPaymentMetadata: async () => ({ pymthouse_credit_authority: "openmeter" }),
@@ -413,6 +414,35 @@ test("tryAutoTopUpIfEnabled returns failed when PaymentIntent is not succeeded",
     status: "failed",
     reason: "stripe_status_requires_action",
   });
+});
+
+test("an auto-top-up records the account and mode that took the PaymentIntent", async (t) => {
+  const recorded: unknown[] = [];
+  withRuntime(t, {
+    getAppMerchantAccount: async () => ({ accountId: "acct_1", livemode: false }),
+    recordConnectPayment: async (payment) => {
+      recorded.push(payment);
+    },
+  });
+  await tryAutoTopUpIfEnabled(uniqueIds("recorded"));
+  assert.deepEqual(recorded, [
+    { paymentId: "pi_ok", appId: "dev_app_1", accountId: "acct_1", livemode: false },
+  ]);
+});
+
+test("an auto-top-up still grants when its payment cannot be recorded", async (t) => {
+  let granted = false;
+  withRuntime(t, {
+    recordConnectPayment: async () => {
+      throw new Error("db down");
+    },
+    grantAllowanceUsdMicros: async () => {
+      granted = true;
+      return GRANT_RESULT;
+    },
+  });
+  assert.equal((await tryAutoTopUpIfEnabled(uniqueIds("unrecorded"))).status, "charged");
+  assert.equal(granted, true);
 });
 
 test("tryAutoTopUpIfEnabled still reports charged when the grant fails", async (t) => {

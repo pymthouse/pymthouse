@@ -582,8 +582,16 @@ test("parked Connect plane still matches in-flight settlement webhooks", async (
   } = await import("@/lib/merchant-profiles/account");
   const {
     merchantActiveConnectedAccountMatches,
-    merchantTopUpAccountMatches,
+    merchantSettlementDenial,
   } = await import("@/lib/stripe/topup-ownership");
+  // A payment created before records were kept settles through the app's links.
+  const settlementDenial = (account: string, livemode: boolean) =>
+    merchantSettlementDenial({
+      clientId: app.clientId,
+      account,
+      paymentId: `cs_unrecorded_${randomUUID()}`,
+      livemode,
+    });
   const { db: database } = await import("@/db/index");
   const { appStripeConnectAccounts } = await import("@/db/schema");
 
@@ -622,21 +630,15 @@ test("parked Connect plane still matches in-flight settlement webhooks", async (
       ?.livemode,
     false,
   );
-  assert.equal(
-    await merchantTopUpAccountMatches(app.clientId, "acct_park_sandbox"),
-    true,
-  );
+  assert.equal(await settlementDenial("acct_park_sandbox", false), null);
   assert.equal(await appLivemodeMatchesWebhookPlane(app.clientId, false), true);
   assert.equal(
-    await merchantTopUpAccountMatches(app.clientId, "acct_unknown"),
-    false,
+    await settlementDenial("acct_unknown", false),
+    "connect_account_mismatch",
   );
 
   // Active live account still matches; live livemode still matches.
-  assert.equal(
-    await merchantTopUpAccountMatches(app.clientId, "acct_park_live"),
-    true,
-  );
+  assert.equal(await settlementDenial("acct_park_live", true), null);
   assert.equal(await appLivemodeMatchesWebhookPlane(app.clientId, true), true);
 
   // Payment-method restore stays on the active plane. A parked pm_ must not

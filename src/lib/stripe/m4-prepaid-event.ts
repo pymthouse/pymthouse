@@ -29,6 +29,8 @@ export type ParsedPrepaid = {
   ownerUserId: string | null;
   /** The Connect account that sent the event, if any. */
   account: string | null;
+  /** Stripe's id for the object the event is about: the Checkout session, or the PaymentIntent. */
+  stripePaymentId: string;
 };
 
 type Loose = Record<string, unknown>;
@@ -141,6 +143,7 @@ export function parseM4Prepaid(raw: string, livemode: boolean): ParsedPrepaid | 
   return {
     ownerUserId: recipient.ownerUserId,
     account,
+    stripePaymentId: isIntent ? paymentIntentId : String(object.id),
     payment: {
       livemode,
       stripeAccountId: account ?? PLATFORM_STRIPE_ACCOUNT,

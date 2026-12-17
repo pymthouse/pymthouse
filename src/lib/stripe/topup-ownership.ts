@@ -8,9 +8,14 @@
  * `route.ts` fails `next build`'s route type check.
  */
 import {
+  appLivemodeMatchesWebhookPlane,
   getAppMerchantAccount,
   resolveMerchantConnectAccountPlane,
 } from "@/lib/merchant-profiles/account";
+import {
+  connectPaymentTakenBy,
+  getConnectPayment,
+} from "@/lib/merchant-profiles/connect-payments";
 import { getAppBillingConfig } from "@/lib/openmeter/billing-profiles";
 import { listOwnedPublicClientIds } from "@/lib/openmeter/customers";
 import { getProviderApp } from "@/lib/provider-apps";
@@ -47,8 +52,8 @@ export function __setTopUpClientOwnedByOwnerForTests(
 }
 
 /**
- * Test-only override for merchant Connect top-up account matching.
- * Always `null` (inert) outside NODE_ENV=test.
+ * Test-only override for merchant Connect account matching: stands in for the
+ * payment's record and the app's links. Always `null` (inert) outside NODE_ENV=test.
  */
 export function __setMerchantTopUpAccountMatchesForTests(
   fn: MerchantTopUpAccountMatches | null,
@@ -174,14 +179,44 @@ export async function merchantActiveConnectedAccountMatches(
   return merchantConnectedAccountMatches(clientId, connectedAccountId, true);
 }
 
+/** Why a Connect payment event may not settle on the app named in its metadata. */
+export type MerchantSettlementDenial =
+  | "connect_account_mismatch"
+  | "livemode_mismatch";
+
 /**
- * Merchant Connect top-up: the event's `account` must match the app's
- * Connected Account — active plane in `app_billing_config`, or a parked plane
- * in `app_stripe_connect_accounts` after a Live↔Sandbox switch.
+ * Whether a Connect top-up or auto top-up may settle on `clientId`. A payment
+ * recorded when it was created settles on the account and Stripe mode it was
+ * taken on, even after the app was relinked. One created before records were
+ * kept must match the app's Connected Account — the active plane in
+ * `app_billing_config` or a parked one in `app_stripe_connect_accounts` — and
+ * the webhook's mode must be one of the app's planes. Null means it settles.
+ *
+ * Settlement only: restoring a card uses
+ * {@link merchantActiveConnectedAccountMatches}.
  */
-export async function merchantTopUpAccountMatches(
-  clientId: string,
-  connectedAccountId: string,
-): Promise<boolean> {
-  return merchantConnectedAccountMatches(clientId, connectedAccountId, false);
+export async function merchantSettlementDenial(input: {
+  clientId: string;
+  account: string;
+  /** Stripe's id for the payment: the Checkout session or PaymentIntent. */
+  paymentId: string;
+  livemode: boolean;
+}): Promise<MerchantSettlementDenial | null> {
+  // The test seam stands in for the record and the links alike.
+  const recorded = merchantTopUpAccountMatchesForTests
+    ? null
+    : await getConnectPayment(input.paymentId);
+  if (recorded) {
+    const app = await getProviderApp(input.clientId.trim());
+    if (!app || !connectPaymentTakenBy(recorded, app.id, input.account)) {
+      return "connect_account_mismatch";
+    }
+    return recorded.livemode === input.livemode ? null : "livemode_mismatch";
+  }
+  if (!(await merchantConnectedAccountMatches(input.clientId, input.account, false))) {
+    return "connect_account_mismatch";
+  }
+  return (await appLivemodeMatchesWebhookPlane(input.clientId, input.livemode))
+    ? null
+    : "livemode_mismatch";
 }

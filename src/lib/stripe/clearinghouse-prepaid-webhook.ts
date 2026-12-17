@@ -23,9 +23,9 @@ import {
   type CreditOutcome,
 } from "@/lib/clearinghouse/prepaid-credit";
 import { APP_DELETED_HOLD, fundedLivemode, type PrepaidPayment } from "@/lib/clearinghouse/receipts";
-import { resolveMerchantConnectAccountPlane } from "@/lib/merchant-profiles/account";
+import { resolveConnectPaymentPlane } from "@/lib/merchant-profiles/connect-payments";
 import { sanitizeForLog } from "@/lib/sanitize-for-log";
-import { parseM4Prepaid } from "@/lib/stripe/m4-prepaid-event";
+import { parseM4Prepaid, type ParsedPrepaid } from "@/lib/stripe/m4-prepaid-event";
 import { ownerTopUpTenancyDenial } from "@/lib/stripe/topup-ownership";
 import type { StripeWebhookSecretKind } from "@/lib/stripe/webhook";
 
@@ -34,8 +34,15 @@ const TAG = "[stripe-webhook]";
 export type PrepaidWebhookDeps = {
   loadBinding: (clientId: string) => Promise<AppBalanceBinding | null>;
   ownerDenial: typeof ownerTopUpTenancyDenial;
-  /** Plane of `account` when it is (or was) the app's Connected Account. */
-  connectPlane: (appId: string, account: string) => Promise<{ livemode: boolean } | null>;
+  /**
+   * Plane the payment `stripePaymentId` was taken in, when `account` took it for the app:
+   * from the payment's record, or the app's links for a payment made before records.
+   */
+  connectPlane: (
+    appId: string,
+    account: string,
+    stripePaymentId: string,
+  ) => Promise<{ livemode: boolean } | null>;
   /** Whether the app's users are builders, who pay PymtHouse itself (the platform default app). */
   isBuilderAccountApp: (appId: string) => Promise<boolean>;
   credit: CreditDeps;
@@ -48,7 +55,7 @@ async function isPlatformDefault(appId: string): Promise<boolean> {
 export const defaultPrepaidWebhookDeps: PrepaidWebhookDeps = {
   loadBinding: loadAppBalanceBinding,
   ownerDenial: ownerTopUpTenancyDenial,
-  connectPlane: resolveMerchantConnectAccountPlane,
+  connectPlane: resolveConnectPaymentPlane,
   isBuilderAccountApp: isPlatformDefault,
   credit: defaultCreditDeps,
 };
@@ -85,10 +92,11 @@ function invalid(err: InvalidPayment): PrepaidWebhookResponse {
  */
 async function assertEndUserCollector(
   input: { secretKind: StripeWebhookSecretKind; livemode: boolean },
-  account: string | null,
+  parsed: Pick<ParsedPrepaid, "account" | "stripePaymentId">,
   appId: string,
   deps: PrepaidWebhookDeps,
 ): Promise<void> {
+  const { account } = parsed;
   if (!account) {
     if (input.secretKind === "platform" && (await deps.isBuilderAccountApp(appId))) return;
     throw new InvalidPayment("An end-user prepaid payment must be Connect-signed, unless a builder paid PymtHouse");
@@ -96,7 +104,7 @@ async function assertEndUserCollector(
   if (input.secretKind !== "connect") {
     throw new InvalidPayment("An end-user prepaid payment must be Connect-signed");
   }
-  const plane = await deps.connectPlane(appId, account);
+  const plane = await deps.connectPlane(appId, account, parsed.stripePaymentId);
   if (plane?.livemode !== input.livemode) {
     throw new InvalidPayment("Payment account or Stripe plane mismatch");
   }
@@ -118,7 +126,7 @@ async function checkTenancy(
     });
     if (denial) return denial;
   } else {
-    await assertEndUserCollector(input, parsed.account, binding.appId, deps);
+    await assertEndUserCollector(input, parsed, binding.appId, deps);
   }
   // Only the plane this payment funds may be funded (its own, except an owner's live payment for the
   // sandbox grant); never fall back to the other plane's grant. The tenant was pinned at payment creation.
