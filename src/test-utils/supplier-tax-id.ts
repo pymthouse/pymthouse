@@ -1,5 +1,8 @@
-import { findTaxIdMerchant } from "@/lib/merchant-profiles/profile-updates";
-import { setSupplierTaxId } from "@/lib/openmeter/supplier-sync";
+import {
+  findTaxIdMerchant,
+  saveMerchantTaxId,
+} from "@/lib/merchant-profiles/profile-updates";
+import { pushChangedSupplier } from "@/lib/openmeter/supplier-sync";
 
 /** Save a tax id for the app's merchant on that plane, as the billing PATCH does. */
 export async function setAppSupplierTaxId(input: {
@@ -9,5 +12,5 @@ export async function setAppSupplierTaxId(input: {
   livemode?: boolean;
 }): Promise<void> {
   const merchant = await findTaxIdMerchant(input.clientId, input.livemode);
-  await setSupplierTaxId(merchant, input.taxId);
+  await pushChangedSupplier(await saveMerchantTaxId(merchant, input.taxId));
 }
