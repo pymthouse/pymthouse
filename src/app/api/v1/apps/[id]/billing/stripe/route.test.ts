@@ -267,7 +267,7 @@ test("PATCH with a tax id and a plane saves the tax id for the plane it moves to
   assert.equal(await taxId("live"), "DE-LIVE");
 });
 
-test("PATCH with a tax id for a plane without an account leaves the app where it is", async (t) => {
+test("PATCH with a tax id for a plane without an account changes nothing", async (t) => {
   const app = await seedDeveloperAppWithClient({ status: "approved" });
   installSession(app, "developer");
   t.after(async () => {
@@ -286,7 +286,11 @@ test("PATCH with a tax id for a plane without an account leaves the app where it
     new Request(`http://localhost/api/v1/apps/${app.clientId}/billing/stripe`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ stripeLivemode: true, supplierTaxId: "DE1" }),
+      body: JSON.stringify({
+        stripeLivemode: true,
+        supplierTaxId: "DE1",
+        softNegativeUsdMicros: "5000000",
+      }),
     }) as never,
     { params: Promise.resolve({ id: app.clientId }) },
   );
@@ -299,6 +303,7 @@ test("PATCH with a tax id for a plane without an account leaves the app where it
   const config = await getAppBillingConfig(app.clientId);
   assert.equal(config?.stripeLivemode, false);
   assert.equal(config?.supplierTaxId, null);
+  assert.equal(config?.softNegativeUsdMicros, null);
 });
 
 test("PATCH rejects billingMode and stripeLivemode in the same body", async (t) => {
