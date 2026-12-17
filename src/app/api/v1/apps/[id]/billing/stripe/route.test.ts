@@ -6,9 +6,11 @@ import { resetHostedOpenMeterClientForTests } from "@/lib/openmeter/client";
 import { platformControlledFieldsError } from "@/lib/billing/platform-controlled-fields";
 import {
   disconnectActiveMerchantAccount,
+  handAppToOwner,
   linkAppToAccount,
 } from "@/lib/merchant-profiles/app-link";
 import { switchMerchantConnectPlane } from "@/lib/merchant-profiles/plane-switch";
+import { saveAccountFlags } from "@/lib/merchant-profiles/profile-updates";
 import { getProfileByAccount } from "@/lib/merchant-profiles/profiles";
 import {
   resetBillingIdentityCache,
@@ -23,6 +25,8 @@ import { setProviderAppSessionResolverForTests } from "@/lib/provider-apps";
 import { test } from "@/test-utils/db-guard";
 import {
   cleanupTestApp,
+  createTestUser,
+  deleteTestUser,
   seedDeveloperAppWithClient,
   type SeededDeveloperApp,
 } from "@/test-utils/fixtures";
@@ -317,6 +321,12 @@ for (const [meanwhile, change] of [
     (clientId: string) => switchMerchantConnectPlane({ clientId, livemode: true }),
   ],
   ["disconnects", disconnectActiveMerchantAccount],
+  [
+    "goes to a new owner",
+    async (clientId: string, newOwnerId: string) => {
+      assert.equal(await handAppToOwner(clientId, newOwnerId), true);
+    },
+  ],
 ] as const) {
   test(`PATCH saves the tax id for the merchant it was for if the app ${meanwhile} meanwhile`, async (t) => {
     const app = await seedDeveloperAppWithClient({ status: "approved" });
@@ -332,6 +342,8 @@ for (const [meanwhile, change] of [
       setProviderAppSessionResolverForTests(null);
       await cleanupTestApp(app);
     });
+    const newOwnerId = await createTestUser();
+    t.after(() => deleteTestUser(newOwnerId));
     const account = (name: string) => `acct_${name}_${app.clientId}`;
     for (const livemode of [true, false]) {
       await linkAppToAccount({
@@ -354,7 +366,7 @@ for (const [meanwhile, change] of [
       }
       if (!changed) {
         changed = true;
-        await change(app.clientId);
+        await change(app.clientId, newOwnerId);
       }
       return Response.json({ id: "prof_tenant", name: "Tenant" });
     });
@@ -378,7 +390,76 @@ for (const [meanwhile, change] of [
   });
 }
 
-test("PATCH with a tax id and merchant billing but no account says it is not ready", async (t) => {
+test("PATCH to merchant billing is refused if the app switches plane while Stripe answers", async (t) => {
+  const app = await seedDeveloperAppWithClient({ status: "approved" });
+  installSession(app, "developer");
+  const keys = ["STRIPE_SECRET_KEY", "STRIPE_SANDBOX_SECRET_KEY"] as const;
+  const previous = keys.map((key) => process.env[key]);
+  process.env.STRIPE_SECRET_KEY = "sk_live_unit_patch";
+  process.env.STRIPE_SANDBOX_SECRET_KEY = "sk_test_unit_patch";
+  t.after(async () => {
+    keys.forEach((key, index) => {
+      const value = previous[index];
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    });
+    setProviderAppSessionResolverForTests(null);
+    await cleanupTestApp(app);
+  });
+  const account = (name: string) => `acct_${name}_${app.clientId}`;
+  for (const livemode of [true, false]) {
+    const accountId = account(livemode ? "live" : "sandbox");
+    await linkAppToAccount({
+      appId: app.clientId,
+      accountId,
+      livemode,
+      onboardingMethod: "account_link",
+    });
+    await saveAccountFlags(app.userId, { accountId, livemode }, {
+      chargesEnabled: true,
+      payoutsEnabled: true,
+      detailsSubmitted: true,
+    });
+  }
+  let switched = false;
+  t.mock.method(globalThis, "fetch", async () => {
+    if (!switched) {
+      switched = true;
+      await switchMerchantConnectPlane({ clientId: app.clientId, livemode: true });
+    }
+    return Response.json({
+      country: "US",
+      business_type: "company",
+      company: { name: "Acme" },
+      charges_enabled: true,
+      payouts_enabled: true,
+      details_submitted: true,
+    });
+  });
+
+  const { PATCH } = await import("./route");
+  const response = await PATCH(
+    new Request(`http://localhost/api/v1/apps/${app.clientId}/billing/stripe`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ billingMode: "merchant", supplierTaxId: "DE1" }),
+    }) as never,
+    { params: Promise.resolve({ id: app.clientId }) },
+  );
+
+  assert.equal(switched, true);
+  assert.equal(response.status, 409);
+  assert.match((await response.json()).error, /changed meanwhile/);
+  for (const name of ["sandbox", "live"]) {
+    assert.equal((await getProfileByAccount(account(name)))?.supplierTaxId, null);
+  }
+  const { getAppBillingConfig } = await import(
+    "@/lib/openmeter/billing-profiles"
+  );
+  assert.notEqual((await getAppBillingConfig(app.clientId))?.billingMode, "merchant");
+});
+
+test("PATCH with a tax id and merchant billing but no account is a 409 too", async (t) => {
   const app = await seedDeveloperAppWithClient({ status: "approved" });
   installSession(app, "developer");
   t.after(async () => {
@@ -400,7 +481,7 @@ test("PATCH with a tax id and merchant billing but no account says it is not rea
     { params: Promise.resolve({ id: app.clientId }) },
   );
 
-  assert.equal(response.status, 400);
+  assert.equal(response.status, 409);
   const { getAppBillingConfig } = await import(
     "@/lib/openmeter/billing-profiles"
   );

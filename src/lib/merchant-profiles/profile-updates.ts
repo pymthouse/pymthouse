@@ -11,9 +11,10 @@ import {
 } from "@/db/schema";
 import type { ConnectDb } from "./account";
 import { changeApp } from "./app-link";
-import { changeOwnerProfiles, listAccountAppOwnerIds } from "./owner-profiles";
+import { changeOwnerProfiles } from "./owner-profiles";
 import {
   getAppProfile,
+  getProfileByAccount,
   ownLinkedProfile,
   type MerchantProfile,
   type StripeAccountRef,
@@ -73,10 +74,7 @@ async function updateAccountProfile(
   account: StripeAccountRef,
   values: PgUpdateSetSource<typeof merchantProfiles>,
 ): Promise<ProfileUpdate | null> {
-  // Older code can have given an app on the account to another owner. Naming
-  // that owner too keeps the app from charging on an account it cannot follow.
-  const appOwnerIds = await listAccountAppOwnerIds(account.accountId);
-  return changeOwnerProfiles([ownerId, ...appOwnerIds], (tx, unusable) =>
+  return changeOwnerProfiles([ownerId], (tx, unusable) =>
     updateProfile(
       tx,
       unusable,
@@ -152,9 +150,6 @@ export class NoMerchantAccountError extends Error {
   readonly status = 409;
 }
 
-/** A merchant profile by its owner and account, which a later change can name. */
-export type MerchantRef = StripeAccountRef & { ownerId: string };
-
 /**
  * The merchant a tax id for the app belongs to: its own on that plane (the active
  * one when omitted). Throws `NoMerchantAccountError` when it has none there: a tax
@@ -163,7 +158,7 @@ export type MerchantRef = StripeAccountRef & { ownerId: string };
 export async function findTaxIdMerchant(
   appId: string,
   livemode?: boolean,
-): Promise<MerchantRef> {
+): Promise<StripeAccountRef> {
   return changeApp(appId, async (tx, app, unusable) => {
     const plane = livemode ?? app.billing.stripeLivemode;
     if (app.billing.stripeLivemode === plane && unusable.has(appId)) {
@@ -177,29 +172,27 @@ export async function findTaxIdMerchant(
         `Connect a ${plane ? "live" : "sandbox"} Stripe account before saving a tax id`,
       );
     }
-    return {
-      ownerId: app.ownerId,
-      accountId: profile.stripeConnectedAccountId,
-      livemode: plane,
-    };
+    return { accountId: profile.stripeConnectedAccountId, livemode: plane };
   });
 }
 
 /**
  * Store the tax id the developer typed, for every app on the merchant. It is for
- * that merchant even if the app has moved to another one since.
+ * that merchant even if the app has moved to another one since, or the merchant
+ * to another owner.
  */
 export async function saveMerchantTaxId(
-  merchant: MerchantRef,
+  merchant: StripeAccountRef,
   taxId: string | null,
 ): Promise<ProfileUpdate> {
-  const saved = await updateAccountProfile(merchant.ownerId, merchant, {
-    supplierTaxId: taxId,
-  });
+  const profile = await getProfileByAccount(merchant.accountId);
+  const saved =
+    profile?.ownerUserId &&
+    (await updateAccountProfile(profile.ownerUserId, merchant, {
+      supplierTaxId: taxId,
+    }));
   if (!saved) {
-    throw new NoMerchantAccountError(
-      "This Stripe account moved to another developer account meanwhile",
-    );
+    throw new Error("The account changed owner meanwhile");
   }
   return saved;
 }

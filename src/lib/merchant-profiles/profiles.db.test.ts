@@ -15,6 +15,7 @@ import { purgeEmptyAccountUser } from "@/lib/account-deletion";
 import {
   getAppMerchantAccount,
   getMerchantConnectPlane,
+  resolveMerchantConnectAccountPlane,
 } from "@/lib/merchant-profiles/account";
 import {
   applyConnectedAccountWebhookUpdate,
@@ -26,6 +27,10 @@ import {
   linkAppToAccount,
 } from "@/lib/merchant-profiles/app-link";
 import { getAppOwnerId } from "@/lib/merchant-profiles/owner-profiles";
+import {
+  refreshMerchantAccountLink,
+  startMerchantConnect,
+} from "@/lib/merchant-profiles/onboarding";
 import { switchMerchantConnectPlane } from "@/lib/merchant-profiles/plane-switch";
 import { saveAccountFlags } from "@/lib/merchant-profiles/profile-updates";
 import {
@@ -40,6 +45,7 @@ import { resetHostedOpenMeterClientForTests } from "@/lib/openmeter/client";
 import {
   syncSupplierFromStripe,
 } from "@/lib/openmeter/supplier-sync";
+import { getStripeConnectStatus } from "@/lib/openmeter/stripe-app-install";
 import { test } from "@/test-utils/db-guard";
 import {
   cleanupTestApp,
@@ -770,10 +776,10 @@ test("an app older code gave to a new owner cannot change the profile left behin
   await syncConnectedAccountFlags(one, account("live"), true);
 
   assert.deepEqual(await getProfileByAccount(account("live")), before);
-  // The app keeps the account, but cannot charge on it.
+  // The app keeps the account on its row, where this code ignores it.
   const config = await getAppBillingConfig(one);
   assert.equal(config?.stripeConnectedAccountId, account("live"));
-  assert.equal(config?.stripeChargesEnabled, false);
+  assert.equal(await getAppMerchantAccount(one), null);
 
   // It cannot take the profile to a third owner, only go back to it.
   const third = await createTestUser();
@@ -812,44 +818,80 @@ test("an app older code gave to a new owner cannot change the profile left behin
   );
 });
 
-test("an app older code gave to a new owner stops charging at the next webhook", async (t) => {
+test("an app older code gave to a new owner does not use the previous owner's account", async (t) => {
   const { one, two, account } = await seedTwoApps(t);
   const nextOwner = await createTestUser();
   t.after(() => deleteTestUser(nextOwner));
-  mockStripe(t, GERMAN_SELLER);
-  const live = { accountId: account("live"), expectedLivemode: true };
+  const stripe = mockStripe(t, GERMAN_SELLER);
+  const live = { accountId: account("live"), livemode: true };
   for (const appId of [one, two]) {
     await link(appId, live.accountId, true);
   }
-  await applyConnectedAccountWebhookUpdate({ ...live, ...READY });
   await db
     .update(developerApps)
     .set({ ownerId: nextOwner })
     .where(eq(developerApps.id, one));
-  // Also where it is parked.
-  await upsertAppBillingConfig(one, { stripeLivemode: false, stripeConnectedAccountId: null });
 
-  for (const livemode of [false, true]) {
-    if (livemode) {
+  const webhook = await applyConnectedAccountWebhookUpdate({
+    accountId: live.accountId,
+    expectedLivemode: true,
+    ...READY,
+  });
+  assert.deepEqual(webhook.clientIds, [two]);
+  assert.equal((await getAppMerchantAccount(two))?.chargesEnabled, true);
+
+  for (const activeLivemode of [true, false]) {
+    if (!activeLivemode) {
+      // What older code does when it parks the account.
       await upsertAppBillingConfig(one, {
-        stripeLivemode: true,
-        stripeConnectedAccountId: live.accountId,
-        stripeChargesEnabled: true,
-        stripeDetailsSubmitted: true,
+        stripeLivemode: false,
+        stripeConnectedAccountId: null,
       });
     }
-    assert.equal((await getAppMerchantAccount(one, true))?.chargesEnabled, true);
-
-    const result = await applyConnectedAccountWebhookUpdate({ ...live, ...READY });
-
-    assert.deepEqual(result.clientIds, [two]);
-    assert.equal((await getAppMerchantAccount(one, true))?.chargesEnabled, false);
-    assert.equal((await getAppMerchantAccount(two))?.chargesEnabled, true);
-    await db
-      .update(appStripeConnectAccounts)
-      .set({ stripeChargesEnabled: true })
-      .where(eq(appStripeConnectAccounts.clientId, one));
+    assert.equal(await getAppMerchantAccount(one, true), null);
+    // But a payment made on it before is still credited.
+    assert.deepEqual(
+      await resolveMerchantConnectAccountPlane(one, live.accountId),
+      { livemode: true },
+    );
   }
+  // Older code only keeps an active account on the billing row.
+  await db
+    .delete(appStripeConnectAccounts)
+    .where(eq(appStripeConnectAccounts.clientId, one));
+  await upsertAppBillingConfig(one, {
+    stripeLivemode: true,
+    stripeConnectedAccountId: live.accountId,
+  });
+  assert.deepEqual(
+    await resolveMerchantConnectAccountPlane(one, live.accountId),
+    { livemode: true },
+  );
+  await assert.rejects(refreshMerchantAccountLink(one), /No Connected Account yet/);
+  // Nor does the Payments page show whose account it was.
+  await upsertAppBillingConfig(one, { supplierName: "Acme GmbH", supplierTaxId: "DE1" });
+  const status = await getStripeConnectStatus(one);
+  assert.equal(status.stripeConnectedAccountId, null);
+  assert.equal(status.supplierName, null);
+  assert.equal(status.supplierTaxId, null);
+
+  // Connecting makes an account of the new owner's, not a link to the old one.
+  stripe.mock.mockImplementation(async (request) => {
+    const url = request instanceof Request ? request.url : String(request);
+    return Response.json(
+      url.includes("account_links")
+        ? { url: "https://connect.stripe.com/setup" }
+        : { ...GERMAN_SELLER, id: account("new") },
+    );
+  });
+  const connected = await startMerchantConnect({
+    clientId: one,
+    userId: nextOwner,
+    stripeLivemode: true,
+  });
+  assert.equal(connected.accountId, account("new"));
+  assert.equal((await getAppMerchantAccount(one))?.accountId, account("new"));
+  assert.equal((await getProfileByAccount(account("new")))?.ownerUserId, nextOwner);
 });
 
 test("handing an app over leaves behind an account it no longer uses", async (t) => {
@@ -941,6 +983,34 @@ test("a tax id belongs to the merchant, and is refused when there is none", asyn
 
   await setAppSupplierTaxId({ clientId: two, taxId: "DE2" });
   assert.equal((await getAppBillingConfig(one))?.supplierTaxId, "DE2");
+});
+
+test("account.updated reaches an account only older code stored, with spaces", async (t) => {
+  const { one, account } = await seedTwoApps(t);
+  mockStripe(t, GERMAN_SELLER);
+  const now = new Date().toISOString();
+  await db.insert(appStripeConnectAccounts).values({
+    id: randomUUID(),
+    clientId: one,
+    livemode: true,
+    stripeConnectedAccountId: ` ${account("live")} `,
+    createdAt: now,
+    updatedAt: now,
+  });
+  await upsertAppBillingConfig(one, { stripeLivemode: false });
+  assert.deepEqual(
+    await resolveMerchantConnectAccountPlane(one, account("live")),
+    { livemode: true },
+  );
+
+  const { clientIds } = await applyConnectedAccountWebhookUpdate({
+    accountId: account("live"),
+    expectedLivemode: true,
+    ...READY,
+  });
+
+  assert.deepEqual(clientIds, [one]);
+  assert.equal((await getAppMerchantAccount(one, true))?.chargesEnabled, true);
 });
 
 test("spaces around the account id on an app's link are removed, and its tax id saved", async (t) => {

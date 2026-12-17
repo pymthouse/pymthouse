@@ -129,6 +129,11 @@ export async function disconnectActiveMerchantAccount(
 ): Promise<void> {
   await changeApp(appId, async (tx, app, unusable) => {
     await clearAppProfile(tx, appId, app.billing.stripeLivemode);
+    // Connecting OpenMeter's Stripe app sets it without any account.
+    await tx
+      .update(appBillingConfig)
+      .set({ connectedAt: null })
+      .where(eq(appBillingConfig.clientId, appId));
     unusable.delete(appId);
   });
 }

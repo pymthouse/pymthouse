@@ -7,7 +7,6 @@
  */
 import { getHostedAdminClient } from "./admin-client";
 import {
-  type MerchantRef,
   saveMerchantTaxId,
   saveStripeSupplier,
 } from "@/lib/merchant-profiles/profile-updates";
@@ -219,7 +218,7 @@ export async function syncSupplierFromStripe(
 
 /** Store the tax id the developer typed and push it for every app selling as that merchant. */
 export async function setSupplierTaxId(
-  merchant: MerchantRef,
+  merchant: StripeAccountRef,
   taxId: string | null,
 ): Promise<void> {
   const saved = await saveMerchantTaxId(merchant, taxId?.trim() || null);

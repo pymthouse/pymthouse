@@ -396,7 +396,6 @@ export async function disconnectStripeConnect(clientId: string): Promise<void> {
     openmeterStripeAppId: null,
     openmeterBillingProfileId: null,
     connectPaymentsOnly: false,
-    connectedAt: null,
   });
 }
 
@@ -515,6 +514,7 @@ export async function getStripeConnectStatus(clientId: string) {
       live: connectPlanePayload(livePlane),
       sandbox: connectPlanePayload(sandboxPlane),
     },
-    ...supplierStatusPayload(config ?? {}),
+    // Without an account of its own, the app can still hold a previous owner's.
+    ...supplierStatusPayload((account && config) ?? {}),
   };
 }

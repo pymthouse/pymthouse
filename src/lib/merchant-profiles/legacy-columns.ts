@@ -16,8 +16,8 @@
  * - a tax id has to be typed again;
  * - a seller is missing or out of date until the next read from Stripe, which
  *   `account.updated` and opening the Payments page do;
- * - an app given to another owner cannot charge until it is handed over again
- *   with this code, as its account is still the previous owner's.
+ * - an app given to another owner has no account until it is handed over again
+ *   with this code, or connects its own: the old one is the previous owner's.
  */
 import { asc, eq } from "drizzle-orm";
 import {
@@ -34,15 +34,14 @@ import {
   type MerchantProfile,
 } from "./profiles";
 
-/** Stripe lets the app do nothing. */
-const NOT_READY = {
+const NO_FLAGS = {
   stripeChargesEnabled: false,
   stripePayoutsEnabled: false,
   stripeDetailsSubmitted: false,
 } as const;
 
 const NO_ACCOUNT = {
-  ...NOT_READY,
+  ...NO_FLAGS,
   stripeOnboardingMethod: null,
   connectedAt: null,
 } as const;
@@ -162,7 +161,7 @@ function legacyAccount(app: OwnerApp, livemode: boolean) {
 /** What one app's older columns say about the account of `profile`. */
 type LegacyCopy = {
   profile: MerchantProfile;
-  flags: Pick<AccountColumns, keyof typeof NOT_READY>;
+  flags: Pick<AccountColumns, keyof typeof NO_FLAGS>;
   /** Other columns older code can have changed. */
   values: Partial<AccountColumns>;
   updatedAt: string;
@@ -252,9 +251,9 @@ export async function takeInLegacyWrites(
 }
 
 /**
- * Make the older columns of the owner's apps say what their profiles say. An app
- * on an account that is not its owner's keeps it, but cannot charge on it:
- * `unusable` names those whose active account is one.
+ * Make the older columns of the owner's apps say what their profiles say. An
+ * account that is not the owner's is left as it is, and readers ignore it:
+ * `unusable` names the apps whose active account is one.
  */
 export async function copyProfilesToLegacyColumns(
   tx: ConnectDb,
@@ -264,16 +263,16 @@ export async function copyProfilesToLegacyColumns(
   const updatedAt = new Date().toISOString();
   for (const app of await loadOwnerApps(tx, ownerId)) {
     for (const { link, profile } of app.links) {
-      const columns = profile ? accountColumns(profile) : NOT_READY;
-      if (!holds(link, columns)) {
+      const columns = profile && accountColumns(profile);
+      if (columns && !holds(link, columns)) {
         await tx
           .update(appStripeConnectAccounts)
           .set({ ...columns, updatedAt })
           .where(eq(appStripeConnectAccounts.id, link.id));
       }
     }
-    const columns = unusable.has(app.id) ? NOT_READY : activeColumns(app);
-    if (!holds(app.config, columns)) {
+    const columns = activeColumns(app);
+    if (!unusable.has(app.id) && !holds(app.config, columns)) {
       await tx
         .update(appBillingConfig)
         .set({ ...columns, updatedAt })
