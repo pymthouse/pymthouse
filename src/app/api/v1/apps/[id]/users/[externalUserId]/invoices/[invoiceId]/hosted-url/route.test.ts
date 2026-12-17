@@ -63,6 +63,7 @@ test("an app that now covers usage still opens invoices its users paid the merch
     { id: "om_platform", stripeId: "in_platform", account: null },
   ];
   let merchantAccountDown = false;
+  let openMeterDown = false;
   t.mock.method(
     globalThis,
     "fetch",
@@ -85,6 +86,9 @@ test("an app that now covers usage still opens invoices its users paid the merch
               hosted_invoice_url: `https://invoice.example/${invoice.stripeId}`,
             })
           : Response.json({ error: { message: "No such invoice" } }, { status: 404 });
+      }
+      if (openMeterDown) {
+        return Response.json({ title: "down" }, { status: 500 });
       }
       if (url.pathname.startsWith("/api/v1/customers/")) {
         const key = decodeURIComponent(url.pathname.split("/").at(-1) ?? "");
@@ -127,12 +131,14 @@ test("an app that now covers usage still opens invoices its users paid the merch
   ]);
 
   // The id the invoice list gave out while the app's users paid the merchant.
+  openMeterDown = true;
   assert.deepEqual(await open("in_merchant"), [
     200,
     "https://invoice.example/in_merchant",
   ]);
   // Nothing says this user was billed for it.
   assert.deepEqual(await open("in_platform"), [404, undefined]);
+  openMeterDown = false;
 
   merchantAccountDown = true;
   assert.deepEqual(await open("om_platform"), [

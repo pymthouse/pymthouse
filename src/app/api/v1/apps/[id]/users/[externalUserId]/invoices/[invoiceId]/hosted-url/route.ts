@@ -53,7 +53,12 @@ export async function GET(
 
   try {
     const config = await getAppBillingConfig(access.app.id);
-    const links = appUserPaymentMethodRequiresMerchantConnect(config)
+    // While an app's users pay the merchant, the list gives out Stripe's own ids.
+    // They still open once the app covers usage, without needing OpenMeter.
+    const isMerchantInvoice =
+      /^(in|pi)_/.test(decodedId) ||
+      appUserPaymentMethodRequiresMerchantConnect(config);
+    const links = isMerchantInvoice
       ? await getMerchantConnectInvoiceLinksForAppUser({
           clientId: access.app.id,
           externalUserId: access.externalUserId,
@@ -95,10 +100,7 @@ async function getOwnerRollupInvoiceLinks(input: {
     client: getHostedAdminClient(),
     ...input,
   });
-  // While the app's users paid the merchant, the list gave out Stripe's own ids.
-  const stripeInvoiceId = invoice
-    ? invoice.externalInvoicingId?.trim()
-    : input.invoiceId;
+  const stripeInvoiceId = invoice?.externalInvoicingId?.trim();
   if (!stripeInvoiceId) {
     return null;
   }
@@ -110,17 +112,13 @@ async function getOwnerRollupInvoiceLinks(input: {
       externalUserId: input.externalUserId,
       invoiceId: stripeInvoiceId,
     }),
-    // Only OpenMeter says whose a platform invoice is.
-    invoice ? retrievePlatformInvoiceLinks(stripeInvoiceId) : null,
+    retrievePlatformInvoiceLinks(stripeInvoiceId),
   ]);
   if (merchant.status === "fulfilled" && merchant.value) {
     return merchant.value;
   }
   if (platform.status === "rejected") {
     throw platform.reason;
-  }
-  if (!platform.value && merchant.status === "rejected") {
-    throw merchant.reason;
   }
   return platform.value;
 }
