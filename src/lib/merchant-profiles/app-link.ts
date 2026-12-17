@@ -4,6 +4,7 @@
  */
 import { and, eq, inArray, ne } from "drizzle-orm";
 import { v4 as uuidv4 } from "uuid";
+import { db } from "@/db/index";
 import {
   appBillingConfig,
   appStripeConnectAccounts,
@@ -20,9 +21,14 @@ import { changeOwnerProfiles, getAppOwnerId } from "./owner-profiles";
 import {
   clearAppProfile,
   findOrCreateProfile,
+  getAppProfile,
   getProfileByAccount,
   setAppProfile,
+  type StripeAccountRef,
 } from "./profiles";
+
+/** The app and its owner at authorization time, including for platform admins. */
+export type MerchantApp = { id: string; ownerId: string };
 
 type AppRow = {
   ownerId: string;
@@ -73,7 +79,7 @@ export async function loadAppForUpdate(
 
 /** `changeOwnerProfiles` for one app. Name any owner besides the app's. */
 export async function changeApp<T>(
-  target: string | { id: string; ownerId: string },
+  target: string | MerchantApp,
   change: (tx: ConnectDb, app: AppRow, unusable: Set<string>) => Promise<T>,
   otherOwnerIds: string[] = [],
 ): Promise<T> {
@@ -88,6 +94,35 @@ export async function changeApp<T>(
       return change(tx, app, unusable);
     },
   );
+}
+
+/** Check both sides of Stripe I/O without holding database locks over the network. */
+export async function issueMerchantLink(
+  app: MerchantApp,
+  account: StripeAccountRef,
+  issue: () => Promise<string>,
+): Promise<string> {
+  const verify = () =>
+    db.transaction(async (tx) => {
+      const { billing } = await loadAppForUpdate(tx, app.id, app.ownerId);
+      const profile = await getProfileByAccount(account.accountId, tx);
+      // Older code can have written the active account without a profile.
+      if (
+        billing.stripeLivemode !== account.livemode ||
+        billing.stripeConnectedAccountId?.trim() !== account.accountId ||
+        (profile &&
+          (profile.ownerUserId !== app.ownerId ||
+            profile.livemode !== account.livemode))
+      ) {
+        throw new MerchantConflictError(
+          "The app's Stripe account changed meanwhile. Try again.",
+        );
+      }
+    });
+  await verify();
+  const url = await issue();
+  await verify();
+  return url;
 }
 
 /** Make the plane active. The app then uses its own account there, or none. */
@@ -124,12 +159,24 @@ export async function setActivePlane(
  */
 export async function linkAppToAccount(input: {
   appId: string;
+  ownerId: string;
+  /** A first Connect must not replace an account linked while Stripe answered. */
+  requireEmptyPlane?: boolean;
   accountId: string;
   livemode: boolean;
   onboardingMethod: StripeOnboardingMethod;
 }): Promise<void> {
-  const { appId, accountId, livemode } = input;
-  await changeApp(appId, async (tx, app, unusable) => {
+  const { appId, ownerId, accountId, livemode } = input;
+  await changeApp({ id: appId, ownerId }, async (tx, app, unusable) => {
+    if (
+      input.requireEmptyPlane &&
+      (app.billing.stripeLivemode !== livemode ||
+        (await getAppProfile(appId, livemode, tx)))
+    ) {
+      throw new MerchantConflictError(
+        "The app's Stripe account changed meanwhile. Try again.",
+      );
+    }
     const profile = await findOrCreateProfile(
       tx,
       { ownerId: app.ownerId, label: app.name },

@@ -410,8 +410,7 @@ test("startMerchantConnect uses live Stripe when stripeLivemode true is requeste
   });
 
   const result = await startMerchantConnect({
-    clientId: app.clientId,
-    userId: app.userId,
+    app: { id: app.clientId, ownerId: app.userId },
     stripeLivemode: true,
   });
   assert.equal(result.accountId, "acct_live_onboard");
@@ -475,8 +474,7 @@ test("startMerchantConnect defaults first Connect to sandbox without stripeLivem
   });
 
   const result = await startMerchantConnect({
-    clientId: app.clientId,
-    userId: app.userId,
+    app: { id: app.clientId, ownerId: app.userId },
   });
   assert.equal(result.accountId, "acct_sandbox_onboard");
   assert.ok(auths.every((auth) => auth === "Bearer sk_test_sandbox_connect"));

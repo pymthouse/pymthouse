@@ -260,6 +260,7 @@ test("PATCH with a tax id and a plane saves the tax id for the plane it moves to
   for (const livemode of [false, true]) {
     await linkAppToAccount({
       appId: app.clientId,
+      ownerId: app.userId,
       accountId: account(livemode ? "live" : "sandbox"),
       livemode,
       onboardingMethod: "account_link",
@@ -294,6 +295,7 @@ test("PATCH with a tax id for a plane without an account changes nothing", async
   });
   await linkAppToAccount({
     appId: app.clientId,
+    ownerId: app.userId,
     accountId: `acct_sandbox_${app.clientId}`,
     livemode: false,
     onboardingMethod: "account_link",
@@ -460,6 +462,7 @@ test("a supplier outage does not report a committed merchant switch as failed", 
   const live = { accountId: `acct_live_${app.clientId}`, livemode: true };
   await linkAppToAccount({
     appId: app.clientId,
+    ownerId: app.userId,
     ...live,
     onboardingMethod: "account_link",
   });
@@ -541,6 +544,7 @@ test("PATCH cannot set the tax id of an app that gets a new owner while it is re
   const accountId = `acct_sandbox_${app.clientId}`;
   await linkAppToAccount({
     appId: app.clientId,
+    ownerId: app.userId,
     accountId,
     livemode: false,
     onboardingMethod: "account_link",
@@ -643,6 +647,7 @@ for (const { meanwhile, change, status, error } of [
       const accountId = account(livemode ? "live" : "sandbox");
       await linkAppToAccount({
         appId: app.clientId,
+        ownerId: app.userId,
         accountId,
         livemode,
         onboardingMethod: "account_link",
@@ -789,6 +794,96 @@ test("POST /billing/stripe/connect rejects non-boolean stripeLivemode", async (t
   assert.equal(res.status, 400);
   const json = (await res.json()) as { error?: string };
   assert.equal(json.error, "stripeLivemode must be a boolean");
+});
+
+for (const step of [
+  "plane switch",
+  "account creation",
+  "resume",
+  "refresh",
+  "dashboard",
+] as const) {
+  test(`Stripe refuses a former owner's link during ${step}`, async (t) => {
+    const app = await seedDeveloperAppWithClient({ status: "approved" });
+    const nextOwner = await createTestUser();
+    installSession(app, "developer");
+    const savedKey = process.env.STRIPE_SECRET_KEY;
+    process.env.STRIPE_SECRET_KEY = "sk_live_onboarding_test";
+    t.after(async () => {
+      if (savedKey === undefined) delete process.env.STRIPE_SECRET_KEY;
+      else process.env.STRIPE_SECRET_KEY = savedKey;
+      setProviderAppSessionResolverForTests(null);
+      await cleanupTestApp(app);
+      await deleteTestUser(nextOwner);
+    });
+
+    const accountId = `acct_${app.clientId}`;
+    const existing = step !== "plane switch" && step !== "account creation";
+    await upsertAppBillingConfig(app.clientId, {
+      stripeLivemode: existing,
+      stripeConnectedAccountId: existing ? accountId : null,
+      openmeterStripeAppId: "om_stripe",
+      openmeterBillingProfileId: "om_profile",
+    });
+    const transfer = () => handAppToOwner(app.clientId, nextOwner);
+    let issued = 0;
+    t.mock.method(globalThis, "fetch", async (url: string) => {
+      if (url.endsWith("/v2/core/accounts")) {
+        if (step === "account creation") await transfer();
+      } else if (url.endsWith("_links")) {
+        issued++;
+        if (existing) await transfer();
+        return Response.json({ url: "https://connect.stripe.com/private" });
+      }
+      return Response.json({ id: accountId, type: "express" });
+    });
+    let { POST } = await import("./connect/route");
+    if (step === "dashboard") POST = (await import("./dashboard-link/route")).POST;
+    if (step === "refresh") POST = (await import("./account-link/route")).POST;
+    const response = await POST(
+      {
+        json: async () => {
+          if (step === "plane switch") await transfer();
+          return { stripeLivemode: true };
+        },
+      } as never,
+      { params: Promise.resolve({ id: app.clientId }) },
+    );
+    assert.equal(response.status, 409);
+    assert.equal((await response.json()).url, undefined);
+    assert.equal(issued, existing ? 1 : 0);
+    if (!existing) assert.equal(await getProfileByAccount(accountId), null);
+    if (step === "plane switch") {
+      assert.equal((await getAppBillingConfig(app.clientId))?.stripeLivemode, false);
+    }
+  });
+}
+
+test("Connect uses the app owner's profile when a platform admin starts onboarding", async (t) => {
+  const app = await seedDeveloperAppWithClient({ status: "approved" });
+  const admin = await createTestUser();
+  installSession({ ...app, userId: admin }, "admin");
+  const savedKey = process.env.STRIPE_SANDBOX_SECRET_KEY;
+  process.env.STRIPE_SANDBOX_SECRET_KEY = "sk_test_admin_onboarding";
+  t.after(async () => {
+    if (savedKey === undefined) delete process.env.STRIPE_SANDBOX_SECRET_KEY;
+    else process.env.STRIPE_SANDBOX_SECRET_KEY = savedKey;
+    setProviderAppSessionResolverForTests(null);
+    await cleanupTestApp(app);
+    await deleteTestUser(admin);
+  });
+  const accountId = `acct_${app.clientId}`;
+  t.mock.method(globalThis, "fetch", async () =>
+    Response.json({ id: accountId, url: "https://connect.stripe.com/setup" }),
+  );
+  const { POST } = await import("./connect/route");
+  const response = await POST(
+    { json: async () => ({}) } as never,
+    { params: Promise.resolve({ id: app.clientId }) },
+  );
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).accountId, accountId);
+  assert.equal((await getProfileByAccount(accountId))?.ownerUserId, app.userId);
 });
 
 test("POST /billing/stripe/dashboard-link needs an account and a billing manager", async (t) => {

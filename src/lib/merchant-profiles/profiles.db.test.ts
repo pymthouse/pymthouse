@@ -133,9 +133,10 @@ function useSelfHostedOpenMeter(t: TestContext) {
   });
 }
 
-function link(appId: string, accountId: string, livemode: boolean) {
+async function link(appId: string, accountId: string, livemode: boolean) {
   return linkAppToAccount({
     appId,
+    ownerId: await getAppOwnerId(appId),
     accountId,
     livemode,
     onboardingMethod: "account_link",
@@ -871,7 +872,10 @@ test("an app older code gave to a new owner does not use the previous owner's ac
     await resolveMerchantConnectAccountPlane(one, live.accountId),
     { livemode: true },
   );
-  await assert.rejects(refreshMerchantAccountLink(one), /No Connected Account yet/);
+  await assert.rejects(
+    refreshMerchantAccountLink({ id: one, ownerId: nextOwner }),
+    /No Connected Account yet/,
+  );
   // Nor does the Payments page show whose account it was.
   await upsertAppBillingConfig(one, { supplierName: "Acme GmbH", supplierTaxId: "DE1" });
   const status = await getStripeConnectStatus(one);
@@ -889,13 +893,28 @@ test("an app older code gave to a new owner does not use the previous owner's ac
     );
   });
   const connected = await startMerchantConnect({
-    clientId: one,
-    userId: nextOwner,
+    app: { id: one, ownerId: nextOwner },
     stripeLivemode: true,
   });
   assert.equal(connected.accountId, account("new"));
   assert.equal((await getAppMerchantAccount(one))?.accountId, account("new"));
   assert.equal((await getProfileByAccount(account("new")))?.ownerUserId, nextOwner);
+});
+
+test("a late Stripe response cannot overwrite a concurrent Connect", async (t) => {
+  const { one, ownerId, account } = await seedTwoApps(t);
+  const stripe = mockStripe(t, GERMAN_SELLER);
+  stripe.mock.mockImplementation(async () => {
+    await link(one, account("first"), false);
+    return Response.json({ id: account("late") });
+  });
+  await assert.rejects(
+    startMerchantConnect({ app: { id: one, ownerId } }),
+    MerchantConflictError,
+  );
+  assert.equal(stripe.mock.callCount(), 1);
+  assert.equal((await getAppMerchantAccount(one))?.accountId, account("first"));
+  assert.equal(await getProfileByAccount(account("late")), null);
 });
 
 test("users cannot be made to pay on an account that cannot sell to them", async (t) => {
@@ -992,8 +1011,7 @@ for (const { stored, linked } of [
       );
       return assert.rejects(
         startMerchantConnect({
-          clientId: appId,
-          userId: nextOwner,
+          app: { id: appId, ownerId: nextOwner },
           stripeLivemode: false,
         }),
       );
