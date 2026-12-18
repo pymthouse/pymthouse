@@ -7,7 +7,6 @@
  *   npm run stripe:connect-cutover -- --all --apply
  */
 import "./load-env-first";
-import { eq } from "drizzle-orm";
 import { closeDb, db } from "../src/db/index";
 import { developerApps } from "../src/db/schema";
 import {
