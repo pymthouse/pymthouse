@@ -180,14 +180,30 @@ const ZERO_DECIMAL_CURRENCIES = new Set([
   "xpf",
 ]);
 
+/** Stripe currencies with three minor digits per major unit (fils, baisa, …). */
+const THREE_DECIMAL_CURRENCIES = new Set([
+  "bhd",
+  "jod",
+  "kwd",
+  "omr",
+  "tnd",
+]);
+
+/** Decimal places a currency's minor units are divided by for display. */
+function stripeCurrencyDecimals(currency: string | null | undefined): number {
+  const code = (currency?.trim() || "").toLowerCase();
+  if (ZERO_DECIMAL_CURRENCIES.has(code)) return 0;
+  if (THREE_DECIMAL_CURRENCIES.has(code)) return 3;
+  return 2;
+}
+
 /** Stripe minor-unit amount -> display string in the currency's own units. */
 export function formatStripeMinorAmount(
   minorUnits: number,
   currency: string | null | undefined,
 ): string {
   const n = Number.isFinite(minorUnits) ? Math.trunc(minorUnits) : 0;
-  const code = (currency?.trim() || "").toLowerCase();
-  const decimals = ZERO_DECIMAL_CURRENCIES.has(code) ? 0 : 2;
+  const decimals = stripeCurrencyDecimals(currency);
   const scale = 10 ** decimals;
   return (n / scale).toFixed(decimals);
 }
@@ -266,12 +282,17 @@ function mapLegacyAutoTopUpPaymentIntent(
   const status = pi.status?.trim() || "unknown";
   // History shows completed top-ups; failed/requires_action stay out of the list.
   if (status !== "succeeded") return null;
+  // A succeeded intent shows what actually settled; `amount_received` is
+  // below `amount` when a capture was partial. Same selection as the
+  // ordinary payment mapper and the monthly debt netting.
+  const amount = pi.amount_received ?? pi.amount ?? 0;
+  if (!Number.isFinite(amount) || amount <= 0) return null;
   return {
     id,
     number: "Auto top-up",
     status,
     currency: pi.currency?.toUpperCase() || "USD",
-    totalAmount: formatStripeMinorAmount(pi.amount ?? 0, pi.currency),
+    totalAmount: formatStripeMinorAmount(amount, pi.currency),
     customerId: pi.customer?.trim() || undefined,
     issuedAt: invoiceDate(pi.created),
     externalInvoicingId: id,
