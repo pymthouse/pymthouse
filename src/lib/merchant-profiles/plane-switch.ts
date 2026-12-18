@@ -1,26 +1,26 @@
 /**
  * Move an app between its live and sandbox connected accounts.
  */
-import { eq } from "drizzle-orm";
-import { v4 as uuidv4 } from "uuid";
-import { db } from "@/db/index";
-import { appBillingConfig } from "@/db/schema";
-import {
-  platformDefaultApplicationFeeBps,
-  platformDefaultEndUserCap,
-} from "@/lib/billing/platform-billing-defaults";
 import { sanitizeForLog } from "@/lib/sanitize-for-log";
-import {
-  appStripeLivemode,
-  getMerchantConnectPlane,
-  getAppMerchantAccount,
-  isMerchantAccountReady,
-} from "./account";
-import {
-  coerceOnboardingMethod,
-  parkConnectedAccountPlane,
-  syncConnectedAccountFlags,
-} from "./account-flags";
+import { getAppMerchantAccount, isMerchantAccountReady } from "./account";
+import { syncConnectedAccountFlags } from "./account-flags";
+import { activateAppPlane } from "./app-link";
+
+async function bestEffort(
+  step: string,
+  clientId: string,
+  run: () => Promise<unknown>,
+): Promise<void> {
+  try {
+    await run();
+  } catch (err) {
+    console.warn(
+      `${step} after plane switch failed`,
+      sanitizeForLog(clientId),
+      sanitizeForLog(err),
+    );
+  }
+}
 
 export type MerchantConnectPlaneSwitch = {
   changed: boolean;
@@ -31,32 +31,10 @@ export type MerchantConnectPlaneSwitch = {
   ready: boolean;
 };
 
-/** Stripe-derived supplier identity, cleared when leaving a plane. */
-const CONNECT_SUPPLIER_RESET = {
-  supplierCountry: null,
-  supplierName: null,
-  supplierBusinessType: null,
-  supplierAddressLine1: null,
-  supplierAddressLine2: null,
-  supplierAddressCity: null,
-  supplierAddressState: null,
-  supplierAddressPostalCode: null,
-  supplierTaxIdOnFileAtStripe: false,
-  supplierSyncedAt: null,
-} as const;
-
 /**
- * Move the app between the sandbox and live Stripe planes.
- *
- * The plane being left is parked first, so its Connected Account survives; the
- * target plane's parked row (if any) is restored into `app_billing_config`,
- * which is what every consumer reads. Developer-supplied `supplierTaxId` is
- * kept — the rest of the supplier identity is re-derived from the target
- * account by the flag sync below.
- *
- * Park + restore run in one transaction with a row lock on `app_billing_config`
- * so overlapping switches serialize. Stripe flag refresh stays outside the
- * transaction (network I/O must not hold the lock).
+ * Move the app between the sandbox and live Stripe planes. Each plane keeps its
+ * own merchant profile, so the app collects on the target plane's account at
+ * once, or on none when that plane was never set up.
  *
  * Callers own the caveat that `billingMode: "merchant"` on a plane that has not
  * finished onboarding cannot sell paid plans until it does.
@@ -66,125 +44,39 @@ export async function switchMerchantConnectPlane(input: {
   livemode: boolean;
 }): Promise<MerchantConnectPlaneSwitch> {
   const { clientId, livemode } = input;
+  const changed = await activateAppPlane(clientId, livemode);
+  return refreshAfterPlaneSwitch(clientId, livemode, changed);
+}
 
-  type SwitchDbResult =
-    | {
-        changed: false;
-        livemode: boolean;
-        accountId: string | null;
-        ready: boolean;
-      }
-    | {
-        changed: true;
-        livemode: boolean;
-        accountId: string | null;
-      };
-
-  const dbResult: SwitchDbResult = await db.transaction(async (tx) => {
-    // Serialize overlapping plane switches for this app.
-    const locked = await tx
-      .select()
-      .from(appBillingConfig)
-      .where(eq(appBillingConfig.clientId, clientId))
-      .for("update")
-      .limit(1);
-    const config = locked[0] ?? null;
-    const activeAccountId = config?.stripeConnectedAccountId?.trim() || "";
-
-    if (config && appStripeLivemode(config) === livemode) {
-      return {
-        changed: false as const,
-        livemode,
-        accountId: activeAccountId || null,
-        ready: Boolean(
-          activeAccountId &&
-            config.stripeChargesEnabled &&
-            config.stripeDetailsSubmitted,
-        ),
-      };
-    }
-
-    if (activeAccountId && config) {
-      await parkConnectedAccountPlane(
-        {
-          clientId,
-          livemode: appStripeLivemode(config),
-          accountId: activeAccountId,
-          onboardingMethod: coerceOnboardingMethod(config.stripeOnboardingMethod),
-          chargesEnabled: config.stripeChargesEnabled ?? false,
-          payoutsEnabled: config.stripePayoutsEnabled ?? false,
-          detailsSubmitted: config.stripeDetailsSubmitted ?? false,
-          connectedAt: config.connectedAt ?? null,
-        },
-        tx,
-      );
-    }
-
-    const target = await getMerchantConnectPlane(clientId, livemode, tx);
-    const now = new Date().toISOString();
-    const restored = {
-      stripeLivemode: livemode,
-      stripeConnectedAccountId: target?.stripeConnectedAccountId ?? null,
-      stripeOnboardingMethod: target?.stripeOnboardingMethod ?? null,
-      stripeChargesEnabled: target?.stripeChargesEnabled ?? false,
-      stripePayoutsEnabled: target?.stripePayoutsEnabled ?? false,
-      stripeDetailsSubmitted: target?.stripeDetailsSubmitted ?? false,
-      connectedAt: target?.connectedAt ?? null,
-      ...CONNECT_SUPPLIER_RESET,
-      updatedAt: now,
-    };
-
-    if (config) {
-      await tx
-        .update(appBillingConfig)
-        .set(restored)
-        .where(eq(appBillingConfig.clientId, clientId));
-    } else {
-      await tx.insert(appBillingConfig).values({
-        id: uuidv4(),
-        clientId,
-        stripeConnectStatus: "disconnected",
-        defaultCurrency: "USD",
-        endUserCap: platformDefaultEndUserCap(),
-        applicationFeeBps: platformDefaultApplicationFeeBps(),
-        createdAt: now,
-        ...restored,
-      });
-    }
-
-    const targetAccountId = target?.stripeConnectedAccountId?.trim() || "";
+/** Run Stripe and OpenMeter calls only after the plane change has committed. */
+export async function refreshAfterPlaneSwitch(
+  clientId: string,
+  livemode: boolean,
+  changed: boolean,
+): Promise<MerchantConnectPlaneSwitch> {
+  const account = await getAppMerchantAccount(clientId, livemode);
+  if (!changed || !account) {
     return {
-      changed: true as const,
+      changed,
       livemode,
-      accountId: targetAccountId || null,
+      accountId: account?.accountId ?? null,
+      ready: isMerchantAccountReady(account),
     };
-  });
-
-  if (!dbResult.changed) {
-    return dbResult;
   }
 
-  const targetAccountId = dbResult.accountId;
-  if (!targetAccountId) {
-    return { changed: true, livemode, accountId: null, ready: false };
-  }
-
-  // Flags parked on the way out can be stale; re-read Stripe (and re-derive
-  // supplier) so the restored plane reports what it can actually do now.
-  try {
-    await syncConnectedAccountFlags(clientId, targetAccountId, livemode);
-  } catch (err) {
-    console.warn(
-      "Connect flag refresh after plane switch failed",
-      sanitizeForLog(clientId),
-      sanitizeForLog(err),
-    );
-  }
-  const refreshed = await getAppMerchantAccount(clientId);
+  // Invoices must name this plane's merchant even when Stripe is unreachable.
+  const { pushStoredSupplier } = await import("@/lib/openmeter/supplier-sync");
+  await bestEffort("supplier push", clientId, () => pushStoredSupplier(clientId));
+  // The stored flags can be old; ask Stripe what the account can do now.
+  await bestEffort("Connect flag refresh", clientId, () =>
+    syncConnectedAccountFlags(clientId, account.accountId, livemode),
+  );
   return {
     changed: true,
     livemode,
-    accountId: targetAccountId,
-    ready: isMerchantAccountReady(refreshed),
+    accountId: account.accountId,
+    ready: isMerchantAccountReady(
+      await getAppMerchantAccount(clientId, livemode),
+    ),
   };
 }

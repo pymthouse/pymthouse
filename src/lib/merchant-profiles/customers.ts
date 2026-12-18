@@ -1,15 +1,21 @@
 /**
  * App users' Stripe customers on a connected account (`app_user_stripe_customers`).
  */
-import { and, eq } from "drizzle-orm";
+import { and, eq, isNull, or, sql } from "drizzle-orm";
 import { v4 as uuidv4 } from "uuid";
 import { db } from "@/db/index";
-import { appUserStripeCustomers } from "@/db/schema";
+import {
+  appBillingConfig,
+  appUserStripeCustomers,
+  developerApps,
+  merchantProfiles,
+} from "@/db/schema";
 import {
   appUserRetailCustomerKey,
   resolveOpenMeterBillingIdentity,
 } from "@/lib/openmeter/billing-identity";
 import { createConnectedCustomer } from "@/lib/stripe/connect-accounts";
+import { profileIsNotTheApps } from "./account";
 
 /**
  * OpenMeter customer stamped on `app_user_stripe_customers`.
@@ -143,6 +149,75 @@ export async function getAppUserStripeCustomer(input: {
     )
     .limit(1);
   return rows[0] ?? null;
+}
+
+/** An app user's Stripe customer on an account the app collects or collected on. */
+export type AppUserStripeAccount = {
+  accountId: string;
+  livemode: boolean;
+  stripeCustomerId: string;
+  /** Whether the app collects on this account now. */
+  current: boolean;
+};
+
+/**
+ * Every account of the app's active plane the user has been a customer on, also
+ * ones the app has since disconnected or replaced. An account dropped before
+ * merchant profiles has none to say which plane it is on, so it is included,
+ * and Stripe refuses the read if it is on the other one.
+ *
+ * One statement reads the plane, the account the app collects on and the user's
+ * customers, so a plane switch is seen whole or not at all. Read apart, a switch
+ * in between leaves the new plane's account out or lists it as a former one,
+ * whose failed Stripe reads are skipped: payments go missing without an error.
+ */
+export async function listAppUserStripeAccounts(input: {
+  clientId: string;
+  externalUserId: string;
+}): Promise<AppUserStripeAccount[]> {
+  const rows = await db
+    .select({
+      accountId: appUserStripeCustomers.stripeConnectedAccountId,
+      stripeCustomerId: appUserStripeCustomers.stripeCustomerId,
+      livemode: appBillingConfig.stripeLivemode,
+      activeAccountId: appBillingConfig.stripeConnectedAccountId,
+      notTheApps: sql<boolean>`coalesce(${profileIsNotTheApps(
+        appBillingConfig.stripeLivemode,
+      )}, false)`,
+    })
+    .from(appUserStripeCustomers)
+    .innerJoin(
+      appBillingConfig,
+      eq(appBillingConfig.clientId, appUserStripeCustomers.clientId),
+    )
+    .innerJoin(
+      developerApps,
+      eq(developerApps.id, appUserStripeCustomers.clientId),
+    )
+    .leftJoin(
+      merchantProfiles,
+      eq(
+        merchantProfiles.stripeConnectedAccountId,
+        appUserStripeCustomers.stripeConnectedAccountId,
+      ),
+    )
+    .where(
+      and(
+        eq(appUserStripeCustomers.clientId, input.clientId),
+        eq(appUserStripeCustomers.externalUserId, input.externalUserId),
+        or(
+          isNull(merchantProfiles.livemode),
+          eq(merchantProfiles.livemode, appBillingConfig.stripeLivemode),
+        ),
+      ),
+    );
+  return rows.map((row) => ({
+    accountId: row.accountId,
+    stripeCustomerId: row.stripeCustomerId,
+    livemode: row.livemode,
+    current:
+      !row.notTheApps && row.activeAccountId?.trim() === row.accountId,
+  }));
 }
 
 /** Reverse map: Connect `cus_…` → app user (for payment_method.attached restore). */

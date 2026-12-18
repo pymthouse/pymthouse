@@ -84,7 +84,7 @@ test("getUnbilledDebtUsdMicros returns 0 when OpenMeter is unavailable", async (
       clientId: "app_debt",
       externalUserId: "eu_1",
     }),
-    { usdMicros: 0n, source: "unavailable" },
+    { usdMicros: 0n, source: "unavailable", ownerCostRail: false },
   );
 });
 

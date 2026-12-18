@@ -1,13 +1,18 @@
 /**
- * An app user's invoices and payments on the merchant's connected account.
+ * An app user's invoices and payments on the merchant's connected accounts: the
+ * one the app uses now and those it used before.
  */
 import { formatUsdMicrosForDisplay } from "@/lib/billing/pay-per-use-threshold";
 import { getUnbilledDebtDetails } from "@/lib/billing/unbilled-debt";
 import { calendarMonthBoundsUtc } from "@/lib/billing-utils";
 import { isLegacyAutoTopUpPaymentIntentMetadata } from "@/lib/stripe/legacy-auto-topup";
-import { resolveStripePlatformSecretKey } from "@/lib/stripe/connect-accounts";
-import { getAppMerchantAccount, isMerchantAccountReady } from "./account";
-import { getAppUserStripeCustomer } from "./customers";
+import {
+  resolveStripePlatformSecretKey,
+  StripeRequestError,
+} from "@/lib/stripe/connect-accounts";
+import { firstFound } from "@/lib/first-found";
+import { sanitizeForLog } from "@/lib/sanitize-for-log";
+import { listAppUserStripeAccounts, type AppUserStripeAccount } from "./customers";
 
 /** Shape of a Stripe PaymentIntent/Invoice decline — same fields either way. */
 type StripePaymentError = {
@@ -46,6 +51,8 @@ type StripeConnectPaymentMethod = {
 type StripeConnectPaymentIntent = {
   id?: string;
   amount?: number | null;
+  /** Captured amount; below `amount` when a capture was partial. */
+  amount_received?: number | null;
   currency?: string | null;
   status?: string | null;
   customer?: string | null;
@@ -147,6 +154,60 @@ function invoiceDate(seconds: number | null | undefined): string | undefined {
     : undefined;
 }
 
+/**
+ * Stripe currencies with no minor unit (JPY, KRW, …): their smallest unit is
+ * the major unit, so minor-unit amounts must not be divided by 100.
+ *
+ * UGX is excluded despite being zero-decimal in the ISO sense: Stripe
+ * represents it with a hidden minor unit of 100 (10,000 UGX arrives as
+ * `1000000`), so it formats as a two-decimal currency.
+ */
+const ZERO_DECIMAL_CURRENCIES = new Set([
+  "bif",
+  "clp",
+  "djf",
+  "gnf",
+  "jpy",
+  "kmf",
+  "krw",
+  "mga",
+  "pyg",
+  "rwf",
+  "vnd",
+  "vuv",
+  "xaf",
+  "xof",
+  "xpf",
+]);
+
+/** Stripe currencies with three minor digits per major unit (fils, baisa, …). */
+const THREE_DECIMAL_CURRENCIES = new Set([
+  "bhd",
+  "jod",
+  "kwd",
+  "omr",
+  "tnd",
+]);
+
+/** Decimal places a currency's minor units are divided by for display. */
+function stripeCurrencyDecimals(currency: string | null | undefined): number {
+  const code = (currency?.trim() || "").toLowerCase();
+  if (ZERO_DECIMAL_CURRENCIES.has(code)) return 0;
+  if (THREE_DECIMAL_CURRENCIES.has(code)) return 3;
+  return 2;
+}
+
+/** Stripe minor-unit amount -> display string in the currency's own units. */
+export function formatStripeMinorAmount(
+  minorUnits: number,
+  currency: string | null | undefined,
+): string {
+  const n = Number.isFinite(minorUnits) ? Math.trunc(minorUnits) : 0;
+  const decimals = stripeCurrencyDecimals(currency);
+  const scale = 10 ** decimals;
+  return (n / scale).toFixed(decimals);
+}
+
 async function stripeConnectInvoiceRequest<T>(
   accountId: string,
   path: string,
@@ -163,10 +224,11 @@ async function stripeConnectInvoiceRequest<T>(
     error?: { message?: string };
   };
   if (!response.ok) {
-    throw new Error(
+    throw new StripeRequestError(
       `Stripe Connect invoice request failed (${response.status}): ${
         body.error?.message ?? "unknown error"
       }`,
+      response.status,
     );
   }
   return body;
@@ -184,7 +246,7 @@ function mapMerchantInvoice(
     number: invoice.number?.trim() || undefined,
     status,
     currency: invoice.currency?.toUpperCase() || "USD",
-    totalAmount: ((invoice.total ?? 0) / 100).toFixed(2),
+    totalAmount: formatStripeMinorAmount(invoice.total ?? 0, invoice.currency),
     customerId: invoice.customer?.trim() || undefined,
     issuedAt: invoiceDate(invoice.created),
     periodStart: invoiceDate(invoice.period_start),
@@ -220,12 +282,17 @@ function mapLegacyAutoTopUpPaymentIntent(
   const status = pi.status?.trim() || "unknown";
   // History shows completed top-ups; failed/requires_action stay out of the list.
   if (status !== "succeeded") return null;
+  // A succeeded intent shows what actually settled; `amount_received` is
+  // below `amount` when a capture was partial. Same selection as the
+  // ordinary payment mapper and the monthly debt netting.
+  const amount = pi.amount_received ?? pi.amount ?? 0;
+  if (!Number.isFinite(amount) || amount <= 0) return null;
   return {
     id,
     number: "Auto top-up",
     status,
     currency: pi.currency?.toUpperCase() || "USD",
-    totalAmount: ((pi.amount ?? 0) / 100).toFixed(2),
+    totalAmount: formatStripeMinorAmount(amount, pi.currency),
     customerId: pi.customer?.trim() || undefined,
     issuedAt: invoiceDate(pi.created),
     externalInvoicingId: id,
@@ -254,14 +321,16 @@ function mapMerchantPaymentIntent(
   if (!id?.startsWith("pi_")) return null;
   const status = pi.status?.trim() || "unknown";
   if (status !== "succeeded") return null;
-  const amount = pi.amount ?? 0;
+  // A succeeded intent shows what actually settled; `amount_received` is
+  // below `amount` when a capture was partial.
+  const amount = pi.amount_received ?? pi.amount ?? 0;
   if (!Number.isFinite(amount) || amount <= 0) return null;
   return {
     id,
     number: "Payment",
     status,
     currency: pi.currency?.toUpperCase() || "USD",
-    totalAmount: (amount / 100).toFixed(2),
+    totalAmount: formatStripeMinorAmount(amount, pi.currency),
     customerId: pi.customer?.trim() || undefined,
     issuedAt: invoiceDate(pi.created),
     externalInvoicingId: id,
@@ -398,8 +467,57 @@ function billingHistorySortKey(item: MerchantBillingHistoryItem): number {
 }
 
 /**
+ * Everything Stripe has for the user, on every account. An account the app no
+ * longer uses can have revoked our access, which must not hide the others —
+ * but a former account that fails to read leaves a hole the surviving rows
+ * cannot represent, so the read reports itself partial for callers that need
+ * to know (e.g. the wallet ledger, which suppresses running balances).
+ */
+async function readStripeHistory(input: {
+  clientId: string;
+  externalUserId: string;
+}): Promise<{
+  invoices: StripeConnectInvoice[];
+  paymentIntents: StripeConnectPaymentIntent[];
+  /** True when a former account's invoices/PIs could not be read. */
+  partial: boolean;
+}> {
+  const accounts = await listAppUserStripeAccounts(input);
+  const histories = await Promise.all(
+    accounts.map(async ({ accountId, stripeCustomerId, livemode, current }) => {
+      try {
+        const [invoices, paymentIntents] = await Promise.all([
+          listAllMerchantConnectInvoices(accountId, stripeCustomerId, livemode),
+          listAllMerchantConnectPaymentIntents(
+            accountId,
+            stripeCustomerId,
+            livemode,
+          ),
+        ]);
+        return { invoices, paymentIntents, failed: false };
+      } catch (err) {
+        if (current) {
+          throw err;
+        }
+        console.warn(
+          "billing history: an account the app used before could not be read",
+          sanitizeForLog(accountId),
+          err instanceof Error ? sanitizeForLog(err.message) : "",
+        );
+        return { invoices: [], paymentIntents: [], failed: true };
+      }
+    }),
+  );
+  return {
+    invoices: histories.flatMap(({ invoices }) => invoices),
+    paymentIntents: histories.flatMap(({ paymentIntents }) => paymentIntents),
+    partial: histories.some((history) => history.failed),
+  };
+}
+
+/**
  * List invoices + standalone succeeded PaymentIntents from the merchant's
- * Connected Account for one app user (newest first). Invoice-backed intents
+ * connected accounts for one app user (newest first). Invoice-backed intents
  * are omitted so the same charge is not listed twice.
  * Merchant billing never reads OpenMeter owner-rollup invoices.
  */
@@ -413,29 +531,19 @@ export async function listMerchantConnectInvoicesForAppUser(input: {
   page: number;
   pageSize: number;
   totalCount: number;
+  /**
+   * True when a former account's rows could not be read, so the list is a
+   * partial read. Consumers that compute running balances (the wallet
+   * ledger) must suppress them rather than treat the list as complete.
+   */
+  partial: boolean;
 }> {
-  const account = await getAppMerchantAccount(input.clientId);
-  if (!isMerchantAccountReady(account)) {
-    return { items: [], page: input.page, pageSize: input.pageSize, totalCount: 0 };
-  }
-  const { accountId, livemode } = account;
-  const customer = await getAppUserStripeCustomer({
-    clientId: input.clientId,
-    externalUserId: input.externalUserId,
-    stripeConnectedAccountId: accountId,
-  });
-  if (!customer?.stripeCustomerId?.trim()) {
-    return { items: [], page: input.page, pageSize: input.pageSize, totalCount: 0 };
-  }
   const offset = (input.page - 1) * input.pageSize;
-  const [invoiceRows, paymentIntentRows] = await Promise.all([
-    listAllMerchantConnectInvoices(accountId, customer.stripeCustomerId, livemode),
-    listAllMerchantConnectPaymentIntents(
-      accountId,
-      customer.stripeCustomerId,
-      livemode,
-    ),
-  ]);
+  const {
+    invoices: invoiceRows,
+    paymentIntents: paymentIntentRows,
+    partial,
+  } = await readStripeHistory(input);
   const paidBrands = paymentBrandByInvoiceId(paymentIntentRows);
   const invoices = invoiceRows
     .map((invoice) => {
@@ -462,6 +570,10 @@ export async function listMerchantConnectInvoicesForAppUser(input: {
   // happened. Skipped once a real Stripe invoice already carries the same
   // not-yet-final debt, so the amount is never shown twice; page 1 only,
   // since it reflects current state rather than a specific list entry.
+  //
+  // The synthetic row is only built from user-scoped debt: under owner rollup
+  // the unbilled-debt read resolves the app owner's shared wallet, and its
+  // balance is not this user's usage.
   if (input.page === 1) {
     const pending = await pendingUsageBillingHistoryItem(input, invoices);
     if (pending) {
@@ -474,6 +586,7 @@ export async function listMerchantConnectInvoicesForAppUser(input: {
     page: input.page,
     pageSize: input.pageSize,
     totalCount: merged.length,
+    partial,
   };
 }
 
@@ -520,6 +633,11 @@ async function pendingUsageBillingHistoryItem(
     return null;
   }
   const debt = await getUnbilledDebtDetails(input);
+  // The shared owner wallet (owner rollup) is not this user's usage, so its
+  // balance never becomes a pending row on their history.
+  if (debt.ownerCostRail) {
+    return null;
+  }
   return buildPendingUsageBillingHistoryItem(debt.usdMicros);
 }
 
@@ -546,13 +664,20 @@ async function pendingUsageBillingHistoryItem(
  * Stripe/DB access.
  */
 export function sumPaidInvoiceCentsSince(
-  invoices: Pick<StripeConnectInvoice, "status" | "created" | "total">[],
+  invoices: Pick<
+    StripeConnectInvoice,
+    "status" | "created" | "total" | "currency"
+  >[],
   cycleStartSeconds: number,
 ): number {
   let paidCents = 0;
   for (const invoice of invoices) {
     if ((invoice.status?.trim() || "") !== "paid") continue;
     if ((invoice.created ?? 0) < cycleStartSeconds) continue;
+    // Only USD nets against USD debt. A non-USD total is a different unit, so
+    // adding its cents overstates the payment (a JPY 10,000 invoice is not
+    // $100) and can clear usage debt no USD payment actually covered.
+    if ((invoice.currency?.trim() || "").toLowerCase() !== "usd") continue;
     paidCents += invoice.total ?? 0;
   }
   return paidCents;
@@ -566,7 +691,7 @@ export function sumPaidInvoiceCentsSince(
 export function sumSucceededStandalonePaymentCentsSince(
   intents: Pick<
     StripeConnectPaymentIntent,
-    "status" | "created" | "amount" | "invoice"
+    "status" | "created" | "amount" | "amount_received" | "invoice" | "currency"
   >[],
   cycleStartSeconds: number,
 ): number {
@@ -575,7 +700,11 @@ export function sumSucceededStandalonePaymentCentsSince(
     if ((intent.status?.trim() || "") !== "succeeded") continue;
     if ((intent.created ?? 0) < cycleStartSeconds) continue;
     if (paymentIntentInvoiceId(intent)) continue;
-    const amount = intent.amount ?? 0;
+    // Only USD nets against USD debt; a non-USD amount is a different unit.
+    if ((intent.currency?.trim() || "").toLowerCase() !== "usd") continue;
+    // `amount` is what was authorized; `amount_received` is what actually
+    // settled. A partial capture must not clear more debt than it paid.
+    const amount = intent.amount_received ?? intent.amount ?? 0;
     if (!Number.isFinite(amount) || amount <= 0) continue;
     paidCents += amount;
   }
@@ -592,68 +721,30 @@ export async function getMerchantPaidDebtThisCycleUsdMicros(input: {
   clientId: string;
   externalUserId: string;
 }): Promise<bigint> {
-  const account = await getAppMerchantAccount(input.clientId);
-  if (!isMerchantAccountReady(account)) {
-    return 0n;
-  }
-  const { accountId, livemode } = account;
-  const customer = await getAppUserStripeCustomer({
-    clientId: input.clientId,
-    externalUserId: input.externalUserId,
-    stripeConnectedAccountId: accountId,
-  });
-  if (!customer?.stripeCustomerId?.trim()) {
-    return 0n;
-  }
-
   const cycle = calendarMonthBoundsUtc(new Date());
   const cycleStartSeconds = Math.floor(new Date(cycle.start).getTime() / 1000);
 
-  const [invoices, paymentIntents] = await Promise.all([
-    listAllMerchantConnectInvoices(accountId, customer.stripeCustomerId, livemode),
-    listAllMerchantConnectPaymentIntents(
-      accountId,
-      customer.stripeCustomerId,
-      livemode,
-    ),
-  ]);
+  const { invoices, paymentIntents } = await readStripeHistory(input);
   return centsToUsdMicros(
     sumPaidInvoiceCentsSince(invoices, cycleStartSeconds) +
       sumSucceededStandalonePaymentCentsSince(paymentIntents, cycleStartSeconds),
   );
 }
 
-/** Resolve hosted invoice / receipt links only after proving ownership. */
-export async function getMerchantConnectInvoiceLinksForAppUser(input: {
-  clientId: string;
-  externalUserId: string;
-  invoiceId: string;
-}): Promise<{ hostedInvoiceUrl: string | null; invoicePdf: string | null } | null> {
-  const account = await getAppMerchantAccount(input.clientId);
-  if (!isMerchantAccountReady(account)) {
-    return null;
-  }
-  const { accountId, livemode } = account;
-  const invoiceId = input.invoiceId.trim();
-  if (!invoiceId) {
-    return null;
-  }
-  const customer = await getAppUserStripeCustomer({
-    clientId: input.clientId,
-    externalUserId: input.externalUserId,
-    stripeConnectedAccountId: accountId,
-  });
-  if (!customer?.stripeCustomerId?.trim()) {
-    return null;
-  }
+type InvoiceLinks = { hostedInvoiceUrl: string | null; invoicePdf: string | null };
 
+/** The links, or null when the invoice is not this customer's. */
+async function readInvoiceLinks(
+  { accountId, livemode, stripeCustomerId }: AppUserStripeAccount,
+  invoiceId: string,
+): Promise<InvoiceLinks | null> {
   if (invoiceId.startsWith("pi_")) {
     const pi = await stripeConnectInvoiceRequest<StripeConnectPaymentIntent>(
       accountId,
       `/v1/payment_intents/${encodeURIComponent(invoiceId)}?expand[]=latest_charge`,
       livemode,
     );
-    if (pi.customer !== customer.stripeCustomerId) {
+    if (pi.customer !== stripeCustomerId) {
       return null;
     }
     if (!isLegacyAutoTopUpPaymentIntentMetadata(pi.metadata)) {
@@ -672,11 +763,46 @@ export async function getMerchantConnectInvoiceLinksForAppUser(input: {
     `/v1/invoices/${encodeURIComponent(invoiceId)}`,
     livemode,
   );
-  if (invoice.customer !== customer.stripeCustomerId) {
+  if (invoice.customer !== stripeCustomerId) {
     return null;
   }
   return {
     hostedInvoiceUrl: invoice.hosted_invoice_url ?? null,
     invoicePdf: invoice.invoice_pdf ?? null,
   };
+}
+
+/** Whether the account does not have it, or is a former one we lost access to. */
+function isNotOnAccount(err: unknown, { current }: AppUserStripeAccount): boolean {
+  return (
+    err instanceof StripeRequestError &&
+    (err.status === 404 || (err.status === 403 && !current))
+  );
+}
+
+/**
+ * Resolve hosted invoice / receipt links only after proving ownership. An id
+ * does not say which account it is on, so ask each one the user has been on.
+ */
+export async function getMerchantConnectInvoiceLinksForAppUser(input: {
+  clientId: string;
+  externalUserId: string;
+  invoiceId: string;
+}): Promise<InvoiceLinks | null> {
+  const invoiceId = input.invoiceId.trim();
+  if (!invoiceId) {
+    return null;
+  }
+  const accounts = await listAppUserStripeAccounts(input);
+  const answers = accounts.map(async (account) => {
+    try {
+      return await readInvoiceLinks(account, invoiceId);
+    } catch (err) {
+      if (isNotOnAccount(err, account)) {
+        return null;
+      }
+      throw err;
+    }
+  });
+  return firstFound(answers);
 }

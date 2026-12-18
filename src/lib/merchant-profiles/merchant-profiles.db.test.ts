@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 
 import { and, eq } from "drizzle-orm";
 import { db } from "@/db/index";
-import { appUserStripeCustomers } from "@/db/schema";
+import { appUserStripeCustomers, developerApps } from "@/db/schema";
 import { findOrCreateAppEndUser } from "@/lib/billing/end-users";
 import {
   appUserRetailCustomerKey,
@@ -18,14 +18,16 @@ import {
   buildOpenMeterCustomerKey,
   buildSandboxEndUserCustomerKey,
 } from "@/lib/openmeter/customer-key";
+import { applyConnectedAccountWebhookUpdate } from "@/lib/merchant-profiles/account-flags";
 import {
-  applyConnectedAccountWebhookUpdate,
+  activateAppPlane,
   disconnectActiveMerchantAccount,
-  __persistConnectedAccountFlagsForTests,
-} from "@/lib/merchant-profiles/account-flags";
+  linkAppToAccount,
+} from "@/lib/merchant-profiles/app-link";
 import {
   ensureMerchantOwnedStripeCustomer,
   getAppUserStripeCustomer,
+  listAppUserStripeAccounts,
   upsertAppUserStripeCustomer,
 } from "@/lib/merchant-profiles/customers";
 import {
@@ -34,11 +36,21 @@ import {
 } from "@/lib/merchant-profiles/account";
 import { startMerchantConnect } from "@/lib/merchant-profiles/onboarding";
 import { switchMerchantConnectPlane } from "@/lib/merchant-profiles/plane-switch";
+import { getAppOwnerId } from "@/lib/merchant-profiles/owner-profiles";
+import { saveAccountFlags } from "@/lib/merchant-profiles/profile-updates";
 import { test } from "@/test-utils/db-guard";
 import {
   cleanupTestApp,
+  createTestUser,
+  deleteTestUser,
   seedDeveloperAppWithClient,
 } from "@/test-utils/fixtures";
+
+const READY = {
+  chargesEnabled: true,
+  payoutsEnabled: true,
+  detailsSubmitted: true,
+};
 
 test("upsertAppUserStripeCustomer persists the canonical sandbox sbx_eu_ key, not a compound key", async (t) => {
   const app = await seedDeveloperAppWithClient({
@@ -236,7 +248,7 @@ test("applyConnectedAccountWebhookUpdate ignores livemode mismatch", async (t) =
     expectedLivemode: false,
   });
   assert.equal(result.updated, false);
-  assert.equal(result.clientId, app.clientId);
+  assert.deepEqual(result.clientIds, []);
   assert.equal(result.ignored, "livemode_mismatch");
 
   const config = await getAppBillingConfig(app.clientId);
@@ -325,14 +337,11 @@ test("stale Connect flag persist after plane switch does not corrupt active acct
   assert.equal(activeBefore?.stripeConnectedAccountId, "acct_race_sandbox");
 
   // Flag refresh that started on live before the switch finishes afterward.
-  await __persistConnectedAccountFlagsForTests({
-    clientId: app.clientId,
-    accountId: "acct_race_live",
-    livemode: true,
-    chargesEnabled: true,
-    payoutsEnabled: true,
-    detailsSubmitted: true,
-  });
+  await saveAccountFlags(
+    await getAppOwnerId(app.clientId),
+    { accountId: "acct_race_live", livemode: true },
+    READY,
+  );
 
   const activeAfter = await getAppBillingConfig(app.clientId);
   assert.equal(activeAfter?.stripeLivemode, false);
@@ -408,8 +417,7 @@ test("startMerchantConnect uses live Stripe when stripeLivemode true is requeste
   });
 
   const result = await startMerchantConnect({
-    clientId: app.clientId,
-    userId: app.userId,
+    app: { id: app.clientId, ownerId: app.userId },
     stripeLivemode: true,
   });
   assert.equal(result.accountId, "acct_live_onboard");
@@ -473,8 +481,7 @@ test("startMerchantConnect defaults first Connect to sandbox without stripeLivem
   });
 
   const result = await startMerchantConnect({
-    clientId: app.clientId,
-    userId: app.userId,
+    app: { id: app.clientId, ownerId: app.userId },
   });
   assert.equal(result.accountId, "acct_sandbox_onboard");
   assert.ok(auths.every((auth) => auth === "Bearer sk_test_sandbox_connect"));
@@ -785,25 +792,151 @@ test("disconnectActiveMerchantAccount keeps the other plane's account", async (t
   await upsertAppBillingConfig(clientId, {
     stripeConnectedAccountId: accountId("live"),
   });
-  const liveRefresh = {
-    clientId,
-    accountId: accountId("live"),
-    livemode: true,
-    chargesEnabled: true,
-    payoutsEnabled: true,
-    detailsSubmitted: true,
-  };
-  await __persistConnectedAccountFlagsForTests(liveRefresh);
+  const ownerId = await getAppOwnerId(clientId);
+  const liveRefresh = () =>
+    saveAccountFlags(
+      ownerId,
+      { accountId: accountId("live"), livemode: true },
+      READY,
+    );
+  await liveRefresh();
   assert.ok(await getMerchantConnectPlane(clientId, true));
 
   await disconnectActiveMerchantAccount(clientId);
   // A status refresh that started before the disconnect finishes after it.
-  await __persistConnectedAccountFlagsForTests(liveRefresh);
+  await liveRefresh();
 
   assert.equal(await getAppMerchantAccount(clientId), null);
   assert.equal(await getMerchantConnectPlane(clientId, true), null);
   assert.equal(
     (await getAppMerchantAccount(clientId, false))?.accountId,
     accountId("sandbox"),
+  );
+});
+
+test("listAppUserStripeAccounts follows the app's plane, with the account it collects on as current", async (t) => {
+  const { clientId, accountId } = await seedMerchantApp(t, "UserAccounts");
+  // Live is set up. Sandbox never was: the user's customer there is on an account
+  // dropped before merchant profiles, which has none to say which plane it is on.
+  await linkAppToAccount({
+    appId: clientId,
+    ownerId: await getAppOwnerId(clientId),
+    accountId: accountId("live"),
+    livemode: true,
+    onboardingMethod: "account_link",
+  });
+  const user = {
+    clientId,
+    externalUserId: `eu_${randomUUID().replaceAll("-", "")}`,
+  };
+  await upsertAppUserStripeCustomer({
+    ...user,
+    stripeConnectedAccountId: accountId("live"),
+    stripeCustomerId: "cus_live",
+  });
+  await upsertAppUserStripeCustomer({
+    ...user,
+    stripeConnectedAccountId: accountId("dropped"),
+    stripeCustomerId: "cus_dropped",
+  });
+  const list = async () =>
+    (await listAppUserStripeAccounts(user)).sort((a, b) =>
+      a.stripeCustomerId.localeCompare(b.stripeCustomerId),
+    );
+  const dropped = (livemode: boolean) => ({
+    accountId: accountId("dropped"),
+    stripeCustomerId: "cus_dropped",
+    livemode,
+    current: false,
+  });
+  const onLive = [
+    dropped(true),
+    {
+      accountId: accountId("live"),
+      stripeCustomerId: "cus_live",
+      livemode: true,
+      current: true,
+    },
+  ];
+
+  assert.deepEqual(await list(), onLive);
+
+  // Sandbox has no account: nothing is current, and the live one is not listed
+  // as a former account, whose failed Stripe reads would be skipped.
+  await activateAppPlane(clientId, false);
+  assert.deepEqual(await list(), [dropped(false)]);
+
+  await activateAppPlane(clientId, true);
+  assert.deepEqual(await list(), onLive);
+});
+
+test("listAppUserStripeAccounts lists nothing on a plane the user was never a customer on", async (t) => {
+  const { clientId, accountId } = await seedMerchantApp(t, "UserAccountsEmpty");
+  await linkAppToAccount({
+    appId: clientId,
+    ownerId: await getAppOwnerId(clientId),
+    accountId: accountId("live"),
+    livemode: true,
+    onboardingMethod: "account_link",
+  });
+  const user = {
+    clientId,
+    externalUserId: `eu_${randomUUID().replaceAll("-", "")}`,
+  };
+  await upsertAppUserStripeCustomer({
+    ...user,
+    stripeConnectedAccountId: accountId("live"),
+    stripeCustomerId: "cus_live",
+  });
+
+  await activateAppPlane(clientId, false);
+  assert.deepEqual(await listAppUserStripeAccounts(user), []);
+
+  await activateAppPlane(clientId, true);
+  assert.deepEqual(await listAppUserStripeAccounts(user), [
+    {
+      accountId: accountId("live"),
+      stripeCustomerId: "cus_live",
+      livemode: true,
+      current: true,
+    },
+  ]);
+});
+
+test("listAppUserStripeAccounts does not call a previous owner's account current", async (t) => {
+  const { clientId, accountId } = await seedMerchantApp(t, "UserAccountsOwner");
+  const owner = await getAppOwnerId(clientId);
+  await linkAppToAccount({
+    appId: clientId,
+    ownerId: owner,
+    accountId: accountId("live"),
+    livemode: true,
+    onboardingMethod: "account_link",
+  });
+  const user = {
+    clientId,
+    externalUserId: `eu_${randomUUID().replaceAll("-", "")}`,
+  };
+  await upsertAppUserStripeCustomer({
+    ...user,
+    stripeConnectedAccountId: accountId("live"),
+    stripeCustomerId: "cus_live",
+  });
+  const nextOwner = await createTestUser();
+  // What older code does: the app changes owner and keeps the account.
+  const setOwner = (ownerId: string) =>
+    db
+      .update(developerApps)
+      .set({ ownerId })
+      .where(eq(developerApps.id, clientId));
+  await setOwner(nextOwner);
+  t.after(async () => {
+    await setOwner(owner);
+    await deleteTestUser(nextOwner);
+  });
+
+  assert.deepEqual(
+    (await listAppUserStripeAccounts(user)).map(({ current }) => current),
+    [false],
   );
 });

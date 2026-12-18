@@ -327,7 +327,7 @@ async function handleAccountUpdated(
     return NextResponse.json({
       received: true,
       updated: result.updated,
-      clientId: result.clientId ?? null,
+      clientIds: result.clientIds,
       ...(result.ignored ? { ignored: result.ignored } : {}),
     });
   } catch (err) {

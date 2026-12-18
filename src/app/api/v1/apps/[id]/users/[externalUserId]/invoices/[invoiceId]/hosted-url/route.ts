@@ -9,6 +9,7 @@ import {
   getHostedAdminClient,
   isHostedAdminClientAvailable,
 } from "@/lib/openmeter/admin-client";
+import { firstFound } from "@/lib/first-found";
 import { getAppBillingConfig } from "@/lib/openmeter/billing-profiles";
 import { appUserPaymentMethodRequiresMerchantConnect } from "@/lib/openmeter/app-user-payment-method";
 import { getAppUserInvoice } from "@/lib/openmeter/invoices";
@@ -18,7 +19,7 @@ import { getMerchantConnectInvoiceLinksForAppUser } from "@/lib/merchant-profile
 /**
  * GET /api/v1/apps/{clientId}/users/{externalUserId}/invoices/{invoiceId}/hosted-url
  *
- * Resolve Stripe hosted invoice URL / PDF on the app's active billing plane.
+ * Resolve Stripe hosted invoice URL / PDF, on whichever account billed the user.
  * Auth: `authorizeAppForBilling`.
  */
 export async function GET(
@@ -53,7 +54,12 @@ export async function GET(
 
   try {
     const config = await getAppBillingConfig(access.app.id);
-    const links = appUserPaymentMethodRequiresMerchantConnect(config)
+    // While an app's users pay the merchant, the list gives out Stripe's own ids.
+    // They still open once the app covers usage, without needing OpenMeter.
+    const isMerchantInvoice =
+      /^(in|pi)_/.test(decodedId) ||
+      appUserPaymentMethodRequiresMerchantConnect(config);
+    const links = isMerchantInvoice
       ? await getMerchantConnectInvoiceLinksForAppUser({
           clientId: access.app.id,
           externalUserId: access.externalUserId,
@@ -95,8 +101,18 @@ async function getOwnerRollupInvoiceLinks(input: {
     client: getHostedAdminClient(),
     ...input,
   });
-  if (!invoice?.externalInvoicingId?.trim()) {
+  const stripeInvoiceId = invoice?.externalInvoicingId?.trim();
+  if (!stripeInvoiceId) {
     return null;
   }
-  return retrievePlatformInvoiceLinks(invoice.externalInvoicingId);
+  // It is on the platform's account, or on the merchant's when it is from when
+  // the app's users paid the merchant. Failing to read one must not hide the other.
+  return firstFound([
+    getMerchantConnectInvoiceLinksForAppUser({
+      clientId: input.clientId,
+      externalUserId: input.externalUserId,
+      invoiceId: stripeInvoiceId,
+    }),
+    retrievePlatformInvoiceLinks(stripeInvoiceId),
+  ]);
 }

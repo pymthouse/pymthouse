@@ -1,9 +1,14 @@
 /**
  * The Stripe connected account an app collects on, per Stripe plane, and whether it can take payments.
  */
-import { and, eq } from "drizzle-orm";
+import { and, eq, ne, sql, type SQL, type SQLWrapper } from "drizzle-orm";
 import { db, type Db } from "@/db/index";
-import { appBillingConfig, appStripeConnectAccounts } from "@/db/schema";
+import {
+  appBillingConfig,
+  appStripeConnectAccounts,
+  developerApps,
+  merchantProfiles,
+} from "@/db/schema";
 
 /** The Stripe connected account an app collects on, for one Stripe plane. */
 export type MerchantAccount = {
@@ -46,6 +51,42 @@ function merchantAccountFromRow(
   };
 }
 
+/**
+ * SQL over `merchant_profiles` joined to `developer_apps`: the profile is another
+ * owner's than the app's, or for another plane than `livemode`, so the app must
+ * not use its account. Older code can give an app to a new owner and leave the
+ * previous owner's account on it. Null, not true, when no profile is joined.
+ */
+export function profileIsNotTheApps(livemode: boolean | SQLWrapper): SQL {
+  return sql`(${ne(merchantProfiles.ownerUserId, developerApps.ownerId)} or ${ne(
+    merchantProfiles.livemode,
+    livemode,
+  )})`;
+}
+
+/** The row's account, or null when its profile is not the app's to use. */
+async function ownAccount(
+  appId: string,
+  row: MerchantAccountRow | null,
+): Promise<MerchantAccount | null> {
+  const account = merchantAccountFromRow(row);
+  if (!account) {
+    return null;
+  }
+  const [unusable] = await db
+    .select({ id: merchantProfiles.id })
+    .from(merchantProfiles)
+    .innerJoin(developerApps, eq(developerApps.id, appId))
+    .where(
+      and(
+        eq(merchantProfiles.stripeConnectedAccountId, account.accountId),
+        profileIsNotTheApps(account.livemode),
+      ),
+    )
+    .limit(1);
+  return unusable ? null : account;
+}
+
 async function readActivePlane(
   appId: string,
 ): Promise<MerchantAccountRow | null> {
@@ -67,7 +108,10 @@ async function readActivePlane(
 
 /**
  * The connected account `appId` (`developer_apps.id`) collects on, or null when
- * the plane has none. Omit `livemode` for the app's active plane.
+ * the plane has none of its owner's. Omit `livemode` for the app's active plane.
+ *
+ * Reads the columns merchant profiles are copied to (see `legacy-columns.ts`),
+ * which are right whichever version of this code wrote last.
  *
  * Read the account through this function, and take the plane from the result's
  * `livemode`, so the two always come from the same row. Only
@@ -79,9 +123,17 @@ export async function getAppMerchantAccount(
 ): Promise<MerchantAccount | null> {
   const active = await readActivePlane(appId);
   if (livemode === undefined || active?.livemode === livemode) {
-    return merchantAccountFromRow(active);
+    return ownAccount(appId, active);
   }
-  return merchantAccountFromRow(await getMerchantConnectPlane(appId, livemode));
+  return getParkedMerchantAccount(appId, livemode);
+}
+
+/** The account kept for one plane, also when the plane is active but not set up. */
+export async function getParkedMerchantAccount(
+  appId: string,
+  livemode: boolean,
+): Promise<MerchantAccount | null> {
+  return ownAccount(appId, await getMerchantConnectPlane(appId, livemode));
 }
 
 /** Whether Stripe lets this account take payments now. */
@@ -169,6 +221,9 @@ export async function appLivemodeMatchesWebhookPlane(
 /**
  * Which Stripe plane (active or parked) owns this Connected Account for the
  * app, if any. Used so plane-switch does not drop in-flight Connect settlements.
+ * A previous owner's account can match for settlement while still recorded.
+ * Replacing it in the same mode loses that association. See the rollback
+ * guidance in docs/adr-owner-vs-app-billing.md.
  */
 export async function resolveMerchantConnectAccountPlane(
   clientId: string,
@@ -183,8 +238,8 @@ export async function resolveMerchantConnectAccountPlane(
     return null;
   }
 
-  const active = await getAppMerchantAccount(appId);
-  if (active?.accountId === accountId) {
+  const active = await readActivePlane(appId);
+  if (active?.stripeConnectedAccountId?.trim() === accountId) {
     return { livemode: active.livemode };
   }
 
@@ -196,7 +251,10 @@ export async function resolveMerchantConnectAccountPlane(
     .where(
       and(
         eq(appStripeConnectAccounts.clientId, appId),
-        eq(appStripeConnectAccounts.stripeConnectedAccountId, accountId),
+        eq(
+          sql`btrim(${appStripeConnectAccounts.stripeConnectedAccountId})`,
+          accountId,
+        ),
       ),
     )
     .limit(1);
@@ -210,16 +268,15 @@ export async function resolveMerchantConnectAccountPlane(
 export type MerchantConnectPlane =
   typeof appStripeConnectAccounts.$inferSelect;
 
-/** Drizzle handle used inside plane-switch transactions (or the global `db`). */
+/** Drizzle handle inside a transaction (or the global `db`). */
 export type ConnectDb = Pick<Db, "select" | "insert" | "update" | "delete">;
 
 /** Parked Merchant Connect state for one Stripe plane, if the app onboarded it. */
 export async function getMerchantConnectPlane(
   clientId: string,
   livemode: boolean,
-  exec: ConnectDb = db,
 ): Promise<MerchantConnectPlane | null> {
-  const rows = await exec
+  const rows = await db
     .select()
     .from(appStripeConnectAccounts)
     .where(

@@ -22,6 +22,7 @@ function createDeps(overrides: Partial<AppUserLedgerDeps> = {}): AppUserLedgerDe
       page: 1,
       pageSize: 50,
       totalCount: 0,
+      partial: false,
     }),
     isHostedAdminClientAvailable: () => false,
     getHostedAdminClient: () =>
@@ -80,6 +81,7 @@ test("loadAppUserBillingLedger marks degraded when history is truncated", async 
       page: 1,
       pageSize: 50,
       totalCount: 2,
+      partial: false,
     }),
     isHostedAdminClientAvailable: () => true,
     querySubjectDailyFeeUsage: async () => [],
@@ -162,4 +164,42 @@ test("loadAppUserBillingLedger queries the sandbox identity customer, not the co
 
   assert.deepEqual(grantKeys, ["sbx_eu_end-1"]);
   assert.deepEqual(usageSubjects, [["sbx_eu_end-1", "pc_test:external_1"]]);
+});
+
+test("loadAppUserBillingLedger marks degraded when a former account's history could not be read", async () => {
+  // A former account that 503s leaves a hole the surviving rows cannot
+  // represent, so running balances must be suppressed.
+  const deps = createDeps({
+    isHostedAdminClientAvailable: () => true,
+    listMerchantConnectInvoicesForAppUser: async () => ({
+      items: [
+        {
+          id: "inv_topup_a",
+          number: "INV-A",
+          status: "paid",
+          currency: "usd",
+          totalAmount: "10.00",
+          issuedAt: "2026-01-02T00:00:00.000Z",
+          periodStart: "2026-01-01T00:00:00.000Z",
+          periodEnd: "2026-01-31T23:59:59.000Z",
+          invoiceType: "stripe_connect",
+        },
+      ],
+      page: 1,
+      pageSize: 50,
+      totalCount: 1,
+      partial: true,
+    }),
+  });
+
+  const result = await loadAppUserBillingLedger(
+    {
+      appId: "app_1",
+      publicClientId: "pc_test",
+      externalUserId: "external_1",
+    },
+    deps,
+  );
+
+  assert.equal(result.degraded, true);
 });

@@ -2,7 +2,7 @@ import { getServerSession } from "next-auth";
 import type { Session } from "next-auth";
 import { NextResponse } from "next/server";
 import { and, eq } from "drizzle-orm";
-import { db } from "@/db/index";
+import { db, type Db } from "@/db/index";
 import { authOptions } from "@/lib/next-auth-options";
 import { developerApps, oidcClients, providerAdmins } from "@/db/schema";
 
@@ -105,8 +105,9 @@ export async function isProviderAdmin(userId: string, appId: string): Promise<bo
 export async function removeProviderAdminMembership(
   userId: string,
   appId: string,
+  exec: Pick<Db, "delete"> = db,
 ): Promise<void> {
-  await db.delete(providerAdmins).where(
+  await exec.delete(providerAdmins).where(
     and(
       eq(providerAdmins.userId, userId),
       eq(providerAdmins.clientId, appId),
@@ -114,32 +115,20 @@ export async function removeProviderAdminMembership(
   );
 }
 
-export async function ensureProviderAdminMembership(userId: string, appId: string) {
-  const membership = {
-    id: crypto.randomUUID(),
-    userId,
-    clientId: appId,
-    role: "owner",
-    createdAt: new Date().toISOString(),
-  } as const;
-
-  await db
+export async function ensureProviderAdminMembership(
+  userId: string,
+  appId: string,
+  exec: Pick<Db, "insert"> = db,
+) {
+  const [membership] = await exec
     .insert(providerAdmins)
-    .values(membership)
-    .onConflictDoNothing();
-
-  // Return the existing or newly created row
-  const rows = await db
-    .select()
-    .from(providerAdmins)
-    .where(
-      and(
-        eq(providerAdmins.userId, userId),
-        eq(providerAdmins.clientId, appId),
-      ),
-    )
-    .limit(1);
-  return rows[0] ?? membership;
+    .values({ id: crypto.randomUUID(), userId, clientId: appId, role: "owner" })
+    .onConflictDoUpdate({
+      target: [providerAdmins.userId, providerAdmins.clientId],
+      set: { role: "owner" },
+    })
+    .returning();
+  return membership;
 }
 
 export async function getAuthorizedProviderApp(appId: string, request?: Request) {

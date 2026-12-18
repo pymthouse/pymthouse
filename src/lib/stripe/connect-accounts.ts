@@ -179,6 +179,16 @@ function requireConnectClientId(): string {
   return id;
 }
 
+/** Stripe answered with an error. */
+export class StripeRequestError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+  }
+}
+
 async function stripeFormRequest<T>(input: {
   method: string;
   path: string;
@@ -218,10 +228,11 @@ async function stripeFormRequest<T>(input: {
     );
   }
   if (!response.ok) {
-    throw new Error(
+    throw new StripeRequestError(
       `Stripe ${input.method} ${input.path} failed (${response.status}): ${
         json.error?.message ?? JSON.stringify(json)
       }`,
+      response.status,
     );
   }
   return json;
@@ -748,12 +759,13 @@ export async function createConnectedInvoice(input: {
  *
  * OpenMeter only stores the Stripe invoice id (`externalIds.invoicing`); the
  * hosted URL is signed and must be read from Stripe. Resolved on demand rather
- * than per-row at page load, which would be an N+1 against Stripe.
+ * than per-row at page load, which would be an N+1 against Stripe. Null when the
+ * platform account has no such invoice.
  */
 export async function retrievePlatformInvoiceLinks(invoiceId: string): Promise<{
   hostedInvoiceUrl: string | null;
   invoicePdf: string | null;
-}> {
+} | null> {
   const trimmed = invoiceId.trim();
   if (!trimmed) {
     return { hostedInvoiceUrl: null, invoicePdf: null };
@@ -764,8 +776,13 @@ export async function retrievePlatformInvoiceLinks(invoiceId: string): Promise<{
   }>({
     method: "GET",
     path: `/v1/invoices/${encodeURIComponent(trimmed)}`,
+  }).catch((err: unknown) => {
+    if (err instanceof StripeRequestError && err.status === 404) {
+      return null;
+    }
+    throw err;
   });
-  return {
+  return invoice && {
     hostedInvoiceUrl: invoice.hosted_invoice_url ?? null,
     invoicePdf: invoice.invoice_pdf ?? null,
   };
