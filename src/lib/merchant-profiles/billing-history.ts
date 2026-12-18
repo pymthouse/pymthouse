@@ -585,13 +585,20 @@ async function pendingUsageBillingHistoryItem(
  * Stripe/DB access.
  */
 export function sumPaidInvoiceCentsSince(
-  invoices: Pick<StripeConnectInvoice, "status" | "created" | "total">[],
+  invoices: Pick<
+    StripeConnectInvoice,
+    "status" | "created" | "total" | "currency"
+  >[],
   cycleStartSeconds: number,
 ): number {
   let paidCents = 0;
   for (const invoice of invoices) {
     if ((invoice.status?.trim() || "") !== "paid") continue;
     if ((invoice.created ?? 0) < cycleStartSeconds) continue;
+    // Only USD nets against USD debt. A non-USD total is a different unit, so
+    // adding its cents overstates the payment (a JPY 10,000 invoice is not
+    // $100) and can clear usage debt no USD payment actually covered.
+    if ((invoice.currency?.trim() || "").toLowerCase() !== "usd") continue;
     paidCents += invoice.total ?? 0;
   }
   return paidCents;
@@ -605,7 +612,7 @@ export function sumPaidInvoiceCentsSince(
 export function sumSucceededStandalonePaymentCentsSince(
   intents: Pick<
     StripeConnectPaymentIntent,
-    "status" | "created" | "amount" | "invoice"
+    "status" | "created" | "amount" | "invoice" | "currency"
   >[],
   cycleStartSeconds: number,
 ): number {
@@ -614,6 +621,8 @@ export function sumSucceededStandalonePaymentCentsSince(
     if ((intent.status?.trim() || "") !== "succeeded") continue;
     if ((intent.created ?? 0) < cycleStartSeconds) continue;
     if (paymentIntentInvoiceId(intent)) continue;
+    // Only USD nets against USD debt; a non-USD amount is a different unit.
+    if ((intent.currency?.trim() || "").toLowerCase() !== "usd") continue;
     const amount = intent.amount ?? 0;
     if (!Number.isFinite(amount) || amount <= 0) continue;
     paidCents += amount;

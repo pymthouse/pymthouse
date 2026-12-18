@@ -106,7 +106,7 @@ test("billing history reads the app's own account, page by page, without countin
     assert.equal(url.searchParams.get("customer"), CUSTOMER);
     if (url.pathname === "/v1/invoices") {
       return url.searchParams.get("starting_after") === "in_new"
-        ? { data: [{ id: "in_old", status: "paid", total: 500, created: 1 }] }
+        ? { data: [{ id: "in_old", status: "paid", total: 500, created: 1, currency: "usd" }] }
         : {
             has_more: true,
             data: [
@@ -116,6 +116,7 @@ test("billing history reads the app's own account, page by page, without countin
                 total: 1250,
                 created: now,
                 customer: CUSTOMER,
+                currency: "usd",
               },
             ],
           };
@@ -129,10 +130,11 @@ test("billing history reads the app's own account, page by page, without countin
           amount: 1250,
           created: now,
           invoice: "in_new",
+          currency: "usd",
           payment_method: { type: "card", card: { brand: "visa" } },
         },
-        { id: "pi_topup", status: "succeeded", amount: 1000, created: now },
-        { id: "pi_failed", status: "canceled", amount: 900, created: now },
+        { id: "pi_topup", status: "succeeded", amount: 1000, created: now, currency: "usd" },
+        { id: "pi_failed", status: "canceled", amount: 900, created: now, currency: "usd" },
       ],
     };
   });
@@ -237,6 +239,7 @@ async function seedReplacedAccount(
         total: 1000,
         created: monthStart + (name === "first" ? 60 : 120),
         customer: `cus_${name}`,
+        currency: "usd",
         hosted_invoice_url: `https://invoice.example/${name}`,
       };
       if (url.pathname === "/v1/invoices") {
