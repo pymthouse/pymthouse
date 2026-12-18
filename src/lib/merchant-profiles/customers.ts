@@ -159,21 +159,48 @@ export type AppUserStripeAccount = {
   current: boolean;
 };
 
+/** Bounded retries when a plane switch lands between the two reads below. */
+const MAX_PLANE_CONSISTENCY_ATTEMPTS = 3;
+
 /**
  * Every account of the app's active plane the user has been a customer on, also
  * ones the app has since disconnected or replaced. An account dropped before
  * merchant profiles has none to say which plane it is on, so it is included,
  * and Stripe refuses the read if it is on the other one.
+ *
+ * The plane is read twice — once with the customer rows, once for the current
+ * account. A plane switch landing between the two reads would mark every row
+ * former and miss the new plane's rows entirely, so a mismatch is retried
+ * against the new plane. Still moving after the last attempt is an error, not
+ * a half-read: a wrong answer here silently drops money from billing history.
  */
 export async function listAppUserStripeAccounts(input: {
   clientId: string;
   externalUserId: string;
 }): Promise<AppUserStripeAccount[]> {
+  for (let attempt = 1; ; attempt++) {
+    const { accounts, planeChanged } = await readAppUserStripeAccounts(input);
+    if (!planeChanged) {
+      return accounts;
+    }
+    if (attempt >= MAX_PLANE_CONSISTENCY_ATTEMPTS) {
+      throw new Error(
+        "The app's Stripe plane keeps changing while listing its users' accounts; try again",
+      );
+    }
+  }
+}
+
+async function readAppUserStripeAccounts(input: {
+  clientId: string;
+  externalUserId: string;
+}): Promise<{ accounts: AppUserStripeAccount[]; planeChanged: boolean }> {
   const rows = await db
     .select({
       accountId: appUserStripeCustomers.stripeConnectedAccountId,
       stripeCustomerId: appUserStripeCustomers.stripeCustomerId,
       livemode: appBillingConfig.stripeLivemode,
+      configAccountId: appBillingConfig.stripeConnectedAccountId,
     })
     .from(appUserStripeCustomers)
     .innerJoin(
@@ -198,10 +225,24 @@ export async function listAppUserStripeAccounts(input: {
       ),
     );
   const current = await getAppMerchantAccount(input.clientId);
-  return rows.map((row) => ({
-    ...row,
-    current: row.accountId === current?.accountId,
-  }));
+  // A null current account is the owner check saying no, not a plane change.
+  // A non-null one is always the config row read a moment ago, so any
+  // difference means the plane moved between the two reads.
+  const [plane] = rows;
+  const planeChanged =
+    plane !== undefined &&
+    current !== null &&
+    (current.accountId !== plane.configAccountId ||
+      current.livemode !== plane.livemode);
+  return {
+    accounts: rows.map((row) => ({
+      accountId: row.accountId,
+      stripeCustomerId: row.stripeCustomerId,
+      livemode: row.livemode,
+      current: current?.accountId === row.accountId,
+    })),
+    planeChanged,
+  };
 }
 
 /** Reverse map: Connect `cus_…` → app user (for payment_method.attached restore). */
