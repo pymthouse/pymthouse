@@ -271,10 +271,16 @@ async function readAppUserStripeAccounts(input: {
     await afterEligibilityReadForTests();
   }
   const [rowPlane] = rows;
+  // Compare the raw configured plane, independent of account eligibility: a
+  // switch to a plane with no eligible account (never set up, or the account
+  // belongs to another owner) must still be detected — null from the
+  // eligibility read means "no account", not "the plane did not move". Only
+  // rows the switch left behind trigger the retry: when the active plane has
+  // no customer rows at all, the read is complete, not half-read.
   const planeChanged =
     rowPlane !== undefined &&
-    planeAndAccount !== null &&
-    planeAndAccount.livemode !== rowPlane.livemode;
+    (planeAndAccount === null ||
+      planeAndAccount.livemode !== rowPlane.livemode);
   return {
     accounts: rows.map((row) => ({
       accountId: row.accountId,

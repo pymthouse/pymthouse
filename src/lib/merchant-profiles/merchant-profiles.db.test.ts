@@ -962,3 +962,94 @@ test("a plane switch that reverts before the comparison retries instead of marki
     await upsertAppBillingConfig(clientId, { stripeLivemode: true });
   }
 });
+
+test("a switch to a plane with no eligible account still retries instead of marking every row former", async (t) => {
+  const { clientId, accountId } = await seedMerchantApp(t, "PlaneNullEligibility");
+  const ownerId = await getAppOwnerId(clientId);
+
+  await linkAppToAccount({
+    appId: clientId,
+    ownerId,
+    accountId: accountId("live"),
+    livemode: true,
+    onboardingMethod: "account_link",
+  });
+  const externalUserId = `eu_${randomUUID().replaceAll("-", "")}`;
+  await upsertAppUserStripeCustomer({
+    clientId,
+    externalUserId,
+    stripeConnectedAccountId: accountId("live"),
+    stripeCustomerId: "cus_live_null_elig",
+  });
+
+  // Rows read on live; the eligibility read then observes the sandbox plane,
+  // which has no account of the app's — so getAppMerchantAccount answers null
+  // even though its plane differs. The old comparison skipped the retry on
+  // null, marked the live row former, and a current-account failure was
+  // swallowed as a former one.
+  let switched = false;
+  __setAfterCustomerRowReadForTests(async () => {
+    if (switched) {
+      return;
+    }
+    switched = true;
+    await upsertAppBillingConfig(clientId, { stripeLivemode: false });
+  });
+  t.after(() => __setAfterCustomerRowReadForTests(null));
+
+  try {
+    const accounts = await listAppUserStripeAccounts({
+      clientId,
+      externalUserId,
+    });
+    assert.equal(switched, true, "the seam ran between the two reads");
+    // The retry re-read on the sandbox plane: the live row leaves the result
+    // instead of staying as a former row, and no row is marked current.
+    assert.deepEqual(
+      accounts.map((account) => account.stripeCustomerId),
+      [],
+    );
+  } finally {
+    await upsertAppBillingConfig(clientId, { stripeLivemode: true });
+  }
+});
+
+test("a stable no-account plane reads once and reports no current row", async (t) => {
+  const { clientId, accountId } = await seedMerchantApp(t, "PlaneStableNullEligibility");
+  const ownerId = await getAppOwnerId(clientId);
+
+  await linkAppToAccount({
+    appId: clientId,
+    ownerId,
+    accountId: accountId("live"),
+    livemode: true,
+    onboardingMethod: "account_link",
+  });
+  const externalUserId = `eu_${randomUUID().replaceAll("-", "")}`;
+  await upsertAppUserStripeCustomer({
+    clientId,
+    externalUserId,
+    stripeConnectedAccountId: accountId("live"),
+    stripeCustomerId: "cus_live_stable_null_elig",
+  });
+
+  // A switch committed before the listing: the eligibility read returns null
+  // because the sandbox plane has no account of the app's, and the state is
+  // stable. The query itself already drops rows from other planes (the join
+  // filters on the configured livemode), so the result is empty — one clean
+  // read, no retry, no error from the bounded retry, and no former row whose
+  // failures the history read would swallow.
+  await upsertAppBillingConfig(clientId, { stripeLivemode: false });
+  let readCount = 0;
+  __setAfterCustomerRowReadForTests(async () => {
+    readCount += 1;
+  });
+  t.after(() => __setAfterCustomerRowReadForTests(null));
+
+  const accounts = await listAppUserStripeAccounts({
+    clientId,
+    externalUserId,
+  });
+  assert.equal(readCount, 1, "a stable no-account plane must not retry");
+  assert.deepEqual(accounts, []);
+});
