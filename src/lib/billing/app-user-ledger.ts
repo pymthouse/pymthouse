@@ -278,10 +278,15 @@ export async function loadAppUserBillingLedger(input: {
       pageSize: 50,
     }).catch(() => {
       degraded = true;
-      return { items: [], page: 1, pageSize: 50, totalCount: 0 };
+      return { items: [], page: 1, pageSize: 50, totalCount: 0, partial: false };
     }),
   ]);
   if (history.totalCount > history.items.length) {
+    degraded = true;
+  }
+  // A former account that could not be read leaves a hole the surviving
+  // rows cannot represent — running balances must not reconcile against it.
+  if (history.partial) {
     degraded = true;
   }
 

@@ -447,7 +447,10 @@ function billingHistorySortKey(item: MerchantBillingHistoryItem): number {
 
 /**
  * Everything Stripe has for the user, on every account. An account the app no
- * longer uses can have revoked our access, which must not hide the others.
+ * longer uses can have revoked our access, which must not hide the others —
+ * but a former account that fails to read leaves a hole the surviving rows
+ * cannot represent, so the read reports itself partial for callers that need
+ * to know (e.g. the wallet ledger, which suppresses running balances).
  */
 async function readStripeHistory(input: {
   clientId: string;
@@ -455,6 +458,8 @@ async function readStripeHistory(input: {
 }): Promise<{
   invoices: StripeConnectInvoice[];
   paymentIntents: StripeConnectPaymentIntent[];
+  /** True when a former account's invoices/PIs could not be read. */
+  partial: boolean;
 }> {
   const accounts = await listAppUserStripeAccounts(input);
   const histories = await Promise.all(
@@ -468,7 +473,7 @@ async function readStripeHistory(input: {
             livemode,
           ),
         ]);
-        return { invoices, paymentIntents };
+        return { invoices, paymentIntents, failed: false };
       } catch (err) {
         if (current) {
           throw err;
@@ -478,13 +483,14 @@ async function readStripeHistory(input: {
           sanitizeForLog(accountId),
           err instanceof Error ? sanitizeForLog(err.message) : "",
         );
-        return { invoices: [], paymentIntents: [] };
+        return { invoices: [], paymentIntents: [], failed: true };
       }
     }),
   );
   return {
     invoices: histories.flatMap(({ invoices }) => invoices),
     paymentIntents: histories.flatMap(({ paymentIntents }) => paymentIntents),
+    partial: histories.some((history) => history.failed),
   };
 }
 
@@ -504,10 +510,19 @@ export async function listMerchantConnectInvoicesForAppUser(input: {
   page: number;
   pageSize: number;
   totalCount: number;
+  /**
+   * True when a former account's rows could not be read, so the list is a
+   * partial read. Consumers that compute running balances (the wallet
+   * ledger) must suppress them rather than treat the list as complete.
+   */
+  partial: boolean;
 }> {
   const offset = (input.page - 1) * input.pageSize;
-  const { invoices: invoiceRows, paymentIntents: paymentIntentRows } =
-    await readStripeHistory(input);
+  const {
+    invoices: invoiceRows,
+    paymentIntents: paymentIntentRows,
+    partial,
+  } = await readStripeHistory(input);
   const paidBrands = paymentBrandByInvoiceId(paymentIntentRows);
   const invoices = invoiceRows
     .map((invoice) => {
@@ -550,6 +565,7 @@ export async function listMerchantConnectInvoicesForAppUser(input: {
     page: input.page,
     pageSize: input.pageSize,
     totalCount: merged.length,
+    partial,
   };
 }
 

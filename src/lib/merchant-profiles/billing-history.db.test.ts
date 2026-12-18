@@ -291,6 +291,14 @@ async function seedReplacedAccount(
       });
       return items.map(({ id }) => id);
     },
+    partial: async () => {
+      const { partial } = await listMerchantConnectInvoicesForAppUser({
+        ...user,
+        page: 1,
+        pageSize: 10,
+      });
+      return partial;
+    },
     link: async (invoiceId: string) => {
       const links = await getMerchantConnectInvoiceLinksForAppUser({
         ...user,
@@ -333,11 +341,19 @@ test("sandbox and live invoices are never mixed", async (t) => {
 });
 
 test("a former account that revoked our access does not hide the other invoices", async (t) => {
-  const { ids, link } = await seedReplacedAccount(t, { first: 403 });
+  const { ids, link, partial } = await seedReplacedAccount(t, { first: 403 });
 
   assert.deepEqual(await ids(), ["in_second"]);
   assert.equal(await link("in_second"), "https://invoice.example/second");
   assert.equal(await link("in_first"), null);
+  // The surviving rows cannot represent the failed account's money: the list
+  // must report itself partial so consumers suppress running balances.
+  assert.equal(await partial(), true);
+});
+
+test("a complete history read is not marked partial", async (t) => {
+  const { partial } = await seedReplacedAccount(t);
+  assert.equal(await partial(), false);
 });
 
 test("an account that cannot answer is an error, not a missing invoice", async (t) => {
@@ -407,7 +423,7 @@ test("billing history does not call Stripe for a user who was never a customer",
       page: 1,
       pageSize: 10,
     }),
-    { items: [], page: 1, pageSize: 10, totalCount: 0 },
+    { items: [], page: 1, pageSize: 10, totalCount: 0, partial: false },
   );
   assert.equal(await getMerchantPaidDebtThisCycleUsdMicros(stranger), 0n);
   assert.equal(
