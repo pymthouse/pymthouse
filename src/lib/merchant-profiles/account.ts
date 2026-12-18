@@ -122,6 +122,28 @@ export async function getAppMerchantAccount(
   return getParkedMerchantAccount(appId, livemode);
 }
 
+/**
+ * The app's active plane and the account it collects on, as one read. The
+ * account is null when the plane has none of its owner's, but the plane is
+ * still reported, so callers comparing planes do not mistake "no eligible
+ * account" for "the plane moved".
+ */
+export async function getAppMerchantAccountWithPlane(
+  appId: string,
+): Promise<{
+  livemode: boolean;
+  account: MerchantAccount | null;
+} | null> {
+  const active = await readActivePlane(appId);
+  if (!active) {
+    return null;
+  }
+  return {
+    livemode: active.livemode,
+    account: await ownAccount(appId, active),
+  };
+}
+
 /** The account kept for one plane, also when the plane is active but not set up. */
 export async function getParkedMerchantAccount(
   appId: string,
