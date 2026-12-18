@@ -237,7 +237,7 @@ function rewriteKonnectEventsJsonFilter(params: URLSearchParams): void {
 function rewriteKonnectInvoiceListParams(params: URLSearchParams): void {
   setKonnectEqOrOeqFilter(
     params,
-    "customer.id",
+    "customer_id",
     takeTrimmedParamValues(params, "customers"),
   );
   setKonnectEqOrOeqFilter(

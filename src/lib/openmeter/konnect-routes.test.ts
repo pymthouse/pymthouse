@@ -175,7 +175,7 @@ test("rewriteKonnectSearchParams maps invoice list customers/statuses to filters
     }),
   );
   assert.equal(
-    params.get("filter[customer.id][eq]"),
+    params.get("filter[customer_id][eq]"),
     "01KZJ7S4KGN08E7NN9YQMY4VX0",
   );
   assert.equal(params.get("filter[status][eq]"), "gathering");
