@@ -163,6 +163,23 @@ export type AppUserStripeAccount = {
 const MAX_PLANE_CONSISTENCY_ATTEMPTS = 3;
 
 /**
+ * Test-only: runs once between the customer-row read and the plane comparison,
+ * to land a plane switch in that window. Always `null` (inert) outside test.
+ */
+let afterCustomerRowReadForTests: (() => Promise<void>) | null = null;
+
+export function __setAfterCustomerRowReadForTests(
+  fn: (() => Promise<void>) | null,
+): void {
+  if (process.env.NODE_ENV !== "test") {
+    throw new Error(
+      "__setAfterCustomerRowReadForTests is only available in test",
+    );
+  }
+  afterCustomerRowReadForTests = fn;
+}
+
+/**
  * Every account of the app's active plane the user has been a customer on, also
  * ones the app has since disconnected or replaced. An account dropped before
  * merchant profiles has none to say which plane it is on, so it is included,
@@ -200,7 +217,6 @@ async function readAppUserStripeAccounts(input: {
       accountId: appUserStripeCustomers.stripeConnectedAccountId,
       stripeCustomerId: appUserStripeCustomers.stripeCustomerId,
       livemode: appBillingConfig.stripeLivemode,
-      configAccountId: appBillingConfig.stripeConnectedAccountId,
     })
     .from(appUserStripeCustomers)
     .innerJoin(
@@ -224,16 +240,16 @@ async function readAppUserStripeAccounts(input: {
         ),
       ),
     );
+  if (afterCustomerRowReadForTests) {
+    await afterCustomerRowReadForTests();
+  }
   const current = await getAppMerchantAccount(input.clientId);
-  // A null current account is the owner check saying no, not a plane change.
-  // A non-null one is always the config row read a moment ago, so any
-  // difference means the plane moved between the two reads.
-  const [plane] = rows;
-  const planeChanged =
-    plane !== undefined &&
-    current !== null &&
-    (current.accountId !== plane.configAccountId ||
-      current.livemode !== plane.livemode);
+  // Compare the raw active plane, not the eligible account: getAppMerchantAccount
+  // returns null for an unconfigured plane and for another owner's account alike,
+  // so a switch to an unused sandbox would otherwise slip past detection and mark
+  // every live row former. Only the customer rows pin a plane; with none, there is
+  // nothing to mislabel and no retry to make.
+  const planeChanged = await activePlaneDiffersFromRows(input.clientId, rows);
   return {
     accounts: rows.map((row) => ({
       accountId: row.accountId,
@@ -243,6 +259,29 @@ async function readAppUserStripeAccounts(input: {
     })),
     planeChanged,
   };
+}
+
+/**
+ * Whether the app's active Stripe plane moved away from the one its customer
+ * rows name. Reads the config row directly: the eligible account cannot say so,
+ * because an unconfigured or foreign-owner plane answers null there too. Only
+ * the plane (livemode) is compared — the rows also carry former accounts on the
+ * same plane, so their account ids do not identify the plane.
+ */
+async function activePlaneDiffersFromRows(
+  clientId: string,
+  rows: { livemode: boolean }[],
+): Promise<boolean> {
+  const [plane] = rows;
+  if (plane === undefined) {
+    return false;
+  }
+  const [config] = await db
+    .select({ livemode: appBillingConfig.stripeLivemode })
+    .from(appBillingConfig)
+    .where(eq(appBillingConfig.clientId, clientId))
+    .limit(1);
+  return config !== undefined && config.livemode !== plane.livemode;
 }
 
 /** Reverse map: Connect `cus_…` → app user (for payment_method.attached restore). */
