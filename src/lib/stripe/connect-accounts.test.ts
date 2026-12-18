@@ -122,6 +122,33 @@ test("history mappers format zero-decimal currencies without dividing by 100", (
     })?.totalAmount,
     "10000",
   );
+  // Stripe represents UGX with a hidden minor unit: 10,000 UGX arrives as
+  // 1000000 and must format as whole shillings, not one million units.
+  assert.equal(
+    __testMerchantConnectInvoices.mapMerchantInvoice({
+      id: "in_ugx",
+      number: "U-1",
+      status: "paid",
+      currency: "ugx",
+      total: 1_000_000,
+      customer: "cus_connected",
+      created: 1_735_689_600,
+    })?.totalAmount,
+    "10000.00",
+  );
+  assert.equal(
+    __testMerchantConnectInvoices.mapMerchantPaymentIntent({
+      id: "pi_ugx",
+      amount: 1_000_000,
+      amount_received: 1_000_000,
+      currency: "ugx",
+      status: "succeeded",
+      customer: "cus_connected",
+      created: 1_735_689_600,
+      metadata: {},
+    })?.totalAmount,
+    "10000.00",
+  );
 });
 
 test("mapMerchantPaymentIntent shows the captured amount on partial captures", () => {

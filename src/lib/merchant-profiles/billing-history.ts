@@ -157,6 +157,10 @@ function invoiceDate(seconds: number | null | undefined): string | undefined {
 /**
  * Stripe currencies with no minor unit (JPY, KRW, …): their smallest unit is
  * the major unit, so minor-unit amounts must not be divided by 100.
+ *
+ * UGX is excluded despite being zero-decimal in the ISO sense: Stripe
+ * represents it with a hidden minor unit of 100 (10,000 UGX arrives as
+ * `1000000`), so it formats as a two-decimal currency.
  */
 const ZERO_DECIMAL_CURRENCIES = new Set([
   "bif",
@@ -169,7 +173,6 @@ const ZERO_DECIMAL_CURRENCIES = new Set([
   "mga",
   "pyg",
   "rwf",
-  "ugx",
   "vnd",
   "vuv",
   "xaf",
