@@ -96,6 +96,50 @@ test("merchant invoice helpers omit invalid data and normalize timestamps", () =
   );
 });
 
+test("history mappers format zero-decimal currencies without dividing by 100", () => {
+  assert.equal(
+    __testMerchantConnectInvoices.mapMerchantInvoice({
+      id: "in_jpy",
+      number: "J-1",
+      status: "paid",
+      currency: "jpy",
+      total: 10_000,
+      customer: "cus_connected",
+      created: 1_735_689_600,
+    })?.totalAmount,
+    "10000",
+  );
+  assert.equal(
+    __testMerchantConnectInvoices.mapMerchantPaymentIntent({
+      id: "pi_jpy",
+      amount: 10_000,
+      amount_received: 10_000,
+      currency: "jpy",
+      status: "succeeded",
+      customer: "cus_connected",
+      created: 1_735_689_600,
+      metadata: {},
+    })?.totalAmount,
+    "10000",
+  );
+});
+
+test("mapMerchantPaymentIntent shows the captured amount on partial captures", () => {
+  assert.equal(
+    __testMerchantConnectInvoices.mapMerchantPaymentIntent({
+      id: "pi_partial",
+      amount: 100_00,
+      amount_received: 20_00,
+      currency: "usd",
+      status: "succeeded",
+      customer: "cus_connected",
+      created: 1_735_689_600,
+      metadata: {},
+    })?.totalAmount,
+    "20.00",
+  );
+});
+
 test("mapLegacyAutoTopUpPaymentIntent maps succeeded auto top-ups only", () => {
   assert.deepEqual(
     __testMerchantConnectInvoices.mapLegacyAutoTopUpPaymentIntent({

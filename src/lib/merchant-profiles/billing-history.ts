@@ -51,6 +51,8 @@ type StripeConnectPaymentMethod = {
 type StripeConnectPaymentIntent = {
   id?: string;
   amount?: number | null;
+  /** Captured amount; below `amount` when a capture was partial. */
+  amount_received?: number | null;
   currency?: string | null;
   status?: string | null;
   customer?: string | null;
@@ -152,6 +154,41 @@ function invoiceDate(seconds: number | null | undefined): string | undefined {
     : undefined;
 }
 
+/**
+ * Stripe currencies with no minor unit (JPY, KRW, …): their smallest unit is
+ * the major unit, so minor-unit amounts must not be divided by 100.
+ */
+const ZERO_DECIMAL_CURRENCIES = new Set([
+  "bif",
+  "clp",
+  "djf",
+  "gnf",
+  "jpy",
+  "kmf",
+  "krw",
+  "mga",
+  "pyg",
+  "rwf",
+  "ugx",
+  "vnd",
+  "vuv",
+  "xaf",
+  "xof",
+  "xpf",
+]);
+
+/** Stripe minor-unit amount -> display string in the currency's own units. */
+export function formatStripeMinorAmount(
+  minorUnits: number,
+  currency: string | null | undefined,
+): string {
+  const n = Number.isFinite(minorUnits) ? Math.trunc(minorUnits) : 0;
+  const code = (currency?.trim() || "").toLowerCase();
+  const decimals = ZERO_DECIMAL_CURRENCIES.has(code) ? 0 : 2;
+  const scale = 10 ** decimals;
+  return (n / scale).toFixed(decimals);
+}
+
 async function stripeConnectInvoiceRequest<T>(
   accountId: string,
   path: string,
@@ -190,7 +227,7 @@ function mapMerchantInvoice(
     number: invoice.number?.trim() || undefined,
     status,
     currency: invoice.currency?.toUpperCase() || "USD",
-    totalAmount: ((invoice.total ?? 0) / 100).toFixed(2),
+    totalAmount: formatStripeMinorAmount(invoice.total ?? 0, invoice.currency),
     customerId: invoice.customer?.trim() || undefined,
     issuedAt: invoiceDate(invoice.created),
     periodStart: invoiceDate(invoice.period_start),
@@ -231,7 +268,7 @@ function mapLegacyAutoTopUpPaymentIntent(
     number: "Auto top-up",
     status,
     currency: pi.currency?.toUpperCase() || "USD",
-    totalAmount: ((pi.amount ?? 0) / 100).toFixed(2),
+    totalAmount: formatStripeMinorAmount(pi.amount ?? 0, pi.currency),
     customerId: pi.customer?.trim() || undefined,
     issuedAt: invoiceDate(pi.created),
     externalInvoicingId: id,
@@ -260,14 +297,16 @@ function mapMerchantPaymentIntent(
   if (!id?.startsWith("pi_")) return null;
   const status = pi.status?.trim() || "unknown";
   if (status !== "succeeded") return null;
-  const amount = pi.amount ?? 0;
+  // A succeeded intent shows what actually settled; `amount_received` is
+  // below `amount` when a capture was partial.
+  const amount = pi.amount_received ?? pi.amount ?? 0;
   if (!Number.isFinite(amount) || amount <= 0) return null;
   return {
     id,
     number: "Payment",
     status,
     currency: pi.currency?.toUpperCase() || "USD",
-    totalAmount: (amount / 100).toFixed(2),
+    totalAmount: formatStripeMinorAmount(amount, pi.currency),
     customerId: pi.customer?.trim() || undefined,
     issuedAt: invoiceDate(pi.created),
     externalInvoicingId: id,
@@ -612,7 +651,7 @@ export function sumPaidInvoiceCentsSince(
 export function sumSucceededStandalonePaymentCentsSince(
   intents: Pick<
     StripeConnectPaymentIntent,
-    "status" | "created" | "amount" | "invoice" | "currency"
+    "status" | "created" | "amount" | "amount_received" | "invoice" | "currency"
   >[],
   cycleStartSeconds: number,
 ): number {
@@ -623,7 +662,9 @@ export function sumSucceededStandalonePaymentCentsSince(
     if (paymentIntentInvoiceId(intent)) continue;
     // Only USD nets against USD debt; a non-USD amount is a different unit.
     if ((intent.currency?.trim() || "").toLowerCase() !== "usd") continue;
-    const amount = intent.amount ?? 0;
+    // `amount` is what was authorized; `amount_received` is what actually
+    // settled. A partial capture must not clear more debt than it paid.
+    const amount = intent.amount_received ?? intent.amount ?? 0;
     if (!Number.isFinite(amount) || amount <= 0) continue;
     paidCents += amount;
   }

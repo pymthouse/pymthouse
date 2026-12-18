@@ -128,6 +128,7 @@ function merchantHistoryToLedgerInvoices(
     id: string;
     number?: string;
     status: string;
+    currency?: string;
     totalAmount: string;
     issuedAt?: string;
     periodStart?: string;
@@ -140,6 +141,12 @@ function merchantHistoryToLedgerInvoices(
   const invoices: LedgerInvoiceInput[] = [];
 
   for (const item of items) {
+    // The ledger is USD-denominated. A non-USD row has no exchange rate
+    // here, and converting its minor-unit total as if it were USD would
+    // credit the wallet 100x too much for a zero-decimal currency like JPY.
+    if ((item.currency?.trim() || "USD").toUpperCase() !== "USD") {
+      continue;
+    }
     // One unparseable Stripe total drops its row rather than failing the whole
     // wallet request — the ledger already reports itself degraded on holes.
     let amountUsdMicros: string;

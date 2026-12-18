@@ -153,8 +153,10 @@ test("sumSucceededStandalonePaymentCentsSince nets Checkout top-ups, not invoice
   assert.equal(
     sumSucceededStandalonePaymentCentsSince(
       [
-        { status: "succeeded", created: 1_000_500, amount: 100_00, invoice: null, currency: "usd" },
+        { status: "succeeded", created: 1_000_500, amount: 100_00, amount_received: 100_00, invoice: null, currency: "usd" },
         { status: "succeeded", created: 1_000_600, amount: 16_00, invoice: null, currency: "usd" },
+        // A partial capture nets only what settled, not the authorized amount.
+        { status: "succeeded", created: 1_000_700, amount: 100_00, amount_received: 20_00, invoice: null, currency: "usd" },
         { status: "succeeded", created: 999_999, amount: 50_00, invoice: null, currency: "usd" },
         { status: "requires_payment_method", created: 1_000_500, amount: 25_00, invoice: null, currency: "usd" },
         {
@@ -171,7 +173,7 @@ test("sumSucceededStandalonePaymentCentsSince nets Checkout top-ups, not invoice
       ],
       cutoff,
     ),
-    116_00,
+    136_00,
   );
 });
 
