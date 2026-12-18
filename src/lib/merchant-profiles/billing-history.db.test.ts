@@ -5,9 +5,16 @@ import type { TestContext } from "node:test";
 import { eq } from "drizzle-orm";
 
 import { db } from "@/db/index";
-import { developerApps } from "@/db/schema";
+import { billingCustomers, developerApps } from "@/db/schema";
+import { getUnbilledDebtDetails } from "@/lib/billing/unbilled-debt";
 import { calendarMonthBoundsUtc } from "@/lib/billing-utils";
+import {
+  __testSetHostedOpenMeterClient,
+  resetHostedOpenMeterClientForTests,
+} from "@/lib/openmeter/client";
 import { upsertAppBillingConfig } from "@/lib/openmeter/billing-profiles";
+import { resetBillingIdentityCache } from "@/lib/openmeter/billing-identity";
+import { resetEnsuredCustomerCacheForTests } from "@/lib/openmeter/customers";
 import { test } from "@/test-utils/db-guard";
 import {
   cleanupTestApp,
@@ -407,5 +414,86 @@ test("billing history does not call Stripe for a user who was never a customer",
     }),
     null,
   );
+  assert.equal(requests.length, 0);
+});
+
+test("owner rollup never bills a user for the shared owner wallet", async (t) => {
+  setEnv(t, {
+    OPENMETER_URL: "http://openmeter.test",
+    OPENMETER_API_KEY: "om_test_key",
+    OPENMETER_ROUTE_MODE: "self_hosted",
+    OPENMETER_TEST_LIVE: "1",
+    STRIPE_SECRET_KEY: "sk_live_billing_history",
+  });
+  const app = await seedDeveloperAppWithClient();
+  t.after(async () => {
+    await db
+      .delete(billingCustomers)
+      .where(eq(billingCustomers.clientId, app.clientId));
+    await cleanupTestApp(app);
+  });
+  await upsertAppBillingConfig(app.clientId, {
+    billingMode: "owner_rollup",
+    connectPaymentsOnly: true,
+  });
+  resetBillingIdentityCache();
+  resetEnsuredCustomerCacheForTests();
+
+  // OpenMeter says the shared owner wallet carries a $50 gathering invoice.
+  const ownerCustomerId = `cust_owner_${randomUUID().slice(0, 8)}`;
+  __testSetHostedOpenMeterClient({
+    customers: {
+      get: async (key: string) => ({
+        id: ownerCustomerId,
+        key,
+        usageAttribution: { subjectKeys: [key] },
+        metadata: { pymthouse_owner_user_id: key },
+      }),
+      update: async () => ({}),
+      listSubscriptions: async () => ({ items: [] }),
+    },
+    billing: {
+      invoices: {
+        list: async () => ({
+          totalCount: 1,
+          page: 1,
+          pageSize: 50,
+          items: [
+            {
+              id: "in_owner_gathering",
+              status: "gathering",
+              customer: { id: ownerCustomerId },
+              totals: { total: "50.00" },
+              createdAt: new Date().toISOString(),
+            },
+          ],
+        }),
+      },
+    },
+  } as never);
+  t.after(() => {
+    resetHostedOpenMeterClientForTests();
+    resetBillingIdentityCache();
+    resetEnsuredCustomerCacheForTests();
+  });
+
+  const stranger = { clientId: app.clientId, externalUserId: "never_paid" };
+  const requests = stubStripe(t, () => ({}));
+
+  // The owner wallet really does carry $50 of gathering debt, on the shared
+  // owner rail — not this user's.
+  const ownerDebt = await getUnbilledDebtDetails(stranger);
+  assert.equal(ownerDebt.ownerCostRail, true);
+  assert.equal(ownerDebt.usdMicros, 50_000_000n);
+
+  // It must never surface as a pending-usage row on this user's history, and
+  // a user who was never a customer still lists nothing from Stripe.
+  const result = await listMerchantConnectInvoicesForAppUser({
+    ...stranger,
+    page: 1,
+    pageSize: 10,
+  });
+  assert.deepEqual(result.items, []);
+  assert.equal(result.totalCount, 0);
   assert.equal(requests.length, 0);
 });

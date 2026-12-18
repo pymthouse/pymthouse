@@ -492,6 +492,10 @@ export async function listMerchantConnectInvoicesForAppUser(input: {
   // happened. Skipped once a real Stripe invoice already carries the same
   // not-yet-final debt, so the amount is never shown twice; page 1 only,
   // since it reflects current state rather than a specific list entry.
+  //
+  // The synthetic row is only built from user-scoped debt: under owner rollup
+  // the unbilled-debt read resolves the app owner's shared wallet, and its
+  // balance is not this user's usage.
   if (input.page === 1) {
     const pending = await pendingUsageBillingHistoryItem(input, invoices);
     if (pending) {
@@ -550,6 +554,11 @@ async function pendingUsageBillingHistoryItem(
     return null;
   }
   const debt = await getUnbilledDebtDetails(input);
+  // The shared owner wallet (owner rollup) is not this user's usage, so its
+  // balance never becomes a pending row on their history.
+  if (debt.ownerCostRail) {
+    return null;
+  }
   return buildPendingUsageBillingHistoryItem(debt.usdMicros);
 }
 

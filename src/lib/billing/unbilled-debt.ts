@@ -496,6 +496,17 @@ export type UnbilledDebtSource =
   | "meter_estimate"
   | "unavailable";
 
+/** One debt figure and the rail it was read from. */
+export type UnbilledDebtReading = {
+  usdMicros: bigint;
+  source: UnbilledDebtSource;
+  /**
+   * True when the figure came from the shared owner wallet (owner rollup),
+   * not from this user's own billing. Not a debt of the individual user.
+   */
+  ownerCostRail: boolean;
+};
+
 /**
  * Unbilled debt for soft-negative gating. Invoice totals when the list
  * succeeds (including 0 when gathering is empty / only paid remain); else
@@ -505,14 +516,14 @@ export type UnbilledDebtSource =
 export async function getUnbilledDebtDetails(input: {
   clientId: string;
   externalUserId: string;
-}): Promise<{ usdMicros: bigint; source: UnbilledDebtSource }> {
+}): Promise<UnbilledDebtReading> {
   if (!isHostedAdminClientAvailable()) {
-    return { usdMicros: 0n, source: "unavailable" };
+    return { usdMicros: 0n, source: "unavailable", ownerCostRail: false };
   }
   const clientId = input.clientId.trim();
   const externalUserId = input.externalUserId.trim();
   if (!clientId || !externalUserId) {
-    return { usdMicros: 0n, source: "unavailable" };
+    return { usdMicros: 0n, source: "unavailable", ownerCostRail: false };
   }
 
   const { customerId, meterSubjects, ownerCostRail } =
@@ -534,7 +545,7 @@ export async function getUnbilledDebtDetails(input: {
     // rather than risk under-reporting debt (the unsafe direction for a
     // spend gate) on a false negative.
     if (looked.ok && looked.usdMicros > 0n) {
-      return { usdMicros: looked.usdMicros, source: "gathering_invoice" };
+      return { usdMicros: looked.usdMicros, source: "gathering_invoice", ownerCostRail };
     }
     if (looked.ok) {
       const meterDebt = await meterEstimateDebtUsdMicros({
@@ -547,9 +558,9 @@ export async function getUnbilledDebtDetails(input: {
       });
       // Both signals agree on zero: genuine, not a filter miss.
       if (meterDebt <= 0n) {
-        return { usdMicros: 0n, source: "gathering_invoice" };
+        return { usdMicros: 0n, source: "gathering_invoice", ownerCostRail };
       }
-      return { usdMicros: meterDebt, source: "meter_estimate" };
+      return { usdMicros: meterDebt, source: "meter_estimate", ownerCostRail };
     }
   }
 
@@ -562,6 +573,7 @@ export async function getUnbilledDebtDetails(input: {
       ownerCostRail,
     }),
     source: "meter_estimate",
+    ownerCostRail,
   };
 }
 
