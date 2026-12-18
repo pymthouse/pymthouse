@@ -1,7 +1,7 @@
 /**
  * The Stripe connected account an app collects on, per Stripe plane, and whether it can take payments.
  */
-import { and, eq, ne, or, sql } from "drizzle-orm";
+import { and, eq, ne, sql, type SQL, type SQLWrapper } from "drizzle-orm";
 import { db, type Db } from "@/db/index";
 import {
   appBillingConfig,
@@ -52,10 +52,19 @@ function merchantAccountFromRow(
 }
 
 /**
- * The row's account, or null when its profile is another owner's or for the other
- * plane: older code can give an app to a new owner and leave the previous owner's
- * account on it.
+ * SQL over `merchant_profiles` joined to `developer_apps`: the profile is another
+ * owner's than the app's, or for another plane than `livemode`, so the app must
+ * not use its account. Older code can give an app to a new owner and leave the
+ * previous owner's account on it. Null, not true, when no profile is joined.
  */
+export function profileIsNotTheApps(livemode: boolean | SQLWrapper): SQL {
+  return sql`(${ne(merchantProfiles.ownerUserId, developerApps.ownerId)} or ${ne(
+    merchantProfiles.livemode,
+    livemode,
+  )})`;
+}
+
+/** The row's account, or null when its profile is not the app's to use. */
 async function ownAccount(
   appId: string,
   row: MerchantAccountRow | null,
@@ -71,10 +80,7 @@ async function ownAccount(
     .where(
       and(
         eq(merchantProfiles.stripeConnectedAccountId, account.accountId),
-        or(
-          ne(merchantProfiles.ownerUserId, developerApps.ownerId),
-          ne(merchantProfiles.livemode, account.livemode),
-        ),
+        profileIsNotTheApps(account.livemode),
       ),
     )
     .limit(1);
@@ -120,28 +126,6 @@ export async function getAppMerchantAccount(
     return ownAccount(appId, active);
   }
   return getParkedMerchantAccount(appId, livemode);
-}
-
-/**
- * The app's active plane and the account it collects on, as one read. The
- * account is null when the plane has none of its owner's, but the plane is
- * still reported, so callers comparing planes do not mistake "no eligible
- * account" for "the plane moved".
- */
-export async function getAppMerchantAccountWithPlane(
-  appId: string,
-): Promise<{
-  livemode: boolean;
-  account: MerchantAccount | null;
-} | null> {
-  const active = await readActivePlane(appId);
-  if (!active) {
-    return null;
-  }
-  return {
-    livemode: active.livemode,
-    account: await ownAccount(appId, active),
-  };
 }
 
 /** The account kept for one plane, also when the plane is active but not set up. */

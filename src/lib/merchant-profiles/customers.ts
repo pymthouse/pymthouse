@@ -1,12 +1,13 @@
 /**
  * App users' Stripe customers on a connected account (`app_user_stripe_customers`).
  */
-import { and, eq, isNull, or } from "drizzle-orm";
+import { and, eq, isNull, or, sql } from "drizzle-orm";
 import { v4 as uuidv4 } from "uuid";
 import { db } from "@/db/index";
 import {
   appBillingConfig,
   appUserStripeCustomers,
+  developerApps,
   merchantProfiles,
 } from "@/db/schema";
 import {
@@ -14,7 +15,7 @@ import {
   resolveOpenMeterBillingIdentity,
 } from "@/lib/openmeter/billing-identity";
 import { createConnectedCustomer } from "@/lib/stripe/connect-accounts";
-import { getAppMerchantAccountWithPlane } from "./account";
+import { profileIsNotTheApps } from "./account";
 
 /**
  * OpenMeter customer stamped on `app_user_stripe_customers`.
@@ -159,87 +160,39 @@ export type AppUserStripeAccount = {
   current: boolean;
 };
 
-/** Bounded retries when a plane switch lands between the two reads below. */
-const MAX_PLANE_CONSISTENCY_ATTEMPTS = 3;
-
-/**
- * Test-only: runs once between the customer-row read and the plane comparison,
- * to land a plane switch in that window. Always `null` (inert) outside test.
- */
-let afterCustomerRowReadForTests: (() => Promise<void>) | null = null;
-
-export function __setAfterCustomerRowReadForTests(
-  fn: (() => Promise<void>) | null,
-): void {
-  if (process.env.NODE_ENV !== "test") {
-    throw new Error(
-      "__setAfterCustomerRowReadForTests is only available in test",
-    );
-  }
-  afterCustomerRowReadForTests = fn;
-}
-
-/**
- * Test-only: runs once after the eligibility lookup has read the plane and
- * before the plane comparison, to land a revert in that window. Always `null`
- * (inert) outside test.
- */
-let afterEligibilityReadForTests: (() => Promise<void>) | null = null;
-
-export function __setAfterEligibilityReadForTests(
-  fn: (() => Promise<void>) | null,
-): void {
-  if (process.env.NODE_ENV !== "test") {
-    throw new Error(
-      "__setAfterEligibilityReadForTests is only available in test",
-    );
-  }
-  afterEligibilityReadForTests = fn;
-}
-
 /**
  * Every account of the app's active plane the user has been a customer on, also
  * ones the app has since disconnected or replaced. An account dropped before
  * merchant profiles has none to say which plane it is on, so it is included,
  * and Stripe refuses the read if it is on the other one.
  *
- * The plane is read twice — once with the customer rows, once for the current
- * account. A plane switch landing between the two reads would mark every row
- * former and miss the new plane's rows entirely, so a mismatch is retried
- * against the new plane. Still moving after the last attempt is an error, not
- * a half-read: a wrong answer here silently drops money from billing history.
+ * One statement reads the plane, the account the app collects on and the user's
+ * customers, so a plane switch is seen whole or not at all. Read apart, a switch
+ * in between leaves the new plane's account out or lists it as a former one,
+ * whose failed Stripe reads are skipped: payments go missing without an error.
  */
 export async function listAppUserStripeAccounts(input: {
   clientId: string;
   externalUserId: string;
 }): Promise<AppUserStripeAccount[]> {
-  for (let attempt = 1; ; attempt++) {
-    const { accounts, planeChanged } = await readAppUserStripeAccounts(input);
-    if (!planeChanged) {
-      return accounts;
-    }
-    if (attempt >= MAX_PLANE_CONSISTENCY_ATTEMPTS) {
-      throw new Error(
-        "The app's Stripe plane keeps changing while listing its users' accounts; try again",
-      );
-    }
-  }
-}
-
-async function readAppUserStripeAccounts(input: {
-  clientId: string;
-  externalUserId: string;
-}): Promise<{ accounts: AppUserStripeAccount[]; planeChanged: boolean }> {
   const rows = await db
     .select({
       accountId: appUserStripeCustomers.stripeConnectedAccountId,
       stripeCustomerId: appUserStripeCustomers.stripeCustomerId,
       livemode: appBillingConfig.stripeLivemode,
+      activeAccountId: appBillingConfig.stripeConnectedAccountId,
+      notTheApps: sql<boolean>`coalesce(${profileIsNotTheApps(
+        appBillingConfig.stripeLivemode,
+      )}, false)`,
     })
     .from(appUserStripeCustomers)
     .innerJoin(
       appBillingConfig,
       eq(appBillingConfig.clientId, appUserStripeCustomers.clientId),
+    )
+    .innerJoin(
+      developerApps,
+      eq(developerApps.id, appUserStripeCustomers.clientId),
     )
     .leftJoin(
       merchantProfiles,
@@ -258,38 +211,13 @@ async function readAppUserStripeAccounts(input: {
         ),
       ),
     );
-  if (afterCustomerRowReadForTests) {
-    await afterCustomerRowReadForTests();
-  }
-  // Read the plane and the eligible account together: the plane is what the
-  // customer rows must be compared against, and reading it separately can miss
-  // a switch that reverts before the comparison (rows read on live, switch to
-  // an unused sandbox, back to live — a second read would see live again and
-  // mark every live row former).
-  const planeAndAccount = await getAppMerchantAccountWithPlane(input.clientId);
-  if (afterEligibilityReadForTests) {
-    await afterEligibilityReadForTests();
-  }
-  const [rowPlane] = rows;
-  // Compare the raw configured plane, independent of account eligibility: a
-  // switch to a plane with no eligible account (never set up, or the account
-  // belongs to another owner) must still be detected — null from the
-  // eligibility read means "no account", not "the plane did not move". Only
-  // rows the switch left behind trigger the retry: when the active plane has
-  // no customer rows at all, the read is complete, not half-read.
-  const planeChanged =
-    rowPlane !== undefined &&
-    (planeAndAccount === null ||
-      planeAndAccount.livemode !== rowPlane.livemode);
-  return {
-    accounts: rows.map((row) => ({
-      accountId: row.accountId,
-      stripeCustomerId: row.stripeCustomerId,
-      livemode: row.livemode,
-      current: planeAndAccount?.account?.accountId === row.accountId,
-    })),
-    planeChanged,
-  };
+  return rows.map((row) => ({
+    accountId: row.accountId,
+    stripeCustomerId: row.stripeCustomerId,
+    livemode: row.livemode,
+    current:
+      !row.notTheApps && row.activeAccountId?.trim() === row.accountId,
+  }));
 }
 
 /** Reverse map: Connect `cus_…` → app user (for payment_method.attached restore). */
