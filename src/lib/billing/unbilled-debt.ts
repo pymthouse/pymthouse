@@ -245,7 +245,7 @@ async function listInvoicesViaMeteringV1(
 ): Promise<InvoiceDebtRow[] | null> {
   try {
     const params = new URLSearchParams();
-    params.set("filter[customer.id][eq]", customerId);
+    params.set("filter[customer_id][eq]", customerId);
     params.set("page[size]", "50");
     params.set("page[number]", "1");
     const listed = await konnectMeteringV1Fetch<{
@@ -256,7 +256,7 @@ async function listInvoicesViaMeteringV1(
   } catch {
     try {
       const params = new URLSearchParams();
-      params.set("filter[customer_id][eq]", customerId);
+      params.set("filter[customer.id][eq]", customerId);
       params.set("page[size]", "50");
       const listed = await konnectMeteringV1Fetch<{
         items?: InvoiceDebtRow[];
