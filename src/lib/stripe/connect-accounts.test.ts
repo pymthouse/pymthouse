@@ -96,6 +96,106 @@ test("merchant invoice helpers omit invalid data and normalize timestamps", () =
   );
 });
 
+test("history mappers format zero-decimal currencies without dividing by 100", () => {
+  assert.equal(
+    __testMerchantConnectInvoices.mapMerchantInvoice({
+      id: "in_jpy",
+      number: "J-1",
+      status: "paid",
+      currency: "jpy",
+      total: 10_000,
+      customer: "cus_connected",
+      created: 1_735_689_600,
+    })?.totalAmount,
+    "10000",
+  );
+  assert.equal(
+    __testMerchantConnectInvoices.mapMerchantPaymentIntent({
+      id: "pi_jpy",
+      amount: 10_000,
+      amount_received: 10_000,
+      currency: "jpy",
+      status: "succeeded",
+      customer: "cus_connected",
+      created: 1_735_689_600,
+      metadata: {},
+    })?.totalAmount,
+    "10000",
+  );
+  // Stripe represents UGX with a hidden minor unit: 10,000 UGX arrives as
+  // 1000000 and must format as whole shillings, not one million units.
+  assert.equal(
+    __testMerchantConnectInvoices.mapMerchantInvoice({
+      id: "in_ugx",
+      number: "U-1",
+      status: "paid",
+      currency: "ugx",
+      total: 1_000_000,
+      customer: "cus_connected",
+      created: 1_735_689_600,
+    })?.totalAmount,
+    "10000.00",
+  );
+  assert.equal(
+    __testMerchantConnectInvoices.mapMerchantPaymentIntent({
+      id: "pi_ugx",
+      amount: 1_000_000,
+      amount_received: 1_000_000,
+      currency: "ugx",
+      status: "succeeded",
+      customer: "cus_connected",
+      created: 1_735_689_600,
+      metadata: {},
+    })?.totalAmount,
+    "10000.00",
+  );
+});
+
+test("history mappers format three-decimal currencies with a scale of 1000", () => {
+  // KWD is three-decimal: 5,000 fils is 5.000 KWD, not 50.00.
+  assert.equal(
+    __testMerchantConnectInvoices.mapMerchantInvoice({
+      id: "in_kwd",
+      number: "K-1",
+      status: "paid",
+      currency: "kwd",
+      total: 5_000,
+      customer: "cus_connected",
+      created: 1_735_689_600,
+    })?.totalAmount,
+    "5.000",
+  );
+  assert.equal(
+    __testMerchantConnectInvoices.mapMerchantPaymentIntent({
+      id: "pi_kwd",
+      amount: 5_000,
+      amount_received: 5_000,
+      currency: "kwd",
+      status: "succeeded",
+      customer: "cus_connected",
+      created: 1_735_689_600,
+      metadata: {},
+    })?.totalAmount,
+    "5.000",
+  );
+});
+
+test("mapMerchantPaymentIntent shows the captured amount on partial captures", () => {
+  assert.equal(
+    __testMerchantConnectInvoices.mapMerchantPaymentIntent({
+      id: "pi_partial",
+      amount: 100_00,
+      amount_received: 20_00,
+      currency: "usd",
+      status: "succeeded",
+      customer: "cus_connected",
+      created: 1_735_689_600,
+      metadata: {},
+    })?.totalAmount,
+    "20.00",
+  );
+});
+
 test("mapLegacyAutoTopUpPaymentIntent maps succeeded auto top-ups only", () => {
   assert.deepEqual(
     __testMerchantConnectInvoices.mapLegacyAutoTopUpPaymentIntent({
@@ -136,6 +236,21 @@ test("mapLegacyAutoTopUpPaymentIntent maps succeeded auto top-ups only", () => {
       metadata: { pymthouse_auto_topup: "1" },
     }),
     null,
+  );
+  // A partial capture shows what actually settled, matching the ordinary
+  // payment mapper and the monthly debt netting.
+  assert.equal(
+    __testMerchantConnectInvoices.mapLegacyAutoTopUpPaymentIntent({
+      id: "pi_topup_partial",
+      amount: 100_00,
+      amount_received: 20_00,
+      currency: "usd",
+      status: "succeeded",
+      customer: "cus_connected",
+      created: 1_735_689_600,
+      metadata: { pymthouse_auto_topup: "1" },
+    })?.totalAmount,
+    "20.00",
   );
 });
 

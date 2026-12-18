@@ -128,6 +128,7 @@ function merchantHistoryToLedgerInvoices(
     id: string;
     number?: string;
     status: string;
+    currency?: string;
     totalAmount: string;
     issuedAt?: string;
     periodStart?: string;
@@ -140,6 +141,12 @@ function merchantHistoryToLedgerInvoices(
   const invoices: LedgerInvoiceInput[] = [];
 
   for (const item of items) {
+    // The ledger is USD-denominated. A non-USD row has no exchange rate
+    // here, and converting its minor-unit total as if it were USD would
+    // credit the wallet 100x too much for a zero-decimal currency like JPY.
+    if ((item.currency?.trim() || "USD").toUpperCase() !== "USD") {
+      continue;
+    }
     // One unparseable Stripe total drops its row rather than failing the whole
     // wallet request — the ledger already reports itself degraded on holes.
     let amountUsdMicros: string;
@@ -271,10 +278,15 @@ export async function loadAppUserBillingLedger(input: {
       pageSize: 50,
     }).catch(() => {
       degraded = true;
-      return { items: [], page: 1, pageSize: 50, totalCount: 0 };
+      return { items: [], page: 1, pageSize: 50, totalCount: 0, partial: false };
     }),
   ]);
   if (history.totalCount > history.items.length) {
+    degraded = true;
+  }
+  // A former account that could not be read leaves a hole the surviving
+  // rows cannot represent — running balances must not reconcile against it.
+  if (history.partial) {
     degraded = true;
   }
 

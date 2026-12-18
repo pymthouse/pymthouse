@@ -104,7 +104,7 @@ test("merchantConnectOnboardingLivemode keeps stored livemode for merchant and l
   );
 });
 
-test("sumPaidInvoiceCentsSince sums only paid invoices at/after the cutoff", () => {
+test("sumPaidInvoiceCentsSince sums only paid USD invoices at/after the cutoff", () => {
   // This is the exact bug: a $1,000 invoice paid earlier in the cycle must
   // not still count as owed once it settles, or the meter-estimate fallback
   // reports "everything charged this cycle" instead of genuinely unbilled
@@ -113,10 +113,11 @@ test("sumPaidInvoiceCentsSince sums only paid invoices at/after the cutoff", () 
   assert.equal(
     sumPaidInvoiceCentsSince(
       [
-        { status: "paid", created: 1_000_500, total: 100_000 }, // in window, paid
-        { status: "paid", created: 999_999, total: 50_000 }, // before window
-        { status: "open", created: 1_000_500, total: 25_000 }, // not paid yet
-        { status: "paid", created: 1_000_500, total: null }, // no total
+        { status: "paid", created: 1_000_500, total: 100_000, currency: "usd" }, // in window, paid
+        { status: "paid", created: 999_999, total: 50_000, currency: "usd" }, // before window
+        { status: "open", created: 1_000_500, total: 25_000, currency: "usd" }, // not paid yet
+        { status: "paid", created: 1_000_500, total: null, currency: "usd" }, // no total
+        { status: "paid", created: 1_000_500, total: 9_999_999, currency: "jpy" }, // wrong unit
       ],
       cutoff,
     ),
@@ -127,7 +128,18 @@ test("sumPaidInvoiceCentsSince sums only paid invoices at/after the cutoff", () 
 test("sumPaidInvoiceCentsSince is zero with no matching invoices", () => {
   assert.equal(sumPaidInvoiceCentsSince([], 0), 0);
   assert.equal(
-    sumPaidInvoiceCentsSince([{ status: "open", created: 0, total: 500 }], 0),
+    sumPaidInvoiceCentsSince(
+      [{ status: "open", created: 0, total: 500, currency: "usd" }],
+      0,
+    ),
+    0,
+  );
+  // A non-USD invoice is a different unit: it must not net against USD debt.
+  assert.equal(
+    sumPaidInvoiceCentsSince(
+      [{ status: "paid", created: 0, total: 10_000, currency: "jpy" }],
+      0,
+    ),
     0,
   );
 });
@@ -141,21 +153,27 @@ test("sumSucceededStandalonePaymentCentsSince nets Checkout top-ups, not invoice
   assert.equal(
     sumSucceededStandalonePaymentCentsSince(
       [
-        { status: "succeeded", created: 1_000_500, amount: 100_00, invoice: null },
-        { status: "succeeded", created: 1_000_600, amount: 16_00, invoice: null },
-        { status: "succeeded", created: 999_999, amount: 50_00, invoice: null },
-        { status: "requires_payment_method", created: 1_000_500, amount: 25_00, invoice: null },
+        { status: "succeeded", created: 1_000_500, amount: 100_00, amount_received: 100_00, invoice: null, currency: "usd" },
+        { status: "succeeded", created: 1_000_600, amount: 16_00, invoice: null, currency: "usd" },
+        // A partial capture nets only what settled, not the authorized amount.
+        { status: "succeeded", created: 1_000_700, amount: 100_00, amount_received: 20_00, invoice: null, currency: "usd" },
+        { status: "succeeded", created: 999_999, amount: 50_00, invoice: null, currency: "usd" },
+        { status: "requires_payment_method", created: 1_000_500, amount: 25_00, invoice: null, currency: "usd" },
         {
           status: "succeeded",
           created: 1_000_500,
           amount: 16_00,
           invoice: "in_already_counted",
+          currency: "usd",
         },
-        { status: "succeeded", created: 1_000_500, amount: 0, invoice: null },
+        { status: "succeeded", created: 1_000_500, amount: 0, invoice: null, currency: "usd" },
+        // A non-USD Dashboard payment is a different unit: it must not net
+        // against USD debt (a JPY 10,000 charge is not $100).
+        { status: "succeeded", created: 1_000_500, amount: 10_000, invoice: null, currency: "jpy" },
       ],
       cutoff,
     ),
-    116_00,
+    136_00,
   );
 });
 
@@ -163,7 +181,14 @@ test("sumSucceededStandalonePaymentCentsSince is zero with no matching intents",
   assert.equal(sumSucceededStandalonePaymentCentsSince([], 0), 0);
   assert.equal(
     sumSucceededStandalonePaymentCentsSince(
-      [{ status: "processing", created: 0, amount: 500, invoice: null }],
+      [{ status: "processing", created: 0, amount: 500, invoice: null, currency: "usd" }],
+      0,
+    ),
+    0,
+  );
+  assert.equal(
+    sumSucceededStandalonePaymentCentsSince(
+      [{ status: "succeeded", created: 0, amount: 10_000, invoice: null, currency: "jpy" }],
       0,
     ),
     0,
