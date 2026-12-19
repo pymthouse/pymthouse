@@ -1,19 +1,23 @@
 name: Engine parts
 
-# The parts PymtHouse supplies to the builder-core engine it deploys (deploy/builder/engine):
-# typed, linted and tested against builder-core at config/railway/stack.json's builderCore.ref,
-# the build the engine image is made from.
+# The parts PymtHouse supplies to the builder-core engine it deploys (deploy/builder/engine), alone
+# for the clearinghouse and inside the inference gateway for the worker (deploy/builder/gateway):
+# typed, linted and tested against builder-core at config/railway/stack.json's builderCore.ref and
+# the gateway at its inferenceGateway.ref, the builds the two images are made from. Installed
+# together, so a gateway that needs another builder-core fails here.
 
 on:
   push:
     branches: [main]
     paths:
       - deploy/builder/engine/**
+      - deploy/builder/gateway/**
       - config/railway/stack.json
       - .github/workflows/engine-parts.yml
   pull_request:
     paths:
       - deploy/builder/engine/**
+      - deploy/builder/gateway/**
       - config/railway/stack.json
       - .github/workflows/engine-parts.yml
 
@@ -38,15 +42,16 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install builder-core at the deployed ref
+      - name: Install builder-core and the gateway at the deployed refs
         run: |
-          repo="$(jq -r '.builderCore.repo' ../../../config/railway/stack.json)"
-          ref="$(jq -r '.builderCore.ref' ../../../config/railway/stack.json)"
-          python -m pip install --quiet "livepeer-builder[server] @ git+https://github.com/${repo}@${ref}" \
+          stack=../../../config/railway/stack.json
+          core="$(jq -r '"git+https://github.com/\(.builderCore.repo)@\(.builderCore.ref)"' "$stack")"
+          gateway="$(jq -r '"git+https://github.com/\(.inferenceGateway.repo)@\(.inferenceGateway.ref)"' "$stack")"
+          python -m pip install --quiet "livepeer-builder[server] @ ${core}" "inference-gateway @ ${gateway}" \
             pytest mypy ruff
 
       - name: Lint
-        run: ruff check . && ruff format --check .
+        run: ruff check --config ruff.toml . ../gateway && ruff format --config ruff.toml --check . ../gateway
 
       - name: Type check
         run: mypy --strict pymthouse_engine

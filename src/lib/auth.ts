@@ -4,8 +4,12 @@ import { eq, and, gt, or } from "drizzle-orm";
 import { randomBytes } from "node:crypto";
 import { v4 as uuidv4 } from "uuid";
 import type { NextRequest } from "next/server";
-import { verifyAccessToken } from "@/lib/oidc/access-token-verify";
 import { validateClientSecret } from "@/lib/oidc/clients";
+import {
+  readBearerToken,
+  verifyBearerCredential,
+  type ResourceServerOutcome,
+} from "@/lib/oidc/resource-server";
 import { hashToken } from "@/lib/token-hash";
 
 export { hashToken };
@@ -212,9 +216,8 @@ export function hasScope(scopes: string, required: string): boolean {
 }
 
 export async function authenticateRequest(request: NextRequest): Promise<AuthResult | null> {
-  const authHeader = request.headers.get("authorization");
-  if (!authHeader?.startsWith("Bearer ")) return null;
-  const token = authHeader.slice(7);
+  const token = readBearerToken(request);
+  if (!token) return null;
 
   const sessionResult = await validateBearerToken(token);
   if (sessionResult) return sessionResult;
@@ -222,106 +225,46 @@ export async function authenticateRequest(request: NextRequest): Promise<AuthRes
   return null;
 }
 
-function oidcScopesFromSpaceList(raw: string): string {
-  return raw.trim().replace(/\s+/g, ",");
-}
-
-/** Opaque node-oidc-provider access tokens (jti as the bearer, stored in oidc_payloads). */
-async function authenticateOpaqueOidcAccessToken(
-  token: string,
-): Promise<AuthResult | null> {
-  if (token.includes(".")) {
-    return null;
-  }
-  try {
-    const { getProvider } = await import("@/lib/oidc/provider");
-    const provider = await getProvider();
-    const accessToken = await provider.AccessToken.find(token);
-    if (!accessToken) {
-      return null;
-    }
-    const accountId =
-      typeof accessToken.accountId === "string" ? accessToken.accountId : null;
-    const scope =
-      typeof accessToken.scope === "string" ? accessToken.scope : "";
-    const clientId =
-      typeof accessToken.clientId === "string" ? accessToken.clientId : null;
-    const jti = typeof accessToken.jti === "string" ? accessToken.jti : token;
-    return {
-      userId: accountId,
-      endUserId: null,
-      appId: clientId,
-      sessionId: jti,
-      scopes: oidcScopesFromSpaceList(scope),
-      tokenHash: "",
-      source: "oidc",
-    };
-  } catch {
-    return null;
-  }
-}
-
 /**
- * Authenticate a request, supporting pmth_ session tokens and OIDC access
- * tokens (JWT or opaque).
+ * Authenticate a request's bearer credential — `pmth_` session tokens and OIDC
+ * access tokens (JWT or opaque) — through the one resource server
+ * (src/lib/oidc/resource-server.ts). The outcome keeps the distinction between
+ * a bad credential (401) and an unreachable key source or token store (503);
+ * null means the request carries no bearer credential.
  */
-export async function authenticateRequestAsync(request: NextRequest): Promise<AuthResult | null> {
-  const authHeader = request.headers.get("authorization");
-  if (!authHeader?.startsWith("Bearer ")) return null;
-  const token = authHeader.slice(7);
-
-  const sessionResult = await validateBearerToken(token);
-  if (sessionResult) return sessionResult;
-
-  const jwtPayload = await verifyAccessToken(token);
-  if (!jwtPayload) {
-    const opaque = await authenticateOpaqueOidcAccessToken(token);
-    if (opaque) {
-      return opaque;
-    }
-    if (DEBUG_OIDC_LOGS) {
-      const parts = token.split(".");
-      const isJwtShaped = parts.length === 3;
-      console.warn(
-        "[OIDC] bearer token rejected by JWT verifier:",
-        isJwtShaped ? "JWT signature/issuer/audience mismatch" : "not a JWT (opaque token?)",
-      );
-    }
-    return null;
+export async function authenticateRequestOutcome(
+  request: NextRequest,
+): Promise<ResourceServerOutcome | null> {
+  const token = readBearerToken(request);
+  if (!token) return null;
+  const outcome = await verifyBearerCredential(token);
+  if (DEBUG_OIDC_LOGS && outcome.status !== "valid") {
+    const isJwtShaped = token.split(".").length === 3;
+    console.warn(
+      "[OIDC] bearer token rejected by the resource server:",
+      outcome.status,
+      outcome.reason,
+      isJwtShaped ? "(JWT)" : "(opaque or session token?)",
+    );
   }
-
-  const scopeFromScope =
-    typeof jwtPayload.scope === "string" ? jwtPayload.scope : "";
-  const scpRaw = (jwtPayload as Record<string, unknown>).scp;
-  const scopeFromScp =
-    Array.isArray(scpRaw)
-      ? scpRaw.filter((v): v is string => typeof v === "string").join(" ")
-      : typeof scpRaw === "string"
-        ? scpRaw
-        : "";
-  const effectiveScopes = oidcScopesFromSpaceList(
-    scopeFromScope || scopeFromScp,
-  );
-
-  return {
-    userId: typeof jwtPayload.sub === "string" ? jwtPayload.sub : null,
-    endUserId: null,
-    appId: typeof jwtPayload.client_id === "string" ? jwtPayload.client_id : null,
-    sessionId: typeof jwtPayload.jti === "string" ? jwtPayload.jti : `jwt_${Date.now()}`,
-    scopes: effectiveScopes,
-    tokenHash: "",
-    source: "oidc",
-  };
+  return outcome;
 }
 
 export async function requireAuth(
   request: NextRequest,
   requiredScope: string,
 ): Promise<AuthResult> {
-  const auth = await authenticateRequest(request);
-  if (!auth) {
+  const outcome = await authenticateRequestOutcome(request);
+  if (!outcome) {
+    throw new AuthError("Unauthorized: missing bearer credential", 401);
+  }
+  if (outcome.status === "unavailable") {
+    throw new AuthError("Unauthorized: the credential could not be verified", 503);
+  }
+  if (outcome.status === "invalid") {
     throw new AuthError("Unauthorized: invalid or expired token", 401);
   }
+  const auth = outcome.auth;
   if (!hasScope(auth.scopes, requiredScope)) {
     throw new AuthError(
       `Forbidden: requires '${requiredScope}' scope`,
