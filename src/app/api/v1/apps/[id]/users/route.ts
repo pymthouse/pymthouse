@@ -202,6 +202,20 @@ async function provisionAfterUpsert(
   }
 }
 
+/** Parses an optional `status` field from a mutation body. */
+function parseOptionalStatus(
+  body: Record<string, unknown>,
+): { ok: true; status?: AppUserStatus } | { ok: false; response: NextResponse } {
+  if (!("status" in body) || body.status === undefined) {
+    return { ok: true };
+  }
+  const parsedStatus = parseAppUserStatus(body.status);
+  if (!parsedStatus.ok) {
+    return { ok: false, response: NextResponse.json({ error: parsedStatus.error }, { status: 400 }) };
+  }
+  return { ok: true, status: parsedStatus.status };
+}
+
 async function runProvisionGate(
   appId: string,
   externalUserId: string,
@@ -352,11 +366,11 @@ export async function PUT(
   }
 
   let nextStatus = existing.status;
-  if ("status" in body && body.status !== undefined) {
-    const parsedStatus = parseAppUserStatus(body.status);
-    if (!parsedStatus.ok) {
-      return NextResponse.json({ error: parsedStatus.error }, { status: 400 });
-    }
+  const parsedStatus = parseOptionalStatus(body);
+  if (!parsedStatus.ok) {
+    return parsedStatus.response;
+  }
+  if (parsedStatus.status !== undefined) {
     nextStatus = parsedStatus.status;
   }
 
