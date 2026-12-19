@@ -116,6 +116,24 @@ export function getResourceIndicators(): string[] {
 }
 
 /**
+ * The RFC 8707 resource metadata every discovery document of this issuer
+ * publishes: the provider's own `{issuer}/.well-known/openid-configuration`
+ * and the origin-root copy. `builder_api_resource` is the audience the
+ * Builder/billing/end-user surfaces accept (docs/adr-resource-server.md).
+ */
+export function getResourceDiscoveryMetadata(): {
+  resource_indicators_supported: true;
+  resources_supported: string[];
+  builder_api_resource: string;
+} {
+  return {
+    resource_indicators_supported: true,
+    resources_supported: getResourceIndicators(),
+    builder_api_resource: getBuilderApiResource(),
+  };
+}
+
+/**
  * Canonical JWKS URL this app serves at GET (issuer)/jwks — same origin as the
  * OIDC issuer. Tokens and discovery reference this URL; audience matches issuer.
  */

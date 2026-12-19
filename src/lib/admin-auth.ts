@@ -3,7 +3,7 @@ import { getServerSession } from "next-auth";
 import { eq } from "drizzle-orm";
 import { authOptions } from "@/lib/next-auth-options";
 import {
-  authenticateRequestAsync,
+  authenticateRequestOutcome,
   hasScope,
   type AuthResult,
 } from "@/lib/auth";
@@ -48,18 +48,35 @@ export async function findAdminUser(userId: string) {
   return user?.role === "admin" ? user : null;
 }
 
-export async function getAdminUser(request: NextRequest) {
+export type AdminUser = NonNullable<Awaited<ReturnType<typeof findAdminUser>>>;
+
+/**
+ * Who the request is, as an admin: an admin user, nobody, or `unavailable`
+ * when the bearer credential could not be verified (the key source or token
+ * store is unreachable). Guards answer 503 for that, never 401.
+ */
+export type AdminResolution =
+  | { status: "admin"; user: AdminUser }
+  | { status: "none" }
+  | { status: "unavailable"; reason: string };
+
+export async function resolveAdminUser(request: NextRequest): Promise<AdminResolution> {
   const oauthSession = await dashboardAdminSession();
   if (oauthSession?.user) {
     const sessionUser = oauthSession.user as Record<string, unknown>;
     if (typeof sessionUser.id === "string") {
       const user = await findAdminUser(sessionUser.id);
-      if (user) return user;
+      if (user) return { status: "admin", user };
     }
   }
 
-  const auth = await authenticateRequestAsync(request);
-  if (auth && isAllowedAdminBearer(auth) && auth.userId) return findAdminUser(auth.userId);
-
-  return null;
+  const outcome = await authenticateRequestOutcome(request);
+  if (outcome?.status === "unavailable") {
+    return { status: "unavailable", reason: outcome.reason };
+  }
+  if (outcome?.status !== "valid") return { status: "none" };
+  const auth = outcome.auth;
+  if (!isAllowedAdminBearer(auth) || !auth.userId) return { status: "none" };
+  const user = await findAdminUser(auth.userId);
+  return user ? { status: "admin", user } : { status: "none" };
 }

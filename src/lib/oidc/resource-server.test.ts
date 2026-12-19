@@ -3,10 +3,10 @@
  * the builder-core suite it interoperates with: an ID token is not an API
  * credential, required claims are required, sender-constrained tokens are
  * refused, an over-long lifetime is refused, and an unreachable key source
- * is unavailable — never a silently accepted token.
+ * is unavailable — never a silently accepted token or a 401.
  *
- * Runs without a database: the key set is injected through the verifier's
- * `jwksLoader` seam.
+ * Runs without a database: the key set, token store and session store are
+ * injected through the verifier's seams.
  */
 
 import test from "node:test";
@@ -14,7 +14,12 @@ import assert from "node:assert/strict";
 import { exportJWK, generateKeyPair, SignJWT, type JSONWebKeySet } from "jose";
 
 import { getIssuer } from "@/lib/oidc/issuer-urls";
-import { verifyResourceServerJwt } from "@/lib/oidc/resource-server";
+import {
+  verifyBearerCredential,
+  verifyOpaqueOidcAccessToken,
+  verifyResourceServerJwt,
+  type StoredAccessToken,
+} from "@/lib/oidc/resource-server";
 
 const issuer = getIssuer();
 
@@ -158,14 +163,112 @@ test("a token signed with another key is refused", async () => {
   assert.match(outcome.reason, /signature|key/i);
 });
 
-test("an unusable key set is unavailable, never valid", async () => {
+test("a key source that cannot be read is unavailable, not a bad credential", async () => {
   const key = await makeKey();
   const token = await mintToken(key);
+  // The production loader fails with a database error, not a jose error.
   const outcome = await verifyResourceServerJwt(token, async () => {
-    throw new Error("the database is down");
+    throw new Error("connect ECONNREFUSED 127.0.0.1:5432");
   });
-  // A loader failure must never present as an accepted credential.
-  assert.notEqual(outcome.status, "valid");
+  assert.equal(outcome.status, "unavailable");
+});
+
+test("a key set jose cannot use is unavailable", async () => {
+  const key = await makeKey();
+  const token = await mintToken(key);
+  const outcome = await verifyResourceServerJwt(token, async () => ({}) as JSONWebKeySet);
+  assert.equal(outcome.status, "unavailable");
+});
+
+test("a header whose typ is not a string is invalid, not a crash", async () => {
+  const part = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
+  const token = `${part({ alg: "RS256", typ: 123 })}.${part({ sub: "x" })}.c2ln`;
+  const outcome = await verifyResourceServerJwt(token, async () => {
+    throw new Error("the key source must not be read for a refused header");
+  });
+  assert.equal(outcome.status, "invalid");
+});
+
+test("a session store that cannot be read is unavailable", async () => {
+  const outcome = await verifyBearerCredential("pmth_0123456789abcdef", async () => {
+    throw new Error("connect ECONNREFUSED 127.0.0.1:5432");
+  });
+  assert.equal(outcome.status, "unavailable");
+});
+
+function withAudienceCutoff<T>(resource: string | undefined, run: () => Promise<T>): Promise<T> {
+  const previousAud = process.env.RESOURCE_SERVER_ALLOW_ISSUER_AUD;
+  const previousRes = process.env.BUILDER_API_RESOURCE;
+  process.env.RESOURCE_SERVER_ALLOW_ISSUER_AUD = "0";
+  if (resource === undefined) delete process.env.BUILDER_API_RESOURCE;
+  else process.env.BUILDER_API_RESOURCE = resource;
+  return run().finally(() => {
+    if (previousAud === undefined) delete process.env.RESOURCE_SERVER_ALLOW_ISSUER_AUD;
+    else process.env.RESOURCE_SERVER_ALLOW_ISSUER_AUD = previousAud;
+    if (previousRes === undefined) delete process.env.BUILDER_API_RESOURCE;
+    else process.env.BUILDER_API_RESOURCE = previousRes;
+  });
+}
+
+const storedToken = (fields: Partial<StoredAccessToken> = {}) => async () => ({
+  accountId: "user_1",
+  clientId: "app_1",
+  scope: "openid users:read",
+  jti: "opaque_jti",
+  ...fields,
+});
+
+test("a stored opaque token maps to auth during the migration window", async () => {
+  const outcome = await verifyOpaqueOidcAccessToken("opaque_token", storedToken());
+  assert.equal(outcome.status, "valid");
+  if (outcome.status !== "valid") return;
+  assert.equal(outcome.auth.userId, "user_1");
+  assert.equal(outcome.auth.scopes, "openid,users:read");
+});
+
+test("a token store that cannot be read is unavailable", async () => {
+  const outcome = await verifyOpaqueOidcAccessToken("opaque_token", async () => {
+    throw new Error("connect ECONNREFUSED 127.0.0.1:5432");
+  });
+  assert.equal(outcome.status, "unavailable");
+});
+
+test("an unknown opaque token is invalid", async () => {
+  const outcome = await verifyOpaqueOidcAccessToken("opaque_token", async () => undefined);
+  assert.equal(outcome.status, "invalid");
+});
+
+test("a sender-constrained opaque token is refused", async () => {
+  const outcome = await verifyOpaqueOidcAccessToken(
+    "opaque_token",
+    storedToken({ isSenderConstrained: () => true }),
+  );
+  assert.equal(outcome.status, "invalid");
+});
+
+test("after the window, an opaque token must name the resource", async () => {
+  const resource = "https://pymthouse.com/api/v1";
+  await withAudienceCutoff(resource, async () => {
+    const unbound = await verifyOpaqueOidcAccessToken("opaque_token", storedToken());
+    assert.equal(unbound.status, "invalid");
+    const issuerBound = await verifyOpaqueOidcAccessToken(
+      "opaque_token",
+      storedToken({ aud: issuer }),
+    );
+    assert.equal(issuerBound.status, "invalid");
+    const resourceBound = await verifyOpaqueOidcAccessToken(
+      "opaque_token",
+      storedToken({ aud: resource }),
+    );
+    assert.equal(resourceBound.status, "valid");
+  });
+});
+
+test("after the window with the default resource, an opaque token still passes", async () => {
+  await withAudienceCutoff(undefined, async () => {
+    const outcome = await verifyOpaqueOidcAccessToken("opaque_token", storedToken());
+    assert.equal(outcome.status, "valid");
+  });
 });
 
 test("the issuer audience is accepted during the migration window", async () => {

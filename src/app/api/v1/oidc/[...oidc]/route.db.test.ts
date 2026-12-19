@@ -16,8 +16,17 @@ const ORIGIN = "http://localhost:3001/api/v1/oidc";
 test("the provider answers its own endpoints through the bridge", async () => {
   const discovery = await GET(new NextRequest(`${ORIGIN}/.well-known/openid-configuration`));
   assert.equal(discovery.status, 200);
-  const document = (await discovery.json()) as { issuer: string; token_endpoint: string };
+  const document = (await discovery.json()) as {
+    issuer: string;
+    token_endpoint: string;
+    resource_indicators_supported?: boolean;
+    resources_supported?: string[];
+    builder_api_resource?: string;
+  };
   assert.ok(document.token_endpoint.endsWith("/token"));
+  // The Builder/payments resource is discoverable from the issuer itself (RFC 8707).
+  assert.equal(document.resource_indicators_supported, true);
+  assert.ok(document.resources_supported?.includes(document.builder_api_resource ?? ""));
   assert.ok(discovery.headers.get("x-content-type-options"), "security headers are set");
 });
 

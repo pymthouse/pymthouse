@@ -108,6 +108,10 @@ function readScopes(payload: jose.JWTPayload): string {
   return oidcScopesFromSpaceList(scope || fromScp);
 }
 
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : "unknown error";
+}
+
 function describeJwtError(error: unknown): string {
   if (error instanceof jose.errors.JWKSInvalid) return "the signing keys cannot be read";
   if (error instanceof jose.errors.JWKSNoMatchingKey) return "the token's signing key is unknown";
@@ -143,11 +147,12 @@ function headerRefusal(token: string): { status: "invalid"; reason: string } | n
       reason: `the token's algorithm ${header.alg ?? "(none)"} is not allowed`,
     };
   }
-  const typ = header.typ;
-  if (!typ || !ACCESS_TOKEN_TYPES.has(typ.toLowerCase())) {
+  // The header is untrusted JSON: `typ` may be any type, not only a string.
+  const typ: unknown = header.typ;
+  if (typeof typ !== "string" || !ACCESS_TOKEN_TYPES.has(typ.toLowerCase())) {
     return {
       status: "invalid",
-      reason: `the token type ${typ ?? "(none)"} is not an access token (at+jwt)`,
+      reason: `the token type ${typeof typ === "string" ? typ : "(none)"} is not an access token (at+jwt)`,
     };
   }
   return null;
@@ -181,7 +186,8 @@ function claimsRefusal(payload: jose.JWTPayload): { status: "invalid"; reason: s
 /**
  * Verify a JWT access token presented as an API credential. Never returns
  * null for a bad token: verification failures are `{ status: "invalid" }`,
- * and only a failure to read the key source is `{ status: "unavailable" }`.
+ * and only a failure to read the key source is `{ status: "unavailable" }`
+ * (the loader rejecting, whatever the error, or returning an unusable set).
  *
  * `jwksLoader` exists so tests can inject a key set without a database;
  * production always uses the DB-backed {@link getPublicJWKS}.
@@ -193,11 +199,21 @@ export async function verifyResourceServerJwt(
   const headerProblem = headerRefusal(token);
   if (headerProblem) return headerProblem;
 
+  // The key source is read on its own: any failure there (a database error,
+  // a timeout) says nothing about the credential, so it is `unavailable`.
+  let keySet: ReturnType<typeof jose.createLocalJWKSet>;
+  try {
+    keySet = jose.createLocalJWKSet(await jwksLoader());
+  } catch (error) {
+    return {
+      status: "unavailable",
+      reason: `the signing keys cannot be read: ${errorMessage(error)}`,
+    };
+  }
+
   let payload: jose.JWTPayload;
   try {
     const issuer = getCanonicalIssuer();
-    const jwks = await jwksLoader();
-    const keySet = jose.createLocalJWKSet(jwks);
     ({ payload } = await jose.jwtVerify(token, keySet, {
       issuer,
       // jose checks the token's aud against every entry; phase 2's resource
@@ -217,10 +233,8 @@ export async function verifyResourceServerJwt(
   const claimProblem = claimsRefusal(payload);
   if (claimProblem) return claimProblem;
 
-  if (!issuerAudienceAllowed()) {
-    const refusal = audienceAfterWindowRefusal(payload);
-    if (refusal) return refusal;
-  }
+  const refusal = audienceAfterWindowRefusal(payload.aud);
+  if (refusal) return refusal;
 
   return {
     status: "valid",
@@ -238,17 +252,20 @@ export async function verifyResourceServerJwt(
 }
 
 /**
- * After the migration window a token must name the Builder/payments resource.
- * When that identifier is still the issuer (the default), every issuer-
- * audience token names it and passes; a distinct identifier refuses the rest.
+ * The one audience policy for every token kind. During the migration window
+ * there is nothing more to check (a JWT's `aud` was already matched against
+ * {@link allowedAudiences}). After it, a token must name the Builder/payments
+ * resource. When that identifier is still the issuer (the default), every
+ * issuer-audience token names it and passes; a distinct identifier refuses
+ * the rest, including a token that names no audience at all.
  */
 function audienceAfterWindowRefusal(
-  payload: jose.JWTPayload,
+  aud: unknown,
 ): { status: "invalid"; reason: string } | null {
+  if (issuerAudienceAllowed()) return null;
   const resource = getBuilderApiResource();
   const issuer = getCanonicalIssuer();
   if (resource === issuer) return null;
-  const aud = payload.aud;
   const names = Array.isArray(aud) ? aud : [aud];
   if (names.includes(resource)) return null;
   return {
@@ -257,47 +274,73 @@ function audienceAfterWindowRefusal(
   };
 }
 
+/** The fields of a stored opaque access token this module reads. */
+export type StoredAccessToken = {
+  accountId?: unknown;
+  clientId?: unknown;
+  scope?: unknown;
+  jti?: unknown;
+  aud?: unknown;
+  isSenderConstrained?: () => boolean;
+};
+
+async function findProviderAccessToken(token: string): Promise<StoredAccessToken | undefined> {
+  const { getProvider } = await import("@/lib/oidc/provider");
+  const provider = await getProvider();
+  return provider.AccessToken.find(token);
+}
+
 /**
  * Opaque node-oidc-provider access tokens (the jti-shaped bearer, stored in
  * `oidc_payloads`). Folded in from the old `authenticateOpaqueOidcAccessToken`.
+ * The same audience policy as JWTs applies to the stored token's `aud`, and a
+ * sender-constrained token is refused, as a `cnf` JWT is.
+ *
+ * `findToken` exists so tests can stand in for the token store.
  */
 export async function verifyOpaqueOidcAccessToken(
   token: string,
+  findToken: (token: string) => Promise<StoredAccessToken | undefined> = findProviderAccessToken,
 ): Promise<ResourceServerOutcome> {
   if (token.includes(".")) {
     return { status: "invalid", reason: "not an opaque access token" };
   }
+  let accessToken: StoredAccessToken | undefined;
   try {
-    const { getProvider } = await import("@/lib/oidc/provider");
-    const provider = await getProvider();
-    const accessToken = await provider.AccessToken.find(token);
-    if (!accessToken) {
-      return { status: "invalid", reason: "the opaque access token is not known" };
-    }
-    const accountId =
-      typeof accessToken.accountId === "string" ? accessToken.accountId : null;
-    const scope = typeof accessToken.scope === "string" ? accessToken.scope : "";
-    const clientId =
-      typeof accessToken.clientId === "string" ? accessToken.clientId : null;
-    const jti = typeof accessToken.jti === "string" ? accessToken.jti : token;
-    return {
-      status: "valid",
-      auth: {
-        userId: accountId,
-        endUserId: null,
-        appId: clientId,
-        sessionId: jti,
-        scopes: oidcScopesFromSpaceList(scope),
-        tokenHash: "",
-        source: "oidc",
-      },
-    };
+    accessToken = await findToken(token);
   } catch (error) {
     return {
       status: "unavailable",
-      reason: `the token store could not be read: ${error instanceof Error ? error.message : "unknown"}`,
+      reason: `the token store could not be read: ${errorMessage(error)}`,
     };
   }
+  if (!accessToken) {
+    return { status: "invalid", reason: "the opaque access token is not known" };
+  }
+  if (accessToken.isSenderConstrained?.()) {
+    return { status: "invalid", reason: "the token is sender-constrained" };
+  }
+  const refusal = audienceAfterWindowRefusal(accessToken.aud);
+  if (refusal) return refusal;
+
+  const accountId =
+    typeof accessToken.accountId === "string" ? accessToken.accountId : null;
+  const scope = typeof accessToken.scope === "string" ? accessToken.scope : "";
+  const clientId =
+    typeof accessToken.clientId === "string" ? accessToken.clientId : null;
+  const jti = typeof accessToken.jti === "string" ? accessToken.jti : token;
+  return {
+    status: "valid",
+    auth: {
+      userId: accountId,
+      endUserId: null,
+      appId: clientId,
+      sessionId: jti,
+      scopes: oidcScopesFromSpaceList(scope),
+      tokenHash: "",
+      source: "oidc",
+    },
+  };
 }
 
 /** Read the bearer credential of a request, or null when there is none. */
@@ -313,12 +356,23 @@ export function readBearerToken(
  * Verify any bearer credential presented to a resource surface: a `pmth_*`
  * session token first, then a JWT or opaque OIDC access token. The outcome
  * distinguishes a bad credential (`invalid`) from an unreachable key source
- * or token store (`unavailable`); it never throws for a bad token.
+ * or token store (`unavailable`); it never throws.
+ *
+ * `findSession` exists so tests can stand in for the session store.
  */
 export async function verifyBearerCredential(
   token: string,
+  findSession: typeof validateBearerToken = validateBearerToken,
 ): Promise<ResourceServerOutcome> {
-  const session = await validateBearerToken(token);
+  let session: Awaited<ReturnType<typeof validateBearerToken>>;
+  try {
+    session = await findSession(token);
+  } catch (error) {
+    return {
+      status: "unavailable",
+      reason: `the session store could not be read: ${errorMessage(error)}`,
+    };
+  }
   if (session) {
     return {
       status: "valid",

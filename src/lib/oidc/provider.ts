@@ -16,7 +16,7 @@ import { loadExistingGrant } from "@/lib/oidc/load-existing-grant";
 import { OIDC_ID_TOKEN_TTL_SECONDS, resolveOidcProviderTtls } from "@/lib/oidc/ttl";
 import { PostgresOidcAdapter } from "./adapter";
 import { findAccount } from "./account";
-import { getBuilderApiResource, getIssuer } from "./issuer-urls";
+import { getBuilderApiResource, getIssuer, getResourceDiscoveryMetadata } from "./issuer-urls";
 import { hashClientSecret } from "./clients";
 import { toProviderScopeMetadata } from "./scopes";
 import { parseGrantTypes } from "./grants";
@@ -421,6 +421,10 @@ async function buildProvider(): Promise<Provider> {
       if (!client.grantTypeAllowed("refresh_token")) return false;
       return true;
     },
+
+    // Merged into the provider's own discovery document, so integrators using
+    // issuer discovery find the Builder/payments resource (RFC 8707).
+    discovery: getResourceDiscoveryMetadata(),
 
     features: {
       devInteractions: { enabled: false },

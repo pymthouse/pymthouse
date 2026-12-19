@@ -7,16 +7,26 @@ import {
 import { db } from "@/db/index";
 import { appUsers, developerApps, oidcClients } from "@/db/schema";
 import {
-  resolveSubjectAccessToken,
+  resolveSubjectFromPayload,
   SubjectAccessTokenResolveError,
 } from "@/lib/oidc/resolve-subject-access-token";
-import { verifyResourceServerJwt } from "@/lib/oidc/resource-server";
+import { readBearerToken, verifyResourceServerJwt } from "@/lib/oidc/resource-server";
 
 export type EndUserAuth = {
   publicClientId: string;
   developerAppId: string;
   externalUserId: string;
 };
+
+/**
+ * The end user a bearer credential names, or why it names nobody: `invalid`
+ * for a bad credential (401) and `unavailable` when the key source or key
+ * store could not be read (503 — never 401).
+ */
+export type EndUserOutcome =
+  | { status: "valid"; auth: EndUserAuth }
+  | { status: "invalid"; reason: string }
+  | { status: "unavailable"; reason: string };
 
 /**
  * Reject client-supplied subject overrides on end-user self-serve routes.
@@ -39,15 +49,6 @@ export function endUserSubjectOverrideError(
     );
   }
   return null;
-}
-
-function readBearerToken(request: Request): string | null {
-  const authHeader = request.headers.get("authorization");
-  if (!authHeader?.startsWith("Bearer ")) {
-    return null;
-  }
-  const token = authHeader.slice("Bearer ".length).trim();
-  return token || null;
 }
 
 function readTokenClientId(payload: Record<string, unknown>): string | null {
@@ -130,22 +131,27 @@ export type AuthenticateEndUserOptions = {
 function bindExpectedPublicClientId(
   auth: EndUserAuth,
   expectedPublicClientId: string,
-): EndUserAuth | null {
+): EndUserOutcome {
   if (expectedPublicClientId && auth.publicClientId !== expectedPublicClientId) {
-    return null;
+    return { status: "invalid", reason: "the credential is for another app" };
   }
-  return auth;
+  return { status: "valid", auth };
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : "unknown error";
 }
 
 /**
  * Authenticate an end-user Bearer credential for app-scoped self-serve routes.
  * Accepts bare `pmth_*` / hex app API keys, optional composite `app_*_*`,
  * programmatic user JWTs, and signer JWTs. Subject is always from the token.
+ * Returns null when the request carries no bearer credential.
  */
-export async function authenticateEndUser(
+export async function authenticateEndUserOutcome(
   request: Request,
   options?: AuthenticateEndUserOptions,
-): Promise<EndUserAuth | null> {
+): Promise<EndUserOutcome | null> {
   const token = readBearerToken(request);
   if (!token) {
     return null;
@@ -160,7 +166,15 @@ export async function authenticateEndUser(
     composite ||
     (!looksLikeJwt && (token.startsWith("pmth_") || /^[a-f0-9]+$/i.test(token)))
   ) {
-    const resolved = await resolveActiveAppApiKeyFromBearer(token);
+    let resolved: Awaited<ReturnType<typeof resolveActiveAppApiKeyFromBearer>>;
+    try {
+      resolved = await resolveActiveAppApiKeyFromBearer(token);
+    } catch (error) {
+      return {
+        status: "unavailable",
+        reason: `the API key store could not be read: ${errorMessage(error)}`,
+      };
+    }
     if (resolved) {
       return bindExpectedPublicClientId(
         {
@@ -172,13 +186,16 @@ export async function authenticateEndUser(
       );
     }
     if (composite || !looksLikeJwt) {
-      return null;
+      return { status: "invalid", reason: "the API key is not active" };
     }
   }
 
   const verified = await verifyResourceServerJwt(token);
-  if (verified.status !== "valid" || !verified.payload) {
-    return null;
+  if (verified.status !== "valid") {
+    return verified;
+  }
+  if (!verified.payload) {
+    return { status: "invalid", reason: "the credential is not a JWT" };
   }
   const rec = verified.payload as Record<string, unknown>;
 
@@ -188,8 +205,11 @@ export async function authenticateEndUser(
     return bindExpectedPublicClientId(signerResolved, expected);
   }
 
+  // Resolve from the payload just verified: re-verifying would apply the
+  // token-exchange grant's issuer-only audience and refuse a resource-audience
+  // token the resource server accepted.
   try {
-    const resolved = await resolveSubjectAccessToken(token);
+    const resolved = await resolveSubjectFromPayload(rec);
     return bindExpectedPublicClientId(
       {
         publicClientId: resolved.publicClientId,
@@ -200,8 +220,21 @@ export async function authenticateEndUser(
     );
   } catch (err) {
     if (err instanceof SubjectAccessTokenResolveError) {
-      return null;
+      return { status: "invalid", reason: err.message };
     }
     throw err;
   }
+}
+
+/**
+ * {@link authenticateEndUserOutcome} collapsed to the end user or null, for
+ * callers that try other credential kinds next (the MCP server). Routes that
+ * answer HTTP directly use the outcome, so an outage is a 503.
+ */
+export async function authenticateEndUser(
+  request: Request,
+  options?: AuthenticateEndUserOptions,
+): Promise<EndUserAuth | null> {
+  const outcome = await authenticateEndUserOutcome(request, options);
+  return outcome?.status === "valid" ? outcome.auth : null;
 }

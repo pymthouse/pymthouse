@@ -226,19 +226,19 @@ export async function authenticateRequest(request: NextRequest): Promise<AuthRes
 }
 
 /**
- * Authenticate a request, supporting pmth_ session tokens and OIDC access
- * tokens (JWT or opaque). Every bearer credential is verified by the one
- * resource server (src/lib/oidc/resource-server.ts); this helper only maps
- * its outcome to AuthResult.
+ * Authenticate a request's bearer credential — `pmth_` session tokens and OIDC
+ * access tokens (JWT or opaque) — through the one resource server
+ * (src/lib/oidc/resource-server.ts). The outcome keeps the distinction between
+ * a bad credential (401) and an unreachable key source or token store (503);
+ * null means the request carries no bearer credential.
  */
-export async function authenticateRequestAsync(request: NextRequest): Promise<AuthResult | null> {
+export async function authenticateRequestOutcome(
+  request: NextRequest,
+): Promise<ResourceServerOutcome | null> {
   const token = readBearerToken(request);
   if (!token) return null;
-
   const outcome = await verifyBearerCredential(token);
-  if (outcome.status === "valid") return outcome.auth;
-
-  if (DEBUG_OIDC_LOGS) {
+  if (DEBUG_OIDC_LOGS && outcome.status !== "valid") {
     const isJwtShaped = token.split(".").length === 3;
     console.warn(
       "[OIDC] bearer token rejected by the resource server:",
@@ -247,21 +247,7 @@ export async function authenticateRequestAsync(request: NextRequest): Promise<Au
       isJwtShaped ? "(JWT)" : "(opaque or session token?)",
     );
   }
-  return null;
-}
-
-/**
- * The same verification as {@link authenticateRequestAsync}, keeping the
- * resource server's distinction between a bad credential (401) and an
- * unreachable key source or token store (503). Guards that answer HTTP
- * directly use this; the null-returning helpers above collapse it.
- */
-export async function authenticateRequestOutcome(
-  request: NextRequest,
-): Promise<ResourceServerOutcome | null> {
-  const token = readBearerToken(request);
-  if (!token) return null;
-  return verifyBearerCredential(token);
+  return outcome;
 }
 
 export async function requireAuth(

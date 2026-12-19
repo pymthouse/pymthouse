@@ -15,33 +15,46 @@ import { runActivationGate } from "@/lib/activation/app-activation";
 import { activationErrorResponse } from "@/lib/activation/problem";
 import { parseAppUserStatus, type AppUserStatus } from "@/lib/billing/app-user-status";
 import { provisionAppUserBilling } from "@/lib/billing/provision-app-user";
-import { BEARER_CHALLENGE } from "@/lib/oidc/resource-server";
+import { bearerCredentialFailure, jsonUnauthorized, type GuardResult } from "@/lib/api-guards";
 import { sanitizeForLog } from "@/lib/sanitize-for-log";
 
-/** RFC 6750 §3.1: every 401 on a bearer-protected surface carries the challenge. */
-function unauthorizedResponse() {
-  return NextResponse.json({ error: "Unauthorized" }, {
-    status: 401,
-    headers: { "WWW-Authenticate": BEARER_CHALLENGE },
-  });
-}
+type UsersAccess = {
+  app: NonNullable<Awaited<ReturnType<typeof getProviderApp>>>;
+  actorUserId: string | null;
+  clientId: string;
+};
 
-async function canAccessUsers(request: NextRequest, clientId: string, requiredScope: string) {
+/**
+ * Who may read or change an app's users: its dashboard owners, a bearer
+ * credential for the app with the scope, or the app's own client credentials.
+ * A bearer credential that cannot be verified is a 503, never a 401.
+ */
+async function canAccessUsers(
+  request: NextRequest,
+  clientId: string,
+  requiredScope: string,
+): Promise<GuardResult<UsersAccess>> {
   const app = await getProviderApp(clientId);
   if (!app) {
-    return null;
+    return jsonUnauthorized();
   }
 
   const providerAuth = await getAuthorizedProviderApp(clientId);
   if (providerAuth) {
-    return { app: providerAuth.app, actorUserId: providerAuth.userId, clientId: providerAuth.app.id };
+    return {
+      ok: true,
+      context: { app: providerAuth.app, actorUserId: providerAuth.userId, clientId: providerAuth.app.id },
+    };
   }
 
   const outcome = await authenticateRequestOutcome(request);
+  if (outcome?.status === "unavailable") {
+    return bearerCredentialFailure(outcome);
+  }
   if (outcome?.status === "valid") {
     const bearer = outcome.auth;
     if (bearer.appId === clientId && hasScope(bearer.scopes, requiredScope)) {
-      return { app, actorUserId: bearer.userId, clientId: app.id };
+      return { ok: true, context: { app, actorUserId: bearer.userId, clientId: app.id } };
     }
   }
 
@@ -50,11 +63,11 @@ async function canAccessUsers(request: NextRequest, clientId: string, requiredSc
     const required = requiredScope === "users:read" ? "users:read" : "users:write";
     const allowed = hasScope(clientAuth.scopes, required);
     if (allowed) {
-      return { app, actorUserId: null, clientId: app.id };
+      return { ok: true, context: { app, actorUserId: null, clientId: app.id } };
     }
   }
 
-  return null;
+  return jsonUnauthorized();
 }
 
 async function getAppUserStatus(
@@ -79,10 +92,11 @@ export async function GET(
   { params }: { params: Promise<{ id: string }> },
 ) {
   const { id: clientId } = await params;
-  const access = await canAccessUsers(request, clientId, "users:read");
-  if (!access) {
-    return unauthorizedResponse();
+  const guard = await canAccessUsers(request, clientId, "users:read");
+  if (!guard.ok) {
+    return guard.response;
   }
+  const access = guard.context;
 
   const users = await db.select().from(appUsers).where(eq(appUsers.clientId, access.app.id));
   return NextResponse.json({
@@ -216,10 +230,11 @@ export async function POST(
     return appEditForbiddenResponse();
   }
 
-  const access = await canAccessUsers(request, clientId, "users:write");
-  if (!access) {
-    return unauthorizedResponse();
+  const guard = await canAccessUsers(request, clientId, "users:write");
+  if (!guard.ok) {
+    return guard.response;
   }
+  const access = guard.context;
 
   let body: Record<string, unknown>;
   try {
@@ -302,10 +317,11 @@ export async function PUT(
     return appEditForbiddenResponse();
   }
 
-  const access = await canAccessUsers(request, clientId, "users:write");
-  if (!access) {
-    return unauthorizedResponse();
+  const guard = await canAccessUsers(request, clientId, "users:write");
+  if (!guard.ok) {
+    return guard.response;
   }
+  const access = guard.context;
 
   let body: Record<string, unknown>;
   try {
@@ -385,10 +401,11 @@ export async function DELETE(
     return appEditForbiddenResponse();
   }
 
-  const access = await canAccessUsers(request, clientId, "users:write");
-  if (!access) {
-    return unauthorizedResponse();
+  const guard = await canAccessUsers(request, clientId, "users:write");
+  if (!guard.ok) {
+    return guard.response;
   }
+  const access = guard.context;
 
   const { searchParams } = new URL(request.url);
   const externalUserId = searchParams.get("externalUserId");

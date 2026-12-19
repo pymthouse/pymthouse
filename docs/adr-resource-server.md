@@ -16,6 +16,22 @@ identifier defaults to the issuer until an operator sets `BUILDER_API_RESOURCE` 
   Tokens issued before the cutoff stop working at their `exp` at the latest. Minting side:
   `getResourceServerInfo` accepts the new indicator; discovery advertises
   `resource_indicators_supported`.
+- 2026-12-19 — Review fixes (PR 707):
+  - **503 for any store failure.** "Unavailable" now covers every store the verifier reads: the
+    signing keys (any loader failure, not only jose's `JWKSInvalid`), the `pmth_` session store,
+    the opaque-token store and the app API-key store. The users, keys, admin, on-ramp and
+    end-user usage guards answer 503 for it through one mapping,
+    `bearerCredentialFailure` in `src/lib/api-guards.ts`.
+  - **One audience policy for opaque tokens too.** The stored token's `aud` is checked like a
+    JWT's, and a sender-constrained opaque token is refused. This provider mints resource-bound
+    tokens only as JWTs, so after the cutoff with a distinct `BUILDER_API_RESOURCE`, opaque
+    access tokens are refused on these surfaces. Integrators must request a resource-bound JWT.
+  - **End-user identity from the verified token.** End-user routes resolve the user from the
+    payload the resource server verified. They no longer re-verify with the token-exchange
+    grant's issuer-only audience, which refused resource-audience tokens.
+  - **Discovery from the issuer.** The provider's own
+    `{issuer}/.well-known/openid-configuration` publishes `resources_supported` and
+    `builder_api_resource`, the same fields as the origin-root document.
 
 ## Context
 
