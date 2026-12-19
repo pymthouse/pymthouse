@@ -5,9 +5,12 @@
 #
 # batteries, signer, discovery (the aggregator) and discovery-chain (the on-chain source) build
 # from this repository, at the manifest directory each service names in stack.json.
-# clearinghouse and worker (the platform worker) build livepeer-builder-core at stack.json
-# builderCore.ref (override with BUILDER_CORE_REF), with deploy/builder/engine copied in; LPB_ROLE
-# on the service picks the role. Variables are set on the services, not here (deploy/builder/README.md).
+# clearinghouse builds livepeer-builder-core at stack.json builderCore.ref (override with
+# BUILDER_CORE_REF), with deploy/builder/engine copied in. worker (the platform worker) builds the
+# inference gateway at stack.json inferenceGateway.ref (override with INFERENCE_GATEWAY_REF), with
+# PymtHouse's engine parts and deploy/builder/gateway copied in under pymthouse/; its builder-core is
+# the commit the gateway's uv.lock names, which must be builderCore.ref.
+# Variables are set on the services, not here (deploy/builder/README.md).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -40,10 +43,16 @@ if [[ -n "$SERVICE_PROJECT" ]]; then
   PE_FLAGS="-p $SERVICE_PROJECT -e $ENV"
 fi
 
-REPO="$(jq -r '.builderCore.repo' "$STACK")"
-REF="${BUILDER_CORE_REF:-$(jq -r '.builderCore.ref' "$STACK")}"
+CORE_REF="$(jq -r '.builderCore.ref' "$STACK")"
+if [[ "$SERVICE" == worker ]]; then
+  REPO="$(jq -r '.inferenceGateway.repo' "$STACK")"
+  REF="${INFERENCE_GATEWAY_REF:-$(jq -r '.inferenceGateway.ref' "$STACK")}"
+else
+  REPO="$(jq -r '.builderCore.repo' "$STACK")"
+  REF="${BUILDER_CORE_REF:-$CORE_REF}"
+fi
 case "$REF" in
-  *[!A-Za-z0-9._/-]*|-*|/*|*/|*..*) echo "BUILDER_CORE_REF is not a branch, tag or SHA" >&2; exit 1 ;;
+  *[!A-Za-z0-9._/-]*|-*|/*|*/|*..*) echo "$SERVICE's ref is not a branch, tag or SHA" >&2; exit 1 ;;
 esac
 
 WORK="$(mktemp -d)"
@@ -52,9 +61,23 @@ git init -q "$WORK"
 git -C "$WORK" remote add origin "https://github.com/$REPO.git"
 git -C "$WORK" fetch --depth 1 -q origin "$REF"
 git -C "$WORK" checkout -q --detach FETCH_HEAD
-mkdir -p "$WORK/deploy/builder"
-cp -a "$ROOT/deploy/builder/engine" "$WORK/deploy/builder/engine"
-cp "$ROOT/deploy/builder/engine/railway.json" "$WORK/railway.json"
+if [[ "$SERVICE" == worker ]]; then
+  # One engine for the clearinghouse and the worker: they share the clearinghouse's contracts, and
+  # the worker's database is migrated by the engine the gateway installs.
+  grep -q "livepeer-builder-core?rev=[^#]*#$CORE_REF" "$WORK/uv.lock" || {
+    echo "$REPO@$REF does not lock livepeer-builder-core at builderCore.ref $CORE_REF" >&2; exit 1
+  }
+  mkdir -p "$WORK/pymthouse/pymthouse_engine"
+  cp "$ROOT"/deploy/builder/gateway/{Dockerfile,entrypoint.py,catalog.json} "$WORK/pymthouse/"
+  cp "$ROOT"/deploy/builder/engine/pymthouse_engine/*.py "$WORK/pymthouse/pymthouse_engine/"
+  cp "$ROOT/deploy/builder/gateway/railway.json" "$WORK/railway.json"
+  # The gateway's .dockerignore admits only what its own Dockerfiles copy.
+  printf '\n!pymthouse\n' >> "$WORK/.dockerignore"
+else
+  mkdir -p "$WORK/deploy/builder"
+  cp -a "$ROOT/deploy/builder/engine" "$WORK/deploy/builder/engine"
+  cp "$ROOT/deploy/builder/engine/railway.json" "$WORK/railway.json"
+fi
 
 cd "$WORK"
 echo "Deploying $SERVICE ($ENV) from $REPO@$(git rev-parse --short HEAD)"
