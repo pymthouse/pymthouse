@@ -29,6 +29,9 @@ export function platformWorker(): Worker | null {
   ) {
     throw new Error("ROUTER_ADMIN_URL must be an http(s) URL without credentials, query or fragment");
   }
-  const base = parsed.origin + parsed.pathname.replace(/\/+$/, "");
+  // Strip trailing slashes without a regex: the pattern `/\/+$/` trips the ReDoS rule.
+  let path = parsed.pathname;
+  while (path.endsWith("/")) path = path.slice(0, -1);
+  const base = parsed.origin + path;
   return { kind: "platform", audience, admin: servedTenantsAdmin({ base, token }) };
 }
