@@ -52,7 +52,7 @@ Ticket parameters are checked in `pm/sender.go:182-230`, `validateTicketParams`:
 | `-maxTotalEV` | Yes | `starter.go:1139-1165` |
 | `-depositMultiplier` | Yes | `starter.go:1152-1165`, `pm/sender.go:224` |
 | `-maxPricePerUnit`, `-maxPricePerCapability` | Yes, as a price ceiling. Unset means any price | `starter.go:1175-1195`, `remote_signer.go:600` |
-| `-maxFaceValue` | **No.** It is read only with `-orchestrator`, and limits tickets received | `starter.go:1022`, `1131-1135`, `core/livepeernode.go:333` |
+| `-maxFaceValue` | **No.** It is read only with `-orchestrator`, and limits tickets received | `starter.go:1023`, `1131-1135`, `core/livepeernode.go:333` |
 | `-orchAddr`, `-orchWebhookUrl`, `-orchBlocklist` | Discovery only. They shape `/discover-orchestrators`, not what is signed | `starter.go:1961-2017` |
 | Recipient allowlist | Does not exist | |
 
