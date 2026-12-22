@@ -99,20 +99,20 @@
     "proxy-addr": "^2.0.8"
   },
   "devDependencies": {
-    "@redocly/cli": "^2.90.0",
+    "@redocly/cli": "^2.96.0",
     "@turnkey/sdk-server": "^8.12.0",
     "@types/node": "^26.6.12",
     "@types/oidc-provider": "^9.16.1",
-    "@types/react": "^19.3.3",
+    "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "@types/uuid": "^11.0.0",
     "c8": "^12.0.0",
     "drizzle-kit": "^0.31.11",
     "eslint": "^9.39.5",
-    "eslint-config-next": "16.5.1",
-    "postcss": "^8.5.34",
+    "eslint-config-next": "16.5.3",
+    "postcss": "^8.5.35",
     "tailwindcss": "^4.0.0",
-    "tsx": "^4.23.15",
+    "tsx": "^4.23.16",
     "typescript": "^6.0.3"
   }
 }
