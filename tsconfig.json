@@ -40,6 +40,7 @@
   ],
   "exclude": [
     "node_modules",
-    "e2e"
+    "e2e",
+    "integrations"
   ]
 }
