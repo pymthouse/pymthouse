@@ -90,6 +90,7 @@ services:
       TURNKEY_API_PRIVATE_KEY: ${TURNKEY_API_PRIVATE_KEY:-}
       SIGNER_ETH_KEYSTORE_PASSWORD: ${SIGNER_ETH_KEYSTORE_PASSWORD:-}
       SIGNER_ETH_ADDR: ${SIGNER_ETH_ADDR:-}
+      SIGNER_DEPOSIT_MULTIPLIER: ${SIGNER_DEPOSIT_MULTIPLIER:-}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     depends_on:
