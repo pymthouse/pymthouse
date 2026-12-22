@@ -3,7 +3,8 @@ import { db } from "@/db/index";
 import { endUsers } from "@/db/schema";
 import { eq } from "drizzle-orm";
 import { v4 as uuidv4 } from "uuid";
-import { resolveAdmin } from "@/lib/api-guards";
+import { resolveAdminUser, type AdminResolution } from "@/lib/admin-auth";
+import { jsonServiceUnavailable } from "@/lib/api-guards";
 import {
   findOrCreateEndUser,
   verifyTurnkeySessionJwt,
@@ -13,8 +14,8 @@ import {
  * GET /api/v1/end-users -- List end users (admin auth) or get current end user (Turnkey session JWT)
  */
 export async function GET(request: NextRequest) {
-  const adminUser = await resolveAdmin(request);
-  if (adminUser) {
+  const admin = await resolveAdminUser(request);
+  if (admin.status === "admin") {
     const allEndUsers = await db.select().from(endUsers);
     return NextResponse.json({ endUsers: allEndUsers });
   }
@@ -23,10 +24,7 @@ export async function GET(request: NextRequest) {
   if (turnkeyJwt) {
     const claims = await verifyTurnkeySessionJwt(turnkeyJwt);
     if (!claims) {
-      return NextResponse.json(
-        { error: "Invalid Turnkey session" },
-        { status: 401 },
-      );
+      return turnkeyRefusal(admin);
     }
 
     const endUserRows = await db
@@ -55,8 +53,8 @@ export async function GET(request: NextRequest) {
 export async function POST(request: NextRequest) {
   const body = await request.json();
 
-  const adminUser = await resolveAdmin(request);
-  if (adminUser) {
+  const admin = await resolveAdminUser(request);
+  if (admin.status === "admin") {
     const id = uuidv4();
     await db.insert(endUsers).values({
       id,
@@ -78,10 +76,7 @@ export async function POST(request: NextRequest) {
   if (turnkeyJwtPost) {
     const claims = await verifyTurnkeySessionJwt(turnkeyJwtPost);
     if (!claims) {
-      return NextResponse.json(
-        { error: "Invalid Turnkey session" },
-        { status: 401 },
-      );
+      return turnkeyRefusal(admin);
     }
 
     const { id, isNew } = await findOrCreateEndUser(
@@ -103,6 +98,18 @@ export async function POST(request: NextRequest) {
   }
 
   return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+}
+
+/**
+ * The bearer is either an admin credential or a Turnkey session. When it is
+ * neither, but the admin credential could not be verified (the key source or
+ * token store is unreachable), the answer is 503, never 401.
+ */
+function turnkeyRefusal(admin: AdminResolution): NextResponse {
+  if (admin.status === "unavailable") {
+    return jsonServiceUnavailable(admin.reason).response;
+  }
+  return NextResponse.json({ error: "Invalid Turnkey session" }, { status: 401 });
 }
 
 function getTurnkeySessionJwtFromRequest(request: NextRequest): string | null {

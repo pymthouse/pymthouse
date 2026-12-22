@@ -67,3 +67,6 @@ __pycache__/
 /docker/signer-dmz/turnkey-bootstrap/signer-turnkey-bootstrap
 /reports/
 /research_notes/
+
+# SonarQube scanner working files
+.scannerwork/

@@ -11,8 +11,12 @@
 import { isRetryableConflict, type M4Failure } from "@/lib/clearinghouse/m4-client";
 import type { WorkerAdminPort } from "@/lib/workers/types";
 
-/** A worker's origin (no path or credentials) and the admin key PymtHouse calls it with. */
-export type ServedTenantsAdminConfig = { origin: string; token: string };
+/**
+ * Where a worker serves its engine's routes, and the admin key PymtHouse calls it with. `base` is an
+ * origin, with a path when the engine's routes sit under one (`https://worker.example/v2`), and has
+ * no trailing slash or credentials.
+ */
+export type ServedTenantsAdminConfig = { base: string; token: string };
 
 const REQUEST_TIMEOUT_MS = 10_000;
 
@@ -33,7 +37,7 @@ async function call(
   body?: object,
 ): Promise<Response | M4Failure> {
   try {
-    const response = await fetch(conf.origin + path, {
+    const response = await fetch(conf.base + path, {
       method,
       headers: { authorization: `Bearer ${conf.token}`, ...(body ? { "content-type": "application/json" } : {}) },
       body: body ? JSON.stringify(body) : undefined,
@@ -58,7 +62,7 @@ async function call(
   }
 }
 
-/** The admin port of the worker at `conf.origin`. */
+/** The admin port of the worker at `conf.base`. */
 export function servedTenantsAdmin(conf: ServedTenantsAdminConfig): WorkerAdminPort {
   return {
     async served() {

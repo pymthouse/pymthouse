@@ -50,8 +50,8 @@
     },
     "worker": {
       "kind": "builder",
-      "manifest": "deploy/builder/engine/railway.json",
-      "description": "builder-core, LPB_ROLE=work: the platform worker, PymtHouse's default job execution API at router.pymthouse.com (router-test.pymthouse.com in preview). It serves every app owner's tenant (served tenants, D89). It runs in its own project, builder-worker, and reaches the clearinghouse and signer at their public addresses, as a builder's own worker does.",
+      "manifest": "deploy/builder/gateway/railway.json",
+      "description": "The inference gateway with builder-core embedded, LPB_ROLE=work: the platform worker, PymtHouse's default job execution API at router.pymthouse.com (router-test.pymthouse.com in preview). The gateway's routes are V1, at the root; the engine's own routes are V2, under /v2. It serves every app owner's tenant (served tenants, D89). It runs in its own project, builder-worker, and reaches the clearinghouse and signer at their public addresses, as a builder's own worker does.",
       "projectId": "ff3445b0-aaf7-4794-894c-aebcef4d8b5c",
       "projectName": "builder-worker"
     }
@@ -59,7 +59,12 @@
   "builderCore": {
     "repo": "pymthouse/livepeer-builder-core",
     "ref": "134f2c8abff93290fc09a43d1e4036608481ddc2",
-    "note": "feat/token-gateway with fork PR #2: router tokens and served tenants for the work role (D89, migrations 0017-0019), token-priced payments, and the OpenAI routes (GET /v1/models, POST /v1/chat/completions, POST /v1/completions) streamed as the reply arrives, with tool calls, mounted on the worker when LPB_OPENAI_MODELS is set. No new migrations since 22866131. With fork PR #3: a token-priced job's payments are held to its own limits, not the orchestrator's meter (D88 (11)): the input bound from its body, an output cap of 32,768, and output no more than 4,096 tokens ahead of what was delivered; a long prompt's input shortfall is paid in one payment. The releases/m4 integration adds migrations 0020 through 0023 for failure reasons, connection outcomes, sessions and relay. Upstream releases/m4 at 012a5e6 adds released-session reconciliation as fork migration 0024. Fork PR #6 merges upstream v0.3.0rc3 (c180610): no new migrations, and livepeer-gateway comes from PyPI (1.1.0 or later). One ref for clearinghouse and worker."
+    "note": "feat/token-gateway with fork PR #2: router tokens and served tenants for the work role (D89, migrations 0017-0019), token-priced payments, and the OpenAI routes (GET /v1/models, POST /v1/chat/completions, POST /v1/completions) streamed as the reply arrives, with tool calls, mounted on the worker when LPB_OPENAI_MODELS is set. No new migrations since 22866131. With fork PR #3: a token-priced job's payments are held to its own limits, not the orchestrator's meter (D88 (11)): the input bound from its body, an output cap of 32,768, and output no more than 4,096 tokens ahead of what was delivered; a long prompt's input shortfall is paid in one payment. The releases/m4 integration adds migrations 0020 through 0023 for failure reasons, connection outcomes, sessions and relay. Upstream releases/m4 at 012a5e6 adds released-session reconciliation as fork migration 0024. Fork PR #6 merges upstream v0.3.0rc3 (c180610): no new migrations, and livepeer-gateway comes from PyPI (1.1.0 or later). One ref for clearinghouse and worker: the worker's engine is the commit inferenceGateway's uv.lock names, and the worker's deploy refuses another."
+  },
+  "inferenceGateway": {
+    "repo": "pymthouse/inference-gateway",
+    "ref": "ea26c71a3c6f168dbd513a2eca79d22bca0f167a",
+    "note": "NE-Build-Track/inference-gateway main (375fa58, after v0.3.0) with engine credentials (GATEWAY_AUTH=engine), callers who pay from their own allocation (GATEWAY_ALLOCATION_MODE=per_actor) and the engine's routes under a prefix (GATEWAY_ENGINE_ROUTES_PREFIX). The commit is the head of the branch pymthouse/per-actor-engine there."
   },
   "builderDeployOrder": [
     "batteries",

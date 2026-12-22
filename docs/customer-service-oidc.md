@@ -3,7 +3,7 @@
 The [customer-service](https://github.com/pymthouse/customer-service) console
 authenticates agents against this host’s OIDC issuer and calls admin billing
 APIs with a Bearer token that includes the `admin` scope. The DB role
-`users.role = admin` is still required (`getAdminUser`). OIDC Bearers are
+`users.role = admin` is still required (`resolveAdminUser`). OIDC Bearers are
 accepted only when issued to this reserved RP (`web_customer_service` /
 `CS_OIDC_CLIENT_ID`); a developer app that lists `admin` in `allowed_scopes`
 cannot call `withAdminGuard` even after a platform admin consents.

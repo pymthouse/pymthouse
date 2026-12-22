@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { and, eq } from "drizzle-orm";
-import { authenticateAppClient, authenticateRequestAsync, hasScope } from "@/lib/auth";
+import { authenticateAppClient, authenticateRequestOutcome, hasScope } from "@/lib/auth";
 import { db } from "@/db/index";
 import { appUsers } from "@/db/schema";
 import {
@@ -18,33 +18,57 @@ import {
 } from "@/lib/app-api-keys";
 import { createLivepeerPythonSdkToken } from "@/lib/livepeer-python-sdk-token";
 import { getClientSignerApiUrl } from "@/lib/signer-proxy";
+import { bearerCredentialFailure, jsonUnauthorized, type GuardResult } from "@/lib/api-guards";
 
-async function canAccessUserKeys(request: NextRequest, clientId: string) {
+type UserKeysAccess = {
+  app: NonNullable<Awaited<ReturnType<typeof getProviderApp>>>;
+  actorUserId: string | null;
+  canEdit: boolean;
+};
+
+/**
+ * Who may list or change an app user's API keys: its dashboard owners, a
+ * bearer credential for the app with `users:write`, or the app's own client
+ * credentials. A bearer credential that cannot be verified is a 503, never a 401.
+ */
+async function canAccessUserKeys(
+  request: NextRequest,
+  clientId: string,
+): Promise<GuardResult<UserKeysAccess>> {
   const app = await getProviderApp(clientId);
   if (!app) {
-    return null;
+    return jsonUnauthorized();
   }
 
   const providerAuth = await getAuthorizedProviderApp(clientId, request);
   if (providerAuth) {
     return {
-      app: providerAuth.app,
-      actorUserId: providerAuth.userId,
-      canEdit: await canEditProviderApp(providerAuth),
+      ok: true,
+      context: {
+        app: providerAuth.app,
+        actorUserId: providerAuth.userId,
+        canEdit: await canEditProviderApp(providerAuth),
+      },
     };
   }
 
-  const bearer = await authenticateRequestAsync(request);
-  if (bearer?.appId === clientId && hasScope(bearer.scopes, "users:write")) {
-    return { app, actorUserId: bearer.userId, canEdit: true };
+  const outcome = await authenticateRequestOutcome(request);
+  if (outcome?.status === "unavailable") {
+    return bearerCredentialFailure(outcome);
+  }
+  if (outcome?.status === "valid") {
+    const bearer = outcome.auth;
+    if (bearer.appId === clientId && hasScope(bearer.scopes, "users:write")) {
+      return { ok: true, context: { app, actorUserId: bearer.userId, canEdit: true } };
+    }
   }
 
   const clientAuth = await authenticateAppClient(request);
   if (clientAuth?.appId === clientId && hasScope(clientAuth.scopes, "users:write")) {
-    return { app, actorUserId: null, canEdit: true };
+    return { ok: true, context: { app, actorUserId: null, canEdit: true } };
   }
 
-  return null;
+  return jsonUnauthorized();
 }
 
 async function resolveAppUser(developerAppId: string, externalUserId: string) {
@@ -67,10 +91,11 @@ export async function GET(
 ) {
   const { id: clientId, externalUserId: rawExternalUserId } = await params;
   const externalUserId = decodeURIComponent(rawExternalUserId);
-  const access = await canAccessUserKeys(request, clientId);
-  if (!access) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const guard = await canAccessUserKeys(request, clientId);
+  if (!guard.ok) {
+    return guard.response;
   }
+  const access = guard.context;
 
   const appUser = await resolveAppUser(access.app.id, externalUserId);
   if (appUser?.status !== "active") {
@@ -95,10 +120,11 @@ export async function POST(
 ) {
   const { id: clientId, externalUserId: rawExternalUserId } = await params;
   const externalUserId = decodeURIComponent(rawExternalUserId);
-  const access = await canAccessUserKeys(request, clientId);
-  if (!access) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const guard = await canAccessUserKeys(request, clientId);
+  if (!guard.ok) {
+    return guard.response;
   }
+  const access = guard.context;
   if (!access.canEdit) {
     return appEditForbiddenResponse();
   }
@@ -165,10 +191,11 @@ export async function DELETE(
 ) {
   const { id: clientId, externalUserId: rawExternalUserId } = await params;
   const externalUserId = decodeURIComponent(rawExternalUserId);
-  const access = await canAccessUserKeys(request, clientId);
-  if (!access) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const guard = await canAccessUserKeys(request, clientId);
+  if (!guard.ok) {
+    return guard.response;
   }
+  const access = guard.context;
   if (!access.canEdit) {
     return appEditForbiddenResponse();
   }

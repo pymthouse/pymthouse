@@ -18,6 +18,7 @@ import {
 } from "@/lib/app-api-keys";
 import {
   authenticateEndUser,
+  authenticateEndUserOutcome,
   endUserSubjectOverrideError,
 } from "@/lib/auth/end-user";
 import { getIssuer } from "@/lib/oidc/issuer-urls";
@@ -30,6 +31,7 @@ async function mintEndUserJwt(input: {
   publicClientId: string;
   sub: string;
   claims?: Record<string, unknown>;
+  audience?: string;
 }): Promise<string> {
   const issuer = getIssuer();
   const keyPair = await ensureSigningKey();
@@ -44,7 +46,7 @@ async function mintEndUserJwt(input: {
       typ: ACCESS_TOKEN_JWT_TYP,
     })
     .setIssuer(issuer)
-    .setAudience(issuer)
+    .setAudience(input.audience ?? issuer)
     .setSubject(input.sub)
     .setJti(uuidv4())
     .setIssuedAt(nowSeconds)
@@ -254,4 +256,53 @@ run("authenticateEndUser rejects mismatched expectedPublicClientId for subject a
     { expectedPublicClientId: OTHER_CLIENT_ID },
   );
   assert.equal(mismatched, null);
+});
+
+test("authenticateEndUserOutcome is null without a credential and invalid for a bad one", async () => {
+  const none = await authenticateEndUserOutcome(
+    new Request("http://localhost/api/v1/apps/app_x/me/usage"),
+  );
+  assert.equal(none, null);
+
+  const bad = await authenticateEndUserOutcome(
+    new Request("http://localhost/api/v1/apps/app_x/me/usage", {
+      headers: { Authorization: "Bearer not.a.token" },
+    }),
+  );
+  assert.equal(bad?.status, "invalid");
+});
+
+run("a resource-audience subject token resolves from its verified payload", async (t) => {
+  // A token minted for the Builder resource (RFC 8707) passes the resource
+  // server; identity must come from that payload, not from the token-exchange
+  // grant's issuer-only verifier.
+  const resource = "https://pymthouse.test/api/v1";
+  const previous = process.env.BUILDER_API_RESOURCE;
+  process.env.BUILDER_API_RESOURCE = resource;
+  t.after(() => {
+    if (previous === undefined) delete process.env.BUILDER_API_RESOURCE;
+    else process.env.BUILDER_API_RESOURCE = previous;
+  });
+
+  const app = await seedDeveloperAppWithClient({ status: "approved" });
+  t.after(() => cleanupTestApp(app));
+  const externalUserId = `user-${randomUUID()}`;
+  const appUser = await createAppUser({ clientId: app.clientId, externalUserId });
+
+  const token = await mintEndUserJwt({
+    publicClientId: app.clientId,
+    sub: appUser.id,
+    audience: resource,
+    claims: { user_type: "app_user", scope: "openid" },
+  });
+
+  const outcome = await authenticateEndUserOutcome(
+    new Request(`http://localhost/api/v1/apps/${app.clientId}/me/usage`, {
+      headers: { Authorization: `Bearer ${token}` },
+    }),
+    { expectedPublicClientId: app.clientId },
+  );
+  assert.equal(outcome?.status, "valid");
+  if (outcome?.status !== "valid") return;
+  assert.equal(outcome.auth.externalUserId, externalUserId);
 });
