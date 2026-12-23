@@ -58,9 +58,9 @@ if they cannot be read, are empty, or are about to be withdrawn.
 
 There is no setting for a fixed maximum face value and none for a list of allowed recipients (`signer/app.go:31-70`).
 
-## Who can be paid
+## Recipient checks
 
-Nothing in the stack restricts recipients today:
+What each component checks about the recipient at the pinned commits:
 
 - **Signer:** checks that the recipient is a nonzero address (`service.go:432-433`).
 - **Batteries:** checks that the address is valid and that a session keeps the one it started with
