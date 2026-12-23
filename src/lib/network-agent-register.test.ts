@@ -13,6 +13,7 @@ import {
   type SeededDeveloperApp,
 } from "@/test-utils/fixtures";
 import { withTemporaryPlatformDefault } from "@/test-utils/platform-default-lock";
+import { holdSharedState } from "@/test-utils/shared-state-lock";
 import { db } from "@/db/index";
 import { apiKeys, appUsers, users } from "@/db/schema";
 import {
@@ -26,6 +27,8 @@ import {
   resetNetworkAgentRegisterStateForTests,
   verifyEd25519Challenge,
 } from "@/lib/network-agent-register";
+
+holdSharedState("networkAgentRegister");
 
 function generateAgentKeyPair() {
   const { publicKey, privateKey } = generateKeyPairSync("ed25519");

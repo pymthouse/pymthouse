@@ -426,6 +426,7 @@ async function enforceMintSoftNegativeOrOverage(input: {
       hasDefaultPaymentMethod,
       unbilledDebtUsdMicros: softGate.unbilledDebtUsdMicros,
       softNegativeUsdMicros: softGate.softNegativeUsdMicros,
+      externalUserId: input.lookupExternalUserId,
     });
     console.warn(
       "[mint] soft-negative deny subject=%s reason=%s overageEligible=%s debt=%s ceiling=%s",

@@ -5,6 +5,7 @@ import { db } from "@/db/index";
 import { ownerBillingConfig } from "@/db/schema";
 import { platformDefaultEndUserCap } from "@/lib/billing/platform-billing-defaults";
 import { resolvePlatformOwnerStarterIncludedUsdMicros } from "@/lib/billing/platform-owner-starter-default";
+import { isNetworkAgentExternalUserId } from "@/lib/network-agent-id";
 
 /**
  * Per-owner cost-rail overrides.
@@ -75,13 +76,18 @@ export function mergeOwnerBilling(
   };
 }
 
-/** Effective cost-rail settings for one owner. */
+/**
+ * Effective cost-rail settings for one owner. A network agent's included
+ * allowance is zero, whatever the platform default is.
+ */
 export async function resolveOwnerBilling(
   ownerUserId: string,
 ): Promise<ResolvedOwnerBilling> {
   const overrides = await getOwnerBillingOverrides(ownerUserId);
   return mergeOwnerBilling(overrides, {
-    starterIncludedUsdMicros: await resolvePlatformOwnerStarterIncludedUsdMicros(),
+    starterIncludedUsdMicros: isNetworkAgentExternalUserId(ownerUserId)
+      ? "0"
+      : await resolvePlatformOwnerStarterIncludedUsdMicros(),
     endUserCap: platformDefaultEndUserCap(),
   });
 }

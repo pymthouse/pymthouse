@@ -7,6 +7,7 @@ import {
 } from "@/lib/billing/overage-limits";
 import type { BillingReason } from "@/lib/billing/billing-state";
 import { getUnbilledDebtUsdMicros } from "@/lib/billing/unbilled-debt";
+import { isNetworkAgentExternalUserId } from "@/lib/network-agent-id";
 import { getAppBillingConfig } from "@/lib/openmeter/billing-profiles";
 import { resolveOpenMeterMeterClientId } from "@/lib/openmeter/meter-client-id";
 import { getProviderApp } from "@/lib/provider-apps";
@@ -108,8 +109,13 @@ export function softNegativeDenyReason(input: {
   softNegativeUsdMicros: bigint;
   /** When overage is closed: false → no card; otherwise plan/mode cannot overage. */
   hasDefaultPaymentMethod?: boolean | null;
+  /** The subject refused; a network agent is told how to get funded. */
+  externalUserId?: string;
 }): BillingReason {
   if (!input.allowsOverageInvoicing) {
+    if (isNetworkAgentExternalUserId(input.externalUserId ?? "")) {
+      return "agent_not_funded";
+    }
     return input.hasDefaultPaymentMethod === false
       ? "no_payment_method"
       : "overage_not_available";

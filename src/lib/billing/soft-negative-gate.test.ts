@@ -124,3 +124,21 @@ test("softNegativeDenyReason separates ceiling, missing card, and non-overage pl
     "debt_ceiling_reached",
   );
 });
+
+test("softNegativeDenyReason tells an unfunded network agent how to get funded", () => {
+  const closed = { allowsOverageInvoicing: false, unbilledDebtUsdMicros: 0n, softNegativeUsdMicros: 0n };
+  for (const hasDefaultPaymentMethod of [false, true, null]) {
+    assert.equal(
+      softNegativeDenyReason({
+        ...closed,
+        hasDefaultPaymentMethod,
+        externalUserId: "agent:0123456789abcdef0123456789abcdef",
+      }),
+      "agent_not_funded",
+    );
+  }
+  assert.equal(
+    softNegativeDenyReason({ ...closed, hasDefaultPaymentMethod: false, externalUserId: "user_1" }),
+    "no_payment_method",
+  );
+});

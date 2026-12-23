@@ -121,6 +121,13 @@ Creating an app marks onboarding complete with `persona=builder`. Builders can s
 
 Agents without a browser/Turnkey session can mint an Explorer-style network identity on the **platform default app** by proving possession of an Ed25519 public key. This creates an `app_users` row only — **not** a dashboard `users` / Turnkey account. The human path `POST /api/v1/network/key` is unchanged. Rate limits (per IP / fingerprint) and challenge TTL are the abuse controls.
 
+**Registering grants no credit.** An agent has no included usage, whatever the platform default for accounts is, and spends only prepaid credit. Until it is funded its key is valid but paid work is refused:
+
+- **Through the worker** (router token or API key, once the default app is on the clearinghouse): its allocation is $0, so the clearinghouse refuses the payment and the worker answers `402`.
+- **Through a signer token** (the go-livepeer signer, which is being removed): the mint answers `402` with `error: "trial_credits_exhausted"` and `reason: "agent_not_funded"`, and the remote signer answers `483` with the same message.
+
+To run work, have PymtHouse support add prepaid credit to the agent's `externalUserId`, or use an API key from a signed-in account (`POST /api/v1/network/key`).
+
 ```bash
 # 1) Generate an Ed25519 keypair (example with OpenSSL / Node)
 #    publicKey = 32-byte raw key as hex; keep the private key agent-side.
