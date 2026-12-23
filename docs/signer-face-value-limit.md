@@ -1,7 +1,7 @@
 # Limiting ticket face value on the signer
 
-The signer refuses to sign a ticket whose face value is above a limit. Today that limit can be set as a share of the
-signer's TicketBroker deposit. A fixed limit in wei needs a change in go-livepeer, specified below.
+The signer refuses to sign a ticket whose face value is above a limit. The limit can be set as a share of the signer's
+TicketBroker deposit. A fixed limit in wei, and a list of allowed recipients, need code changes that are specified below.
 
 ## The setting: `SIGNER_DEPOSIT_MULTIPLIER`
 
@@ -9,72 +9,85 @@ signer's TicketBroker deposit. A fixed limit in wei needs a change in go-livepee
 largest face value = TicketBroker deposit / SIGNER_DEPOSIT_MULTIPLIER
 ```
 
-Both signer entrypoints pass it to go-livepeer as `-depositMultiplier`, which applies in remote-signer mode
-(go-livepeer 0.9.3, `pm/sender.go:224`). A whole number from 1 to 999999999 is accepted; anything else stops the signer
-from starting. Unset, no flag is passed, go-livepeer's own default applies, and the entrypoint says so in its log.
+Set it on the `signer` service (livepeer/node, `deploy/builder/signer`). The entrypoint writes it to the signer's
+configuration as `DepositMultiplier`, which livepeer/node checks for every payment (`pm/payerpolicy.go:61` at
+`eliteprox/node` `2848483102dfb28907dcefcde3138f2cb1d5bad3`).
 
-To choose it, divide the deposit you normally hold by the largest face value you want to allow, and round up. For a
-1 ETH deposit and a 0.01 ETH limit that is 100.
+- A whole number from 1 to 999999999 is accepted. Anything else stops the signer from starting.
+- Unset, the entrypoint writes nothing, livepeer/node's default of 1 applies, and the log says so.
+
+### Choosing the value
+
+Divide the deposit you normally hold by the largest face value you want to allow. For a 1 ETH deposit and a 0.01 ETH limit
+that is 100.
+
+**Leave room for the face values orchestrators quote.** livepeer/node's example orchestrator configuration uses a face value of
+0.0024 ETH (`docs/orchestrator.md:183-184`). An orchestrator lowers that only to the deposit divided by its own
+`PayerDepositMultiplier`, which defaults to 1 and does not know about ours. If our limit is below what it quotes, the signer
+refuses its payments with 400.
 
 The limit moves with the deposit:
 
 - Topping up raises it and spending lowers it. Review the number when the usual deposit changes.
-- When the deposit runs low, ordinary tickets can exceed the limit and payments are refused until it is topped up.
+- When the deposit runs low, ordinary tickets can exceed the limit and are refused until it is topped up.
 - It bounds one ticket, not the sum of several.
 
-There is no `SIGNER_MAX_FACE_VALUE`. go-livepeer has a `-maxFaceValue` flag, but reads it only with `-orchestrator`, for
-tickets it receives. Passing it to the remote signer would have no effect.
+## Change needed in livepeer/node for a fixed limit
 
-## Change needed in go-livepeer for a fixed limit
+livepeer/node has no such setting at the pinned commit. The change:
 
-Against `773734d91e068a6ad9f870d16af97a27abea6216` (v0.9.3). The two files are unchanged in v0.9.4. **This patch has not
-been compiled or tested.**
-
-1. `pm/sender.go`: the sender holds an optional maximum face value and checks it before the expected-value checks.
+1. `pm/payerpolicy.go`: an optional maximum in the policy.
 
 ```diff
- type sender struct {
- 	...
- 	depositMultiplier int
-+	// maxFaceValue is the largest ticket face value to sign, in wei. nil means no fixed limit.
-+	maxFaceValue *big.Int
-
- 	sessions sync.Map
+ type PayerPolicy struct {
+ 	MaxTicketEV, MaxBatchEV *big.Rat
+ 	DepositMultiplier       int64
++	// MaxFaceValue is the largest face value to accept, in wei. nil means no fixed limit.
++	MaxFaceValue *big.Int
  }
 
-+// NewSenderWithMaxFaceValue creates a Sender that refuses tickets above a fixed face value.
-+func NewSenderWithMaxFaceValue(signer Signer, timeManager TimeManager, senderManager SenderManager, maxEV *big.Rat, maxTotalEV *big.Rat, depositMultiplier int, maxFaceValue *big.Int) Sender {
-+	s := NewSender(signer, timeManager, senderManager, maxEV, maxTotalEV, depositMultiplier).(*sender)
-+	if maxFaceValue != nil && maxFaceValue.Sign() > 0 {
-+		s.maxFaceValue = new(big.Int).Set(maxFaceValue)
-+	}
-+	return s
-+}
+ func DefaultPayerPolicy() PayerPolicy {
+-	return PayerPolicy{big.NewRat(3_000_000_000_000, 1), big.NewRat(20_000_000_000_000, 1), 1}
++	return PayerPolicy{MaxTicketEV: big.NewRat(3_000_000_000_000, 1), MaxBatchEV: big.NewRat(20_000_000_000_000, 1), DepositMultiplier: 1}
+ }
 
- func (s *sender) validateTicketParams(ticketParams *TicketParams, numTickets int) error {
+ func (p PayerPolicy) Validate() error {
  	...
-+	if s.maxFaceValue != nil && ticketParams.FaceValue.Cmp(s.maxFaceValue) > 0 {
-+		return fmt.Errorf("ticket faceValue %v > configured max faceValue %v", ticketParams.FaceValue, s.maxFaceValue)
++	if p.MaxFaceValue != nil && p.MaxFaceValue.Sign() <= 0 {
++		return errors.New("maximum face value must be positive")
 +	}
-+
- 	ev := ticketEV(ticketParams.FaceValue, ticketParams.WinProb)
+ 	return nil
+ }
+
+ func (p PayerPolicy) Check(params TicketParams, count int, funds PayerFunds) error {
+ 	...
++	if p.MaxFaceValue != nil && params.FaceValue.Cmp(p.MaxFaceValue) > 0 {
++		return errors.New("ticket face value exceeds the configured maximum")
++	}
+ 	return nil
+ }
 ```
 
-2. `cmd/livepeer/starter/starter.go`, in the `BroadcasterNode || RemoteSignerNode` block (line 1139): read the existing
-   flag. Its default, `0`, means no fixed limit.
+2. `signer/app.go`: a `MaxFaceValue` setting (`--max-face-value`, wei, optional) in `Params`, copied in `payerPolicy()`.
+3. Tests: a face value equal to the limit is accepted, one wei more is refused, and unset leaves behaviour unchanged.
 
-```diff
-+			maxFaceValue, ok := new(big.Int).SetString(*cfg.MaxFaceValue, 10)
-+			if !ok || maxFaceValue.Sign() < 0 {
-+				panic(fmt.Errorf("-maxFaceValue must be a non-negative integer, but %v provided", *cfg.MaxFaceValue))
-+			}
- 			...
--			n.Sender = pm.NewSender(n.Eth, timeWatcher, senderWatcher, maxEV, maxTotalEV, *cfg.DepositMultiplier)
-+			n.Sender = pm.NewSenderWithMaxFaceValue(n.Eth, timeWatcher, senderWatcher, maxEV, maxTotalEV, *cfg.DepositMultiplier, maxFaceValue)
-```
+Part 1 was compiled and tested on its own, with stand-ins for the types it uses from the rest of livepeer/node. Parts 2 and 3
+have not been written, and the change has not been built into the signer.
 
-3. Tests in `pm/sender_test.go`: a face value equal to the limit is accepted, one wei more is refused, and `0` leaves
-   behaviour unchanged.
+Once `NODE_REF` contains it, add `SIGNER_MAX_FACE_VALUE` to the entrypoint. livepeer/node rejects configuration keys it does not
+know (`docs/configuration.md:3`), so an older signer given this one stops instead of ignoring it.
 
-Once an image with this change is pinned, add `SIGNER_MAX_FACE_VALUE` (wei) to the entrypoints, passed as `-maxFaceValue`.
-Require the new image at the same time: 0.9.3 accepts the flag and ignores it.
+## Change needed for a recipient allowlist
+
+Neither the signer nor Batteries has one at the pinned commits.
+
+- **For every payment, in livepeer/node:** an `AllowedRecipients` setting (addresses), checked in `generate`
+  (`signer/service.go:432`) where the ticket recipient is read, before the webhook is asked. If the setting is present and
+  empty or unreadable, refuse every payment.
+- **For some funds only, in Batteries:** a list on the grant, checked in `internal/store/auth.go` `decide`. The signer already
+  sends the ticket recipient as the session's orchestrator address, and Batteries knows which grant pays.
+
+## Interim: the go-livepeer signer
+
+`docker/signer-dmz` still runs go-livepeer and is being removed. Until then its entrypoints read the same variable and pass it as
+`-depositMultiplier`, with the same rules. It is a separate deployment with its own variables. Nothing further will be added there.

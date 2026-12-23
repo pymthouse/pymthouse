@@ -1,4 +1,7 @@
 # shellcheck shell=sh
+# Interim: for the go-livepeer signer until docker/signer-dmz is removed. The livepeer/node signer reads the same
+# variable in deploy/builder/signer/entrypoint.py.
+#
 # go-livepeer flags that bound what the signer will sign. Sourced by both signer entrypoints.
 
 # Prints the limit flags, or fails with a message when a value is not usable. Callers must refuse to start on
