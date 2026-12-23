@@ -1,86 +1,113 @@
-# What the remote signer enforces on tickets
+# What the signer enforces on tickets
 
-How go-livepeer validates a payment request in remote-signer mode, and which flags apply there. Read this
-before changing signer limits in `docker/signer-dmz/entrypoint.sh`.
+How PymtHouse's livepeer/node signer validates a payment request, which settings apply, and what the clearinghouse
+decides. Read this before changing signer limits in `deploy/builder/signer`.
 
 ## Source examined
 
-| | |
-| --- | --- |
-| Pinned by | `docker/signer-dmz/Dockerfile` and `Dockerfile.signer`: image `livepeer/go-livepeer:0.9.3` |
-| Source read | `livepeer/go-livepeer` tag `v0.9.3`, commit `773734d91e068a6ad9f870d16af97a27abea6216` |
-| Newer versions | `server/remote_signer.go` and `pm/sender.go` are identical at `v0.9.4` (`597f882c`) and at `master` (`388d7491`, 2026-12-03) |
+| Component | Pinned in | Ref |
+| --- | --- | --- |
+| Signer: livepeer/node, token-pricing fork | `deploy/builder/signer/Dockerfile`, `NODE_REF` | `eliteprox/node` `2848483102dfb28907dcefcde3138f2cb1d5bad3` |
+| Clearinghouse Batteries v0.0.3 | `deploy/builder/batteries/Dockerfile`, `BATTERIES_REF` | `livepeer/clearinghouse-batteries` `03bc9fb5e15b073e68986ec0261e68d7ecd9598b` |
+| builder-core | `config/railway/stack.json`, `builderCore.ref` | `pymthouse/livepeer-builder-core` `134f2c8abff93290fc09a43d1e4036608481ddc2` |
 
-All line numbers below are for `773734d9`.
+Line numbers are for those commits. The signer image also applies `node-funding.patch`, which adds the TicketBroker
+funding routes and does not touch payment validation, but shifts later lines in `signer/app.go` and
+`signer/service.go`.
 
-The pin is an image tag, not a commit. `LIVEPEER_COMMIT` is mentioned in a log line in `entrypoint.sh` but no
-longer selects anything. The mapping from image tag to git tag is by name; the image itself was not inspected. A
-`LIVEPEER_IMAGE` build variable set on the deployment would override the default.
+## How a payment is validated
 
-## How a request is validated
-
-`POST /generate-live-payment` (`server/remote_signer.go`, `GenerateLivePayment`) takes an `OrchestratorInfo` from the
-caller. Price and ticket parameters both come from it.
+`POST /generate-live-payment` (`signer/service.go`, `generate`) takes the orchestrator's payment parameters from the
+caller. Price and ticket parameters both come from them.
 
 | Order | Check | Where |
 | --- | --- | --- |
-| 1 | Signed state, if sent, is verified and must match the orchestrator address, app and job type | `remote_signer.go:417-450` |
-| 2 | Sender nonce below 500, otherwise refresh the session | `remote_signer.go:513` |
-| 3 | Ticket parameters for one ticket (table below) | `remote_signer.go:539`, `broadcast.go:1649` |
-| 4 | Price per unit against the configured, request and initial session ceilings | `remote_signer.go:600` |
-| 5 | At most 100 tickets in one payment | `remote_signer.go:629` |
-| 6 | Ticket parameters again, for the whole batch, then signing | `remote_signer.go:645`, `pm/sender.go:135-170` |
-| 7 | Auth webhook | `remote_signer.go:689` |
+| 1 | Payment type is `live`, `fixed` or `tokens`; the parameters are complete and not about to expire | `service.go:421-455` |
+| 2 | Price within the caller's `maxPrice` and the signer's USD ceilings | `service.go:456-479`, `price.go:80-121` |
+| 3 | Signed state, if sent, is the signer's own and matches the recipient, app, type and manifest | `service.go:482-494` |
+| 4 | Price not above the session's first price | `service.go:499-511` |
+| 5 | A `live` payment covers at most one hour | `payment.go:92` |
+| 6 | Ticket parameters for one ticket, against the current deposit and reserve | `payment.go:123-125` |
+| 7 | At most 100 tickets, then ticket parameters again for the whole payment | `payment.go:136-147`, `pm/remotepayment.go:44` |
+| 8 | The auth webhook approves | `service.go:542` |
+| 9 | Tickets are signed, and the accounting event is stored before the payment is returned | `service.go:552-591` |
 
-Ticket parameters are checked in `pm/sender.go:182-230`, `validateTicketParams`:
+Tickets are signed only after the webhook approves.
 
-| Quantity | Rule | Set by |
+The ticket parameters are checked by `PayerPolicy.Check` (`pm/payerpolicy.go:47-65`):
+
+| Quantity | Rule | Signer setting | Value in our image |
+| --- | --- | --- | --- |
+| Expected value of one ticket | at most `MaxTicketEV` | `MaxTicketEV` | `SIGNER_MAX_TICKET_EV`, default 3e12 wei |
+| Expected value of one payment | ticket EV times ticket count, at most `MaxBatchEV` | `MaxBatchEV` | `SIGNER_MAX_BATCH_EV`, default 1e14 wei |
+| Face value | at most deposit divided by `DepositMultiplier` | `DepositMultiplier` | not set by `entrypoint.py`; livepeer/node's default is 1 |
+| Win probability | above 0 and below 1; otherwise part of expected value | none | |
+
+The deposit and reserve are read from the chain for each request (`payment.go:123`, `210-231`). The request is refused
+if they cannot be read, are empty, or are about to be withdrawn.
+
+## Settings that limit payments
+
+| Setting | Limits | Value in our image |
 | --- | --- | --- |
-| Expected value of one ticket | `faceValue * winProb` at most `maxTicketEV` | `-maxTicketEV` (default 3e12 wei) |
-| Expected value of the payment | ticket EV times ticket count at most `maxTotalEV` | `-maxTotalEV` (go-livepeer default 2e13 wei; `entrypoint.sh` passes 1e14) |
-| Face value | at most `deposit / depositMultiplier` | `-depositMultiplier` (default 1) |
-| Win probability | checked as part of expected value | |
+| `MaxHourlyPrice` | USD per hour of `live` work | `SIGNER_MAX_HOURLY_PRICE`, default 1,000,000 |
+| `MaxFixedPrice` | USD per `fixed` request | `SIGNER_MAX_FIXED_PRICE`, default 1,000,000 |
+| `MaxInputTokenPrice`, `MaxOutputTokenPrice`, `MaxTokenPayment` | Token rates, and USD in one `tokens` payment. Without them token payments are refused | `SIGNER_MAX_INPUT_TOKEN_PRICE` and so on, unset by default |
+| `MaxTicketEV`, `MaxBatchEV`, `DepositMultiplier` | Ticket exposure, above | above |
+| `Orchestrators`, `OrchestratorWebhook` | Discovery only: what `/discover-orchestrators` lists, not who can be paid | `SIGNER_DISCOVERY_URL` |
 
-`deposit` is the signer's current TicketBroker deposit, kept up to date from chain events
-(`eth/watchers/senderwatcher.go`).
+There is no setting for a fixed maximum face value and none for a list of allowed recipients (`signer/app.go:31-70`).
 
-## Which flags apply in remote-signer mode
+## Who can be paid
 
-| Flag | Applies | Reference |
-| --- | --- | --- |
-| `-maxTicketEV` | Yes | `starter.go:1139-1165` |
-| `-maxTotalEV` | Yes | `starter.go:1139-1165` |
-| `-depositMultiplier` | Yes | `starter.go:1152-1165`, `pm/sender.go:224` |
-| `-maxPricePerUnit`, `-maxPricePerCapability` | Yes, as a price ceiling. Unset means any price | `starter.go:1175-1195`, `remote_signer.go:600` |
-| `-maxFaceValue` | **No.** It is read only with `-orchestrator`, and limits tickets received | `starter.go:1023`, `1131-1135`, `core/livepeernode.go:333` |
-| `-orchAddr`, `-orchWebhookUrl`, `-orchBlocklist` | Discovery only. They shape `/discover-orchestrators`, not what is signed | `starter.go:1961-2017` |
-| Recipient allowlist | Does not exist | |
+Nothing in the stack restricts recipients today:
 
-## Credit and the auth webhook
+- **Signer:** checks that the recipient is a nonzero address (`service.go:432-433`).
+- **Batteries:** checks that the address is valid and that a session keeps the one it started with
+  (`internal/store/auth.go:178-188`).
+- **builder-core:** pays the runners its discovery source lists. An allowlist can wrap that source
+  (builder-core `docs/design-docs/extending-the-engine.md`). It covers only the engine it is configured in, not other
+  callers of the signer.
 
-- The signer has no notion of a customer balance. PymtHouse's webhook decides whether the identity may spend, and the
-  charge is recorded afterwards from the `create_signed_ticket` usage event (`remote_signer.go:760`). Nothing is
-  reserved before signing. That event is sent asynchronously and can be dropped if the queue is full
-  (`remote_signer.go:759`).
-- Payment state is held by the caller as a signed blob. The signer keeps no record of the states it issued.
-- The webhook runs after the tickets are created and before they are returned. If it refuses, the caller gets nothing.
-- A webhook answer may be reused until its `expiry`, for requests that carry the same state
-  (`remote_signer.go:316`). PymtHouse caps that at `SIGNER_BALANCE_REAUTH_TTL_SECONDS` (default 60).
+The signer takes the session's orchestrator address from the ticket recipient itself (`service.go:432`, `497`), and
+sends that address to the webhook. So the webhook sees the address that will be paid.
 
-The webhook receives the caller's HTTP headers and the payment state (`remote_signer.go:155-169` and `211-214`):
+## Credit
 
-| In the webhook body | Not in the webhook body |
+The signer keeps no balance. It asks Batteries (`POST /v1/signer/authorize`) before signing.
+
+| | |
 | --- | --- |
-| Orchestrator address (`OrchestratorInfo.address`), app, job type, initial price, session balance, nonce, sequence number, auth id | Ticket recipient (`TicketParams.recipient`), face value, win probability, ticket count, fee |
+| **What the webhook is sent** | The caller's HTTP headers and the payment state: orchestrator address (the ticket recipient), app, payment type, fee in wei and USD, token counts, first price, session balance, nonce, sequence number, manifest, auth id (`signer/payment.go:46-69`, `auth.go:74-77`) |
+| **What it is not sent** | Face value, win probability, ticket count |
+| **What Batteries checks** | The allocation key is valid, the grant and allocation are active, the available balance covers this payment's fee, the session matches, and accounting is less than 60 seconds behind (`internal/store/auth.go:150-193`, `225-226`) |
+| **How long an approval lasts** | One payment. Batteries never sets `expiry`, so the signer asks every time (`internal/store/auth.go:33-38`, `auth.go:63`) |
+| **Reserved before signing?** | No. Batteries charges the fee when it reads the signing event (`internal/store/ingest.go:156-161`). Its API documentation says authorization does not reserve funds and that delayed accounting can overdraw an allocation (`API.md:203-204`). An overdraft marks the allocation exhausted |
+| **Can a charge be lost?** | The event is written to a durable outbox before the payment is returned. If it cannot be stored, the payment is withheld (`service.go:575-588`) |
 
-The `create_new_payment` monitoring event does carry the recipient, face value and win probability
-(`server/segment_rpc.go:877-890`), so they can be watched after the fact.
+builder-core states the same limit: an allocation can be overdrawn while accounting catches up
+(`docs/contracts/payments.md:1566`). Payment state is held by the caller, and the signer keeps no record of the states
+it issued, so spending limits belong to Batteries.
 
-## What this means for signer limits
+## What this means for limits
 
-| Limit | How it can be enforced |
+| Limit | How to enforce it |
 | --- | --- |
-| Face value, as a share of the deposit | Configuration: `-depositMultiplier` |
-| Face value, as a fixed amount in wei | Needs a go-livepeer change: `-maxFaceValue` has to be read by the sender |
-| Recipient allowlist | Needs a go-livepeer change. The rule has to be applied to the ticket recipient, which only the signer sees |
-| Reservation before signing, or an in-flight limit per identity | In PymtHouse's webhook only while every request reaches it, that is, with no reuse of earlier answers. The webhook would also need the payment's fee, which it is not sent today |
+| Face value, as a share of the deposit | Configuration: `DepositMultiplier` |
+| Face value, as a fixed amount | A livepeer/node change |
+| Recipient allowlist for every payment | A livepeer/node change, or a Batteries change |
+| Recipient allowlist for some funds only, such as promotional credit | A Batteries change: it knows the grant and is sent the recipient |
+| No overdraft under parallel requests | A Batteries change: reserve the fee when it authorizes |
+
+Batteries can also follow deposits and winning tickets on-chain (`--enable-onchain-listener`). Our image does not turn
+it on.
+
+## Legacy: the go-livepeer signer
+
+`docker/signer-dmz` runs go-livepeer 0.9.3 and is being removed in favour of the signer above. Until then, for anyone
+still operating it (commit `773734d91e068a6ad9f870d16af97a27abea6216`):
+
+- `-maxTicketEV`, `-maxTotalEV` and `-depositMultiplier` apply. `-maxFaceValue` does not: it is read only with
+  `-orchestrator`.
+- Its webhook is PymtHouse's own `/webhooks/remote-signer`, not Batteries, and an approval may be reused for up to
+  `SIGNER_BALANCE_REAUTH_TTL_SECONDS` (default 60).
