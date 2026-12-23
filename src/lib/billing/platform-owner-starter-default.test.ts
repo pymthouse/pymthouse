@@ -16,9 +16,9 @@ import {
 } from "@/lib/billing/platform-owner-starter-default";
 import { test } from "@/test-utils/db-guard";
 import { createTestUser } from "@/test-utils/fixtures";
-import { holdPlatformBillingSettings } from "@/test-utils/platform-billing-settings-lock";
+import { holdSharedState } from "@/test-utils/shared-state-lock";
 
-holdPlatformBillingSettings();
+holdSharedState("platformBillingSettings");
 
 test("platform owner starter default falls back to 0 without a DB row", async () => {
   await db

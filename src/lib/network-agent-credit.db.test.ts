@@ -32,10 +32,10 @@ import {
   createTestUserWithCleanup,
   seedDeveloperAppWithClient,
 } from "@/test-utils/fixtures";
-import { holdPlatformBillingSettings } from "@/test-utils/platform-billing-settings-lock";
 import { withTemporaryPlatformDefault } from "@/test-utils/platform-default-lock";
+import { holdSharedState } from "@/test-utils/shared-state-lock";
 
-holdPlatformBillingSettings();
+holdSharedState("platformBillingSettings", "networkAgentRegister");
 
 type Cleanup = { after: (fn: () => Promise<void> | void) => void };
 
