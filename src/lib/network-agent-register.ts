@@ -16,8 +16,8 @@ import {
 } from "@/db/schema";
 import { createAppUserApiKey } from "@/lib/app-api-keys";
 import { createCorrelationId, writeAuditLog } from "@/lib/audit";
-import { provisionAppUserBilling } from "@/lib/billing/provision-app-user";
 import { createLivepeerPythonSdkToken } from "@/lib/livepeer-python-sdk-token";
+import { networkAgentExternalUserId } from "@/lib/network-agent-id";
 import { ensurePlatformDefaultApp } from "@/lib/platform-default-app";
 import { getClientSignerApiUrl } from "@/lib/signer-proxy";
 
@@ -55,11 +55,7 @@ const RATE_WINDOW_MS = 60_000;
 const CHALLENGE_LIMIT_PER_IP = 20;
 const CHALLENGE_LIMIT_PER_FINGERPRINT = 5;
 const REGISTER_LIMIT_PER_IP = 10;
-/**
- * Registrations per IP per day. Each registration creates an agent with its own
- * trial credit, so this bounds the trial credit one source can collect: the
- * per-minute limit alone still allows thousands a day.
- */
+/** Registrations per IP per day: the per-minute limit alone still allows thousands a day. */
 const REGISTER_DAILY_LIMIT_PER_IP = 3;
 const REGISTER_DAILY_WINDOW_MS = 24 * 60 * 60 * 1000;
 const REGISTER_LIMIT_PER_FINGERPRINT = 5;
@@ -208,7 +204,7 @@ export function publicKeyFingerprint(publicKey: string | Buffer): string {
 
 /** Stable app_users external subject for an agent public key. */
 export function agentExternalUserId(publicKey: string | Buffer): string {
-  return `agent:${publicKeyFingerprint(publicKey)}`;
+  return networkAgentExternalUserId(publicKeyFingerprint(publicKey));
 }
 
 function ed25519PublicKeyObject(raw: Buffer) {
@@ -393,7 +389,9 @@ async function writeRegisterConflictAudit(input: {
 
 /**
  * Prove possession of an Ed25519 key and mint a default-app network API key.
- * Does not create a platform `users` / Turnkey account.
+ * Does not create a platform `users` / Turnkey account, and grants no credit:
+ * the agent's billing customer is made when its key is first used, with no
+ * included allowance (owner-billing-config.ts).
  */
 export async function registerNetworkAgent(input: {
   publicKey: string;
@@ -491,8 +489,7 @@ export async function registerNetworkAgent(input: {
 
   const appUser = inserted[0];
 
-  // Mint the API key before billing so a mint failure only rolls back app_users
-  // and never leaves orphaned OpenMeter / end-user billing state.
+  // A mint failure rolls back app_users, so the agent can register again.
   let created: Awaited<ReturnType<typeof createAppUserApiKey>>;
   try {
     created = await createAppUserApiKey({
@@ -509,15 +506,6 @@ export async function registerNetworkAgent(input: {
       "Failed to mint API key for network agent",
       500,
     );
-  }
-
-  try {
-    await provisionAppUserBilling({
-      clientId: developerAppId,
-      externalUserId,
-    });
-  } catch (err) {
-    console.error("Network agent billing provision failed:", err);
   }
 
   await writeAuditLog({

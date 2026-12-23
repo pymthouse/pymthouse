@@ -16,7 +16,7 @@ type RegisterBody = {
 /**
  * Headless agent registration on the platform default app.
  * Proves Ed25519 key possession; returns a one-time composite API key.
- * Does not create a platform `users` / Turnkey account.
+ * Does not create a platform `users` / Turnkey account, and grants no credit.
  */
 export async function POST(request: NextRequest) {
   let body: RegisterBody;
@@ -59,7 +59,7 @@ export async function POST(request: NextRequest) {
         suffix: result.suffix,
         label: result.label,
         message:
-          "Store this API key securely. It will not be shown again. Use the full app_<24hex>_<secret> value as Authorization: Bearer <token> for the remote signer, or use sdkToken as --token with livepeer-python-sdk.",
+          "Store this API key securely. It will not be shown again. Use the full app_<24hex>_<secret> value as Authorization: Bearer <token> for the remote signer, or use sdkToken as --token with livepeer-python-sdk. The agent has no credit yet: signing answers 402 until PymtHouse support adds prepaid credit to externalUserId.",
         correlation_id: result.correlationId,
       },
       { status: 201 },

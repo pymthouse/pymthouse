@@ -1,5 +1,6 @@
 import { plans } from "@/db/schema";
 import { calendarMonthBoundsUtc } from "@/lib/billing-utils";
+import { isNetworkAgentExternalUserId } from "@/lib/network-agent-id";
 import {
   getHostedAdminClient,
   isHostedAdminClientAvailable,
@@ -154,6 +155,12 @@ export async function getPlanDiscountUsdMicros(input: {
       clientId: input.clientId,
       externalUserId: input.externalUserId,
     }));
+
+  // An agent has no included usage, even while its subscription is on a plan
+  // that includes some (one made before agents had their own allowance).
+  if (isNetworkAgentExternalUserId(identity.payerCustomerKey)) {
+    return zero;
+  }
 
   const subscription = await getPrimaryOpenMeterSubscriptionForAppUser({
     clientId: identity.publicClientId,
