@@ -43,6 +43,9 @@ railway_apply_signer_env() {
   if [[ -n "${SIGNER_ETH_ADDR:-}" ]]; then
     signer_args+=("SIGNER_ETH_ADDR=${SIGNER_ETH_ADDR}")
   fi
+  if [[ -n "${SIGNER_DEPOSIT_MULTIPLIER:-}" ]]; then
+    signer_args+=("SIGNER_DEPOSIT_MULTIPLIER=${SIGNER_DEPOSIT_MULTIPLIER}")
+  fi
 
   # shellcheck disable=SC2086
   railway_retry railway variable set "${signer_args[@]}" --service "$service" $pe_flags --skip-deploys >/dev/null
