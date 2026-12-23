@@ -5,7 +5,7 @@ import nodeTest from "node:test";
 import { eq } from "drizzle-orm";
 
 import { db } from "@/db/index";
-import { apiKeys, appUsers } from "@/db/schema";
+import { apiKeys, appUsers, developerApps } from "@/db/schema";
 import { auditNetworkAgents, parseAuditWindow, readOnlyFetch } from "@/lib/network-agent-audit";
 import { test } from "@/test-utils/db-guard";
 import { cleanupTestApp, seedDeveloperAppWithClient } from "@/test-utils/fixtures";
@@ -76,6 +76,11 @@ test("the audit counts agents, keys and credit, and changes nothing", async (t) 
     const noWindow = await auditNetworkAgents({ window: null, readBilling: async () => null });
     assert.equal(noWindow.totals.agentsToDisable, 0);
     assert.equal(noWindow.totals.keysToRevoke, 0);
+    assert.equal(noWindow.creditInClearinghouse, false);
+
+    await db.update(developerApps).set({ balanceAuthority: "m4" }).where(eq(developerApps.id, app.clientId));
+    const moved = await auditNetworkAgents({ window: null, readBilling: async () => null });
+    assert.equal(moved.creditInClearinghouse, true, "the report says OpenMeter credit is not what agents spend");
   });
   assert.deepEqual(await snapshot(), before);
 });

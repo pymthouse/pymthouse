@@ -29,6 +29,11 @@ export type AgentAuditRow = {
 };
 
 export type AgentAudit = {
+  /**
+   * Agents pay from the clearinghouse, so the OpenMeter credit in `rows` is not what they can spend and the
+   * credit totals do not say what they hold.
+   */
+  creditInClearinghouse: boolean;
   rows: AgentAuditRow[];
   totals: {
     agents: number;
@@ -64,6 +69,16 @@ async function loadAgents() {
         .orderBy(asc(appUsers.createdAt), asc(appUsers.externalUserId)),
     { accessMode: "read only" },
   );
+}
+
+/** Whether the platform default app, which agents belong to, has moved to the clearinghouse. */
+async function defaultAppOnClearinghouse(): Promise<boolean> {
+  const [app] = await db
+    .select({ authority: developerApps.balanceAuthority })
+    .from(developerApps)
+    .where(eq(developerApps.isPlatformDefault, 1))
+    .limit(1);
+  return app?.authority === "m4";
 }
 
 async function billingOf(externalUserId: string, read: ReadAgentBilling): Promise<AgentAuditRow["billing"]> {
@@ -110,7 +125,7 @@ export async function auditNetworkAgents(input: {
     totals.prepaidUsdMicros += row.billing.prepaidUsdMicros;
     if (row.billing.includedUsdMicros + row.billing.prepaidUsdMicros > 0n) totals.agentsWithCredit += 1;
   }
-  return { rows, totals };
+  return { creditInClearinghouse: await defaultAppOnClearinghouse(), rows, totals };
 }
 
 /** Parses `--registered-from` / `--registered-to` (ISO dates, UTC). Both or neither. */

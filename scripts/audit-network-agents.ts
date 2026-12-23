@@ -12,9 +12,10 @@
  *   npx tsx scripts/audit-network-agents.ts --json
  *
  * The window is in UTC and does not include its end. Included usage is the plan's full monthly amount, before
- * any use. Balances held in the clearinghouse are not read.
+ * any use. Balances held in the clearinghouse are not read. Once the platform default app has moved there, agents
+ * spend from it, and the report says that its credit figures do not cover them.
  *
- * Exits 1 when any agent's credit could not be read: the totals are then too low.
+ * Exits 1 when the credit figures are incomplete: an agent's credit could not be read, or the app has moved.
  */
 import "./load-env-first";
 
@@ -67,7 +68,7 @@ async function readBilling(externalUserId: string): Promise<AgentBilling | null>
   };
 }
 
-function printText({ rows, totals }: AgentAudit, hasWindow: boolean): void {
+function printText({ rows, totals, creditInClearinghouse }: AgentAudit, hasWindow: boolean): void {
   const usd = (micros: bigint) => `$${formatUsdMicrosForDisplay(micros.toString())}`;
   for (const row of rows) {
     const billing =
@@ -87,6 +88,9 @@ function printText({ rows, totals }: AgentAudit, hasWindow: boolean): void {
   console.log(`Included usage:          ${usd(totals.includedUsdMicros)} a month`);
   console.log(`Prepaid credit:          ${usd(totals.prepaidUsdMicros)}`);
   if (totals.billingUnknown > 0) console.log(`Credit could not be read: ${totals.billingUnknown}`);
+  if (creditInClearinghouse) {
+    console.log("\nThe platform default app is on the clearinghouse. Agents spend from there, and that credit is NOT counted above.");
+  }
   console.log("\nDry run: nothing was changed.");
 }
 
@@ -104,7 +108,7 @@ async function main(): Promise<void> {
   } else {
     printText(audit, window !== null);
   }
-  if (audit.totals.billingUnknown > 0) process.exitCode = 1;
+  if (audit.totals.billingUnknown > 0 || audit.creditInClearinghouse) process.exitCode = 1;
 }
 
 main()
