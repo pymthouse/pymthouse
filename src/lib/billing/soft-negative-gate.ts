@@ -30,6 +30,17 @@ export async function resolveSoftNegativeGate(input: {
       softNegativeUsdMicros: 0n,
     };
   }
+  // A network agent spends only prepaid credit. An unfunded agent is denied at
+  // the gate itself, whatever says it may overage: overage eligibility is
+  // assumed absent for agents (no paid plan), but the invariant is enforced
+  // here rather than trusted from the caller.
+  if (isNetworkAgentExternalUserId(input.externalUserId)) {
+    return {
+      allow: false,
+      unbilledDebtUsdMicros: 0n,
+      softNegativeUsdMicros: 0n,
+    };
+  }
   if (!input.allowsOverageInvoicing) {
     return {
       allow: false,
