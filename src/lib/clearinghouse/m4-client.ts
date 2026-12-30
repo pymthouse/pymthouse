@@ -3,7 +3,8 @@
  *
  * Every call runs as the clearinghouse admin (`M4_ADMIN_TOKEN`) against the
  * private listener (`M4_PRIVATE_URL`), through the named-tenant routes under
- * `/v1/clearinghouse/tenants/{tenant_id}` (livepeer_builder/http/clearinghouse.py).
+ * `/v1/clearinghouse/tenants/{tenant_id}` and the wallet report at `/v1/clearinghouse/wallet`
+ * (livepeer_builder/http/clearinghouse.py).
  *
  * Results are classified, never thrown, so the saga decides what to persist:
  * - applied:   2xx with the expected answer
@@ -58,6 +59,29 @@ export type M4Grant = {
   allocatedUnspentUsdMicros: bigint;
 };
 
+/** An amount as the clearinghouse states it: a decimal string in its own currency, never converted here. */
+export type M4Money = { amount: string; currency: string };
+
+/**
+ * The clearinghouse wallet as an admin watches it (builder-core `WalletReport`): the TicketBroker deposit
+ * and reserve the payment provider has confirmed, the total of unspent grants per currency, and whether
+ * the signer answers. Amounts stay as given: ETH to the wei, grants in their own currency.
+ */
+export type M4WalletReport = {
+  /** Empty when the provider follows no escrow account (its on-chain listener is off): not followed, never zero. */
+  escrow: Array<{
+    chainId: string;
+    contractAddress: string;
+    sender: string;
+    deposit: M4Money;
+    reserve: M4Money;
+    /** -1: the provider's first snapshot, from before the chain's first block. */
+    confirmedThroughBlock: number;
+  }>;
+  unspentGrants: Array<{ unspent: M4Money; grants: number }>;
+  signer: { ready: boolean; reason: string | null };
+};
+
 /** A tenant onboarded for an owner; its first admin key, when this call was the first. */
 export type M4OnboardedTenant = { tenantId: string; adminKey: string | null };
 
@@ -72,6 +96,7 @@ export type M4Port = {
   ): Promise<M4Result<M4Allocation>>;
   getActor(tenantId: string, actorId: string): Promise<M4Result<M4AllocationRead>>;
   getGrant(tenantId: string): Promise<M4Result<M4Grant>>;
+  getWalletReport(): Promise<M4Result<M4WalletReport>>;
   onboardTenant(name: string, ref: string): Promise<M4Result<M4OnboardedTenant>>;
   issueTenantAdminKey(tenantId: string, ref: string): Promise<M4Result<string>>;
 };
@@ -366,6 +391,81 @@ export async function getGrant(tenantId: string): Promise<M4Result<M4Grant>> {
   return { kind: "applied", value: grant };
 }
 
+function parseMoney(value: unknown): M4Money | null {
+  if (!value || typeof value !== "object") return null;
+  const v = value as Record<string, unknown>;
+  if (typeof v.amount !== "string" || typeof v.currency !== "string") return null;
+  return { amount: v.amount, currency: v.currency };
+}
+
+function parseEscrowAccount(value: unknown): M4WalletReport["escrow"][number] | null {
+  if (!value || typeof value !== "object") return null;
+  const v = value as Record<string, unknown>;
+  const deposit = parseMoney(v.deposit);
+  const reserve = parseMoney(v.reserve);
+  if (
+    typeof v.chain_id !== "string" ||
+    typeof v.contract_address !== "string" ||
+    typeof v.sender !== "string" ||
+    typeof v.confirmed_through_block !== "number" ||
+    !deposit ||
+    !reserve
+  ) {
+    return null;
+  }
+  return {
+    chainId: v.chain_id,
+    contractAddress: v.contract_address,
+    sender: v.sender,
+    deposit,
+    reserve,
+    confirmedThroughBlock: v.confirmed_through_block,
+  };
+}
+
+function parseUnspentGrants(value: unknown): M4WalletReport["unspentGrants"][number] | null {
+  if (!value || typeof value !== "object") return null;
+  const v = value as Record<string, unknown>;
+  const unspent = parseMoney(v.unspent);
+  if (!unspent || typeof v.grants !== "number") return null;
+  return { unspent, grants: v.grants };
+}
+
+/** Every item parsed, or null when the list or any item is unreadable: a report is shown whole or not at all. */
+function parseEach<T>(value: unknown, parse: (item: unknown) => T | null): T[] | null {
+  if (!Array.isArray(value)) return null;
+  const items = value.map(parse);
+  return items.every((item): item is T => item !== null) ? items : null;
+}
+
+function parseWalletReport(value: unknown): M4WalletReport | null {
+  if (!value || typeof value !== "object") return null;
+  const v = value as Record<string, unknown>;
+  const escrow = parseEach(v.escrow, parseEscrowAccount);
+  const unspentGrants = parseEach(v.unspent_grants, parseUnspentGrants);
+  const signer = v.signer as Record<string, unknown> | null | undefined;
+  if (!escrow || !unspentGrants || !signer || typeof signer.ready !== "boolean") return null;
+  return {
+    escrow,
+    unspentGrants,
+    signer: { ready: signer.ready, reason: typeof signer.reason === "string" ? signer.reason : null },
+  };
+}
+
+/**
+ * GET /v1/clearinghouse/wallet. The route exists only when the payment provider reports the escrow, so a
+ * clearinghouse without it answers 404: a permanent failure, which a caller shows as "no report".
+ */
+export async function getWalletReport(): Promise<M4Result<M4WalletReport>> {
+  const result = await send("GET", "/v1/clearinghouse/wallet");
+  if (!(result instanceof Response)) return result;
+  const report = parseWalletReport(await jsonAnswer(result));
+  if (!report) {
+    return { kind: "transient", detail: "M4 wallet report was unreadable" };
+  }
+  return { kind: "applied", value: report };
+}
+
 /**
  * POST /v1/clearinghouse/tenants: onboard a tenant with a $0 grant. The answer holds
  * the tenant's first admin key only the first time; a repeat of `ref` answers the
@@ -416,4 +516,12 @@ export async function issueTenantAdminKey(tenantId: string, ref: string): Promis
   }
 }
 
-export const m4Client: M4Port = { fundGrant, fundAllocation, getActor, getGrant, onboardTenant, issueTenantAdminKey };
+export const m4Client: M4Port = {
+  fundGrant,
+  fundAllocation,
+  getActor,
+  getGrant,
+  getWalletReport,
+  onboardTenant,
+  issueTenantAdminKey,
+};

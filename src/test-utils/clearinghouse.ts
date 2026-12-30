@@ -13,6 +13,7 @@ import type {
   M4OnboardedTenant,
   M4Port,
   M4Result,
+  M4WalletReport,
 } from "@/lib/clearinghouse/m4-client";
 import {
   ACTIVE_RECEIPT_STATES,
@@ -80,7 +81,14 @@ export function memoryReceiptStore(): ReceiptStore & { rows: Map<string, Prepaid
 }
 
 export type M4Call = {
-  op: "fundGrant" | "fundAllocation" | "getActor" | "getGrant" | "onboardTenant" | "issueTenantAdminKey";
+  op:
+    | "fundGrant"
+    | "fundAllocation"
+    | "getActor"
+    | "getGrant"
+    | "getWalletReport"
+    | "onboardTenant"
+    | "issueTenantAdminKey";
   tenantId: string;
   ref?: string;
   body?: string;
@@ -89,7 +97,8 @@ type Scripted<T> = M4Result<T> | (() => M4Result<T> | Promise<M4Result<T>>);
 
 /**
  * Fake M4. Script failures per op with `next`; defaults succeed. `getActor` answers `actor` with
- * `allowance` (null, unknown, until set); `getGrant` answers `grant`, or an unreadable grant until set.
+ * `allowance` (null, unknown, until set); `getGrant` answers `grant`, or an unreadable grant until set;
+ * `getWalletReport` answers a clearinghouse with no wallet route (404) until scripted.
  */
 export function fakeM4(actor: M4Allocation, options: { allowance?: M4Allowance | null; grant?: M4Grant } = {}) {
   const calls: M4Call[] = [];
@@ -100,6 +109,7 @@ export function fakeM4(actor: M4Allocation, options: { allowance?: M4Allowance |
     fundAllocation: [],
     getActor: [],
     getGrant: [],
+    getWalletReport: [],
     onboardTenant: [],
     issueTenantAdminKey: [],
   };
@@ -155,6 +165,10 @@ export function fakeM4(actor: M4Allocation, options: { allowance?: M4Allowance |
           ? { kind: "applied", value: options.grant }
           : { kind: "transient", detail: "M4 grant answer was unreadable" },
       );
+    },
+    getWalletReport() {
+      calls.push({ op: "getWalletReport", tenantId: "" });
+      return run<M4WalletReport>("getWalletReport", () => ({ kind: "permanent", status: 404, detail: "HTTP 404: Not Found" }));
     },
     onboardTenant(name, ref) {
       calls.push({ op: "onboardTenant", tenantId: "", ref, body: name });

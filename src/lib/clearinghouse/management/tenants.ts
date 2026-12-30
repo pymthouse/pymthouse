@@ -6,10 +6,12 @@
  * A tenant is always named by app and plane, never by a tenant id from a request. Who may see it is
  * decided by the caller, before any read here.
  */
-import { and, asc, desc, eq, ilike, or, sql } from "drizzle-orm";
+import { asc, desc, eq, ilike, or, sql } from "drizzle-orm";
 
 import { db } from "@/db/index";
 import { appBillingConfig, appClearinghouseTenants, developerApps, users } from "@/db/schema";
+import { pageNumber, positiveInt } from "@/lib/clearinghouse/management/paging";
+import { planeOf, type Plane } from "@/lib/clearinghouse/management/plane";
 
 export type ManagedTenant = {
   appId: string;
@@ -33,17 +35,11 @@ export const TENANT_LIST_MAX_PAGE_SIZE = 100;
 export type TenantListQuery = { q: string; page: number; pageSize: number };
 export type TenantListResult = { items: ManagedTenant[]; total: number; page: number; pageSize: number };
 
-function positiveInt(raw: string | null | undefined, fallback: number, max: number): number {
-  const parsed = Number.parseInt(raw ?? "", 10);
-  if (!Number.isFinite(parsed) || parsed < 1) return fallback;
-  return Math.min(parsed, max);
-}
-
 /** The list's query from URL parameters; anything unreadable falls back to the first page. */
 export function parseTenantListQuery(params: { q?: string | null; page?: string | null; pageSize?: string | null }): TenantListQuery {
   return {
     q: (params.q ?? "").trim().slice(0, 200),
-    page: positiveInt(params.page, 1, Number.MAX_SAFE_INTEGER),
+    page: pageNumber(params.page),
     pageSize: positiveInt(params.pageSize, TENANT_LIST_DEFAULT_PAGE_SIZE, TENANT_LIST_MAX_PAGE_SIZE),
   };
 }
@@ -128,10 +124,8 @@ export async function listManagedTenants(query: TenantListQuery): Promise<Tenant
   return { items: items.map(fromRow), total: counted?.total ?? 0, page: query.page, pageSize: query.pageSize };
 }
 
-/** The tenant of one plane of one app, or null when the app has none on that plane. */
-export async function findManagedTenant(appId: string, livemode: boolean): Promise<ManagedTenant | null> {
-  const [row] = await tenantRows()
-    .where(and(eq(appClearinghouseTenants.appId, appId), eq(appClearinghouseTenants.livemode, livemode)))
-    .limit(1);
-  return row ? fromRow(row) : null;
+/** The app's tenants by plane. A plane the app has no tenant on is absent. */
+export async function findAppTenants(appId: string): Promise<Partial<Record<Plane, ManagedTenant>>> {
+  const rows = await tenantRows().where(eq(appClearinghouseTenants.appId, appId));
+  return Object.fromEntries(rows.map((row) => [planeOf(row.livemode), fromRow(row)]));
 }
