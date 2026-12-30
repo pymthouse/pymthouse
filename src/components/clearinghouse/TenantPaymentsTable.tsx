@@ -71,11 +71,11 @@ export default function TenantPaymentsTable({ payments, livemode, operatorDetail
               <td className={TD_ID}>{payment.payerId}</td>
               <td className={TD}>
                 {PURPOSE_LABEL[payment.purpose] ?? payment.purpose}
-                {payment.livemode !== livemode ? (
+                {payment.livemode === livemode ? null : (
                   <span className={`${BADGE} ml-2 text-zinc-400`} title="Paid on the live plane; it funds this sandbox grant">
                     Live payment
                   </span>
-                ) : null}
+                )}
               </td>
               <td className={TD_MONEY}>{formatUsdMicrosDisplay(payment.amountUsdMicros)}</td>
               <td className={TD}>

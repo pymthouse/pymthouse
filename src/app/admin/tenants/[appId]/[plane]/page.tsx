@@ -18,6 +18,13 @@ import {
 } from "@/lib/clearinghouse/management/tenant-detail";
 import { readWalletCoverage } from "@/lib/clearinghouse/management/wallet-coverage";
 
+/** What the app bills on, in words, for the tenant detail header. */
+function billingPlaneLabel(isActivePlane: boolean | null): string {
+  if (isActivePlane === null) return "No billing configuration";
+  if (isActivePlane) return "This plane";
+  return "The other plane";
+}
+
 /** The operator's page for one plane of one app (the admin layout guards it). */
 export default async function AdminTenantPage({
   params,
@@ -75,7 +82,7 @@ export default async function AdminTenantPage({
         <div>
           <dt className="text-[12px] text-zinc-500">App bills on</dt>
           <dd className="text-zinc-300">
-            {tenant.isActivePlane === null ? "No billing configuration" : tenant.isActivePlane ? "This plane" : "The other plane"}
+            {billingPlaneLabel(tenant.isActivePlane)}
           </dd>
         </div>
       </dl>

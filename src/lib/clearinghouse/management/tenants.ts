@@ -46,7 +46,8 @@ export function parseTenantListQuery(params: { q?: string | null; page?: string 
 
 /** `%` and `_` in what was typed are matched as themselves. */
 function containsPattern(q: string): string {
-  return `%${q.replaceAll(/[\\%_]/g, (c) => `\\${c}`)}%`;
+  const escaped = q.replaceAll(/[\\%_]/g, (c) => `\\${c}`);
+  return `%${escaped}%`;
 }
 
 function searchFilter(q: string) {
