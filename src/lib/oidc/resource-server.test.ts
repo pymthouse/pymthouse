@@ -15,6 +15,8 @@ import { exportJWK, generateKeyPair, SignJWT, type JSONWebKeySet } from "jose";
 
 import { getIssuer } from "@/lib/oidc/issuer-urls";
 import {
+  readBearerToken,
+  resolvePublicAppId,
   verifyBearerCredential,
   verifyOpaqueOidcAccessToken,
   verifyResourceServerJwt,
@@ -341,4 +343,56 @@ test("a scope space list is normalized to commas", async () => {
 test("an unreadable token is invalid, not a crash", async () => {
   const outcome = await verifyResourceServerJwt("not-a-token");
   assert.equal(outcome.status, "invalid");
+});
+test("a token issued in the future is refused, however short its lifetime", async () => {
+  const key = await makeKey();
+  const nextYear = Math.floor(Date.now() / 1000) + 365 * 24 * 3600;
+  const token = await mintToken(key, { iat: nextYear, lifetime: 900 });
+  const outcome = await verifyResourceServerJwt(token, key.loader);
+  assert.equal(outcome.status, "invalid");
+  assert.match(outcome.status === "invalid" ? outcome.reason : "", /issued in the future/);
+});
+
+test("a header whose alg is not a string is invalid, not a crash", async () => {
+  const key = await makeKey();
+  const header = Buffer.from(JSON.stringify({ alg: { toString: null }, typ: "at+jwt" })).toString("base64url");
+  const outcome = await verifyResourceServerJwt(`${header}.e30.sig`, key.loader);
+  assert.equal(outcome.status, "invalid");
+});
+
+test("the bearer scheme is matched without case, and the token is left as sent", () => {
+  const read = (authorization: string) => readBearerToken({ headers: new Headers({ authorization }) });
+  assert.equal(read("Bearer AbC"), "AbC");
+  assert.equal(read("bearer AbC"), "AbC");
+  assert.equal(read("BEARER AbC"), "AbC");
+  assert.equal(read("Basic AbC"), null);
+});
+
+const validFor = (appId: string | null) =>
+  ({
+    status: "valid",
+    auth: { userId: null, endUserId: null, appId, sessionId: "jti", scopes: "users:write", tokenHash: "", source: "oidc" },
+  }) as const;
+
+test("an M2M client's token is the credential of its app's public client", async () => {
+  const outcome = await resolvePublicAppId(validFor("m2m_abc"), async (id) => {
+    assert.equal(id, "m2m_abc");
+    return { publicClientId: "app_abc" };
+  });
+  assert.equal(outcome.status === "valid" ? outcome.auth.appId : null, "app_abc");
+});
+
+test("a public client's token and an unlinked M2M client's keep their own id", async () => {
+  const never = async () => assert.fail("a public client is not looked up");
+  const publicClient = await resolvePublicAppId(validFor("app_abc"), never);
+  assert.equal(publicClient.status === "valid" ? publicClient.auth.appId : null, "app_abc");
+  const unlinked = await resolvePublicAppId(validFor("m2m_abc"), async () => null);
+  assert.equal(unlinked.status === "valid" ? unlinked.auth.appId : null, "m2m_abc");
+});
+
+test("an app lookup that cannot be read is unavailable, not a bad credential", async () => {
+  const outcome = await resolvePublicAppId(validFor("m2m_abc"), async () => {
+    throw new Error("database is down");
+  });
+  assert.equal(outcome.status, "unavailable");
 });

@@ -4,7 +4,7 @@ import { endUsers } from "@/db/schema";
 import { eq } from "drizzle-orm";
 import { v4 as uuidv4 } from "uuid";
 import { resolveAdminUser, type AdminResolution } from "@/lib/admin-auth";
-import { jsonServiceUnavailable } from "@/lib/api-guards";
+import { jsonServiceUnavailable, jsonUnauthorized } from "@/lib/api-guards";
 import {
   findOrCreateEndUser,
   verifyTurnkeySessionJwt,
@@ -109,7 +109,7 @@ function turnkeyRefusal(admin: AdminResolution): NextResponse {
   if (admin.status === "unavailable") {
     return jsonServiceUnavailable(admin.reason).response;
   }
-  return NextResponse.json({ error: "Invalid Turnkey session" }, { status: 401 });
+  return jsonUnauthorized("Invalid Turnkey session").response;
 }
 
 function getTurnkeySessionJwtFromRequest(request: NextRequest): string | null {

@@ -138,16 +138,17 @@ function headerRefusal(token: string): { status: "invalid"; reason: string } | n
   } catch {
     return { status: "invalid", reason: "the token's header is not readable" };
   }
+  // The header is untrusted JSON: `alg` and `typ` may be any type, not only a string.
+  const alg: unknown = header.alg;
   if (
-    !header.alg ||
-    !ALLOWED_ALGORITHMS.includes(header.alg as (typeof ALLOWED_ALGORITHMS)[number])
+    typeof alg !== "string" ||
+    !ALLOWED_ALGORITHMS.includes(alg as (typeof ALLOWED_ALGORITHMS)[number])
   ) {
     return {
       status: "invalid",
-      reason: `the token's algorithm ${header.alg ?? "(none)"} is not allowed`,
+      reason: `the token's algorithm ${typeof alg === "string" ? alg : "(none)"} is not allowed`,
     };
   }
-  // The header is untrusted JSON: `typ` may be any type, not only a string.
   const typ: unknown = header.typ;
   if (typeof typ !== "string" || !ACCESS_TOKEN_TYPES.has(typ.toLowerCase())) {
     return {
@@ -161,8 +162,13 @@ function headerRefusal(token: string): { status: "invalid"; reason: string } | n
 /**
  * The claim gates jose does not cover: a sender-constrained token is refused
  * (RFC 8705 / 9449, fail closed like builder-core), `exp`/`iat` must be
- * numbers, and the lifetime must stay under the cap.
+ * finite numbers, `iat` must not be in the future (jose checks no `iat`
+ * unless given a maximum age, so a token issued "next year" would otherwise
+ * pass the lifetime cap and stay usable until then), `exp` must follow `iat`,
+ * and the lifetime must stay under the cap.
  */
+const CLOCK_TOLERANCE_SECONDS = 30;
+
 function claimsRefusal(payload: jose.JWTPayload): { status: "invalid"; reason: string } | null {
   const claims = payload as Record<string, unknown>;
   if ("cnf" in claims) {
@@ -170,8 +176,19 @@ function claimsRefusal(payload: jose.JWTPayload): { status: "invalid"; reason: s
   }
   const exp = payload.exp;
   const iat = payload.iat;
-  if (typeof exp !== "number" || typeof iat !== "number") {
+  if (
+    typeof exp !== "number" ||
+    typeof iat !== "number" ||
+    !Number.isFinite(exp) ||
+    !Number.isFinite(iat)
+  ) {
     return { status: "invalid", reason: "the token's exp and iat must be numbers" };
+  }
+  if (iat > Date.now() / 1000 + CLOCK_TOLERANCE_SECONDS) {
+    return { status: "invalid", reason: "the token was issued in the future" };
+  }
+  if (exp <= iat) {
+    return { status: "invalid", reason: "the token expires before it was issued" };
   }
   const max = maxLifetimeSeconds();
   if (exp - iat > max) {
@@ -343,12 +360,47 @@ export async function verifyOpaqueOidcAccessToken(
   };
 }
 
+/** Looks up the app an M2M client belongs to; null when it is linked to none. */
+export type M2mAppResolver = (m2mClientId: string) => Promise<{ publicClientId: string } | null>;
+
+async function linkedM2mApp(m2mClientId: string): Promise<{ publicClientId: string } | null> {
+  const { resolveLinkedM2mApp } = await import("@/lib/oidc/mint-user-signer-token");
+  return resolveLinkedM2mApp(m2mClientId);
+}
+
+/**
+ * `auth.appId` is the app's public `app_…` client id, which is what route
+ * guards compare with the path. A `client_credentials` token carries the
+ * app's confidential `m2m_…` client id instead, so it is resolved to its
+ * public sibling here, as `authenticateAppClient` does for Basic auth. An
+ * M2M client linked to no app keeps its own id and matches no app path.
+ *
+ * `resolve` exists so tests can stand in for the database.
+ */
+export async function resolvePublicAppId(
+  outcome: ResourceServerOutcome,
+  resolve: M2mAppResolver = linkedM2mApp,
+): Promise<ResourceServerOutcome> {
+  if (outcome.status !== "valid" || !outcome.auth.appId?.startsWith("m2m_")) return outcome;
+  try {
+    const app = await resolve(outcome.auth.appId);
+    if (!app) return outcome;
+    return { ...outcome, auth: { ...outcome.auth, appId: app.publicClientId } };
+  } catch (error) {
+    return {
+      status: "unavailable",
+      reason: `the client's app could not be read: ${errorMessage(error)}`,
+    };
+  }
+}
+
 /** Read the bearer credential of a request, or null when there is none. */
 export function readBearerToken(
   request: Pick<Request, "headers">,
 ): string | null {
+  // RFC 9110 §11.1: the scheme name is case-insensitive; the token is left as sent.
   const authHeader = request.headers.get("authorization");
-  if (!authHeader?.startsWith("Bearer ")) return null;
+  if (!authHeader || !/^bearer /i.test(authHeader)) return null;
   return authHeader.slice(7).trim() || null;
 }
 
@@ -388,7 +440,7 @@ export async function verifyBearerCredential(
     };
   }
   if (token.split(".").length === 3) {
-    return verifyResourceServerJwt(token);
+    return resolvePublicAppId(await verifyResourceServerJwt(token));
   }
-  return verifyOpaqueOidcAccessToken(token);
+  return resolvePublicAppId(await verifyOpaqueOidcAccessToken(token));
 }
