@@ -393,8 +393,7 @@ def test_pymthouses_router_token_through_the_engines_jwt_verifier_gives_the_user
 
     import jwt as pyjwt
     from cryptography.hazmat.primitives.asymmetric import rsa
-    from livepeer_builder.adapters.jwt import JwksCache
-    from livepeer_builder.adapters.jwt_claims import JwtSettings
+    from livepeer_builder.adapters.jwt import JwksCache, JwtSettings
 
     issuer = "https://pymthouse.example.test/api/v1/oidc"
     private = rsa.generate_private_key(public_exponent=65537, key_size=2048)

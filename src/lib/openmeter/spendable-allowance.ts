@@ -1,5 +1,6 @@
 import { plans } from "@/db/schema";
 import { calendarMonthBoundsUtc } from "@/lib/billing-utils";
+import { isNetworkAgentExternalUserId } from "@/lib/network-agent-id";
 import {
   getHostedAdminClient,
   isHostedAdminClientAvailable,
@@ -154,6 +155,17 @@ export async function getPlanDiscountUsdMicros(input: {
       clientId: input.clientId,
       externalUserId: input.externalUserId,
     }));
+
+  // An agent has no included usage, even while its subscription is on a plan
+  // that includes some (one made before agents had their own allowance).
+  // Keyed on the payer customer key, which equals the bare `agent:<32 hex>`
+  // subject only because agents register on the platform default app, where
+  // the payer IS the agent subject. The zero is enforced in three places:
+  // resolveOwnerBilling (default plus forced after any override), this check,
+  // and resolveSoftNegativeGate.
+  if (isNetworkAgentExternalUserId(identity.payerCustomerKey)) {
+    return zero;
+  }
 
   const subscription = await getPrimaryOpenMeterSubscriptionForAppUser({
     clientId: identity.publicClientId,

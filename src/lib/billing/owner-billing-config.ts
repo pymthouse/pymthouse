@@ -5,6 +5,7 @@ import { db } from "@/db/index";
 import { ownerBillingConfig } from "@/db/schema";
 import { platformDefaultEndUserCap } from "@/lib/billing/platform-billing-defaults";
 import { resolvePlatformOwnerStarterIncludedUsdMicros } from "@/lib/billing/platform-owner-starter-default";
+import { isNetworkAgentExternalUserId } from "@/lib/network-agent-id";
 
 /**
  * Per-owner cost-rail overrides.
@@ -75,15 +76,31 @@ export function mergeOwnerBilling(
   };
 }
 
-/** Effective cost-rail settings for one owner. */
+/**
+ * Effective cost-rail settings for one owner. A network agent's included
+ * allowance is zero, whatever the platform default is.
+ */
 export async function resolveOwnerBilling(
   ownerUserId: string,
 ): Promise<ResolvedOwnerBilling> {
   const overrides = await getOwnerBillingOverrides(ownerUserId);
-  return mergeOwnerBilling(overrides, {
-    starterIncludedUsdMicros: await resolvePlatformOwnerStarterIncludedUsdMicros(),
+  const isAgent = isNetworkAgentExternalUserId(ownerUserId);
+  const merged = mergeOwnerBilling(overrides, {
+    // For an agent the included amount is forced to zero after the merge, so
+    // this default only matters on the signed-in path; skipping the platform
+    // read keeps an agent off the settings table.
+    starterIncludedUsdMicros: isAgent
+      ? "0"
+      : await resolvePlatformOwnerStarterIncludedUsdMicros(),
     endUserCap: platformDefaultEndUserCap(),
   });
+  // Enforced after the merge, not only as the default: an override row keyed by
+  // an agent id must not grant included credit. The row stays readable — only
+  // the included amount is forced to zero.
+  if (isAgent) {
+    return { ...merged, starterIncludedUsdMicros: "0" };
+  }
+  return merged;
 }
 
 /**

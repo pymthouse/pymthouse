@@ -390,6 +390,7 @@ async function softNegativeDecision(
         hasDefaultPaymentMethod,
         unbilledDebtUsdMicros: softGate.unbilledDebtUsdMicros,
         softNegativeUsdMicros: softGate.softNegativeUsdMicros,
+        externalUserId: lookupSubject,
       }),
     };
   } catch (err) {
