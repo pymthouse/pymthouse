@@ -133,7 +133,7 @@ export function parseAuditWindow(from: string | undefined, to: string | undefine
   if (from === undefined && to === undefined) return null;
   const parsed = { from: new Date(from ?? ""), to: new Date(to ?? "") };
   if (Number.isNaN(parsed.from.getTime()) || Number.isNaN(parsed.to.getTime())) {
-    throw new Error("--registered-from and --registered-to must both be ISO dates");
+    throw new TypeError("--registered-from and --registered-to must both be ISO dates");
   }
   if (parsed.from >= parsed.to) throw new Error("--registered-from must be before --registered-to");
   return parsed;
