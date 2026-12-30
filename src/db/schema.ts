@@ -390,6 +390,9 @@ export const clearinghousePrepaidReceipts = pgTable("clearinghouse_prepaid_recei
 }, (t) => [
   primaryKey({ columns: [t.livemode, t.stripeAccountId, t.paymentIntentId] }),
   index("ch_receipts_due").on(t.state, t.nextAttemptAt),
+  // Payment history (docs/design-management-ui.md §5.2): a tenant's receipts, and one payer's in one app.
+  index("ch_receipts_tenant_created").on(t.tenantId, t.createdAt),
+  index("ch_receipts_payer_created").on(t.clientId, t.payerId, t.createdAt),
 ]);
 
 // Provider-managed application users for the MVP runtime path.
@@ -958,6 +961,8 @@ export const platformPromoLedger = pgTable(
   (t) => [
     uniqueIndex("platform_promo_starter_once").on(t.payerId, t.livemode).where(sql`${t.kind} = 'starter'`),
     index("platform_promo_ledger_pending").on(t.createdAt).where(sql`${t.status} = 'pending'`),
+    // A builder's credits, newest first (docs/design-management-ui.md §5.3).
+    index("platform_promo_ledger_payer_created").on(t.payerId, t.createdAt),
   ],
 );
 

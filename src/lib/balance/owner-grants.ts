@@ -14,17 +14,15 @@ import { and, eq } from "drizzle-orm";
 import { db } from "@/db/index";
 import { appClearinghouseTenants, developerApps } from "@/db/schema";
 import type { OwnerGrantApp, OwnerGrantPlane, OwnerGrantRead } from "@/lib/balance/owner-grant-view";
-import { m4Client, type M4Port } from "@/lib/clearinghouse/m4-client";
+import { m4Client } from "@/lib/clearinghouse/m4-client";
+import { readTenantGrant, type ClearinghouseReadDeps } from "@/lib/clearinghouse/management/tenant-grant";
 
 /** One app's tenant on one plane. */
 export type AppTenantRef = { app: OwnerGrantApp; livemode: boolean; tenantId: string };
 
-export type OwnerGrantDeps = {
+export type OwnerGrantDeps = ClearinghouseReadDeps<"getGrant"> & {
   /** The tenants of the owner's apps. */
   tenants: (ownerId: string) => Promise<AppTenantRef[]>;
-  m4: Pick<M4Port, "getGrant">;
-  /** How long a page waits for one plane's grant before showing it as unavailable. */
-  deadlineMs: number;
 };
 
 export const defaultOwnerGrantDeps: OwnerGrantDeps = {
@@ -53,40 +51,15 @@ function planeOf(tenant: AppTenantRef): OwnerGrantPlane {
   return tenant.livemode ? "live" : "sandbox";
 }
 
-/** The grant read, or a transient failure once the deadline passes. */
-function getGrantWithin(tenantId: string, deps: OwnerGrantDeps): ReturnType<M4Port["getGrant"]> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const late = new Promise<Awaited<ReturnType<M4Port["getGrant"]>>>((resolve) => {
-    timer = setTimeout(
-      () => resolve({ kind: "transient", detail: `no answer within ${deps.deadlineMs}ms` }),
-      deps.deadlineMs,
-    );
-  });
-  return Promise.race([deps.m4.getGrant(tenantId), late]).finally(() => clearTimeout(timer));
-}
-
 async function readGrant(tenant: AppTenantRef, deps: OwnerGrantDeps): Promise<OwnerGrantRead> {
   const plane = planeOf(tenant);
   const app = tenant.app;
-  const read = await getGrantWithin(tenant.tenantId, deps);
-  if (read.kind !== "applied") {
+  const read = await readTenantGrant(tenant.tenantId, deps);
+  if (read.kind !== "ok") {
     console.warn("owner-grants: grant read failed", plane, read.detail);
     return { app, plane, kind: "unavailable" };
   }
-  const g = read.value;
-  return {
-    app,
-    plane,
-    kind: "ok",
-    grant: {
-      status: g.status,
-      heldUsdMicros: (g.allocatedUnspentUsdMicros + g.unallocatedUsdMicros).toString(),
-      paidInUsdMicros: g.totalUsdMicros.toString(),
-      spentUsdMicros: g.spentUsdMicros.toString(),
-      allottedUsdMicros: g.allocatedUnspentUsdMicros.toString(),
-      unallottedUsdMicros: g.unallocatedUsdMicros.toString(),
-    },
-  };
+  return { app, plane, kind: "ok", grant: read.grant };
 }
 
 /** Each of the owner's apps' grants, live first, then by app name; none without a tenant. */
