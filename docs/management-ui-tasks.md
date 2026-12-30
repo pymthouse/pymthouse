@@ -43,8 +43,9 @@ block); that change was reverted and is not part of this work.
 4. **707's audience cutoff is not flipped.** `BUILDER_API_RESOURCE` still defaults to the issuer
    and `RESOURCE_SERVER_ALLOW_ISSUER_AUD` is on. Choosing the identifier and the cutoff date is
    an operator decision.
-5. **Migration `0071_clearinghouse_history_indexes`** adds three indexes and changes no row. It
-   is on `feat/management-ui-reads` only. Another branch that adds a migration must take the
+5. **Migration `0072_clearinghouse_history_indexes`** adds three indexes and changes no row. It
+   is on `feat/management-ui-reads` only (renumbered from 0071 after PR #711's
+   `0071_stripe_connect_payments` merged). Another branch that adds a migration must take the
    next number and the next `drizzle/meta/_journal.json` index after it, or renumber this one.
 6. **The management pages need no new configuration.** They read through the existing
    `M4_PRIVATE_URL` and `M4_ADMIN_TOKEN`. The wallet coverage panel calls
