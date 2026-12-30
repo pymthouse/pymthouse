@@ -179,3 +179,79 @@ dbTest("setOwnerBillingOverrides clears fields with explicit null", async (t) =>
   const resolved = await resolveOwnerBilling(ownerId);
   assert.equal(resolved.hasOverride, false);
 });
+
+dbTest("an override cannot grant an agent included credit", async (t) => {
+  // The override row is keyed by ownerUserId, so an agent id needs a users row
+  // (the foreign key) but is still read as an agent subject.
+  const agentId = "agent:0123456789abcdef0123456789abcdef";
+  const adminId = await createTestUser({ role: "admin" });
+  const userIds = [agentId, adminId];
+
+  t.after(async () => {
+    await db
+      .delete(ownerBillingConfig)
+      .where(inArray(ownerBillingConfig.ownerUserId, userIds));
+    await db.delete(users).where(inArray(users.id, userIds));
+  });
+
+  await db.insert(users).values({
+    id: agentId,
+    email: `${agentId}@example.test`,
+    name: "Network agent",
+    oauthProvider: "bootstrap",
+    oauthSubject: agentId,
+  });
+
+  await setOwnerBillingOverrides({
+    ownerUserId: agentId,
+    starterIncludedUsdMicros: "15000000",
+    endUserCap: 50,
+    note: "would grant credit if the merge won",
+    updatedBy: adminId,
+  });
+
+  const resolved = await resolveOwnerBilling(agentId);
+  assert.equal(
+    resolved.starterIncludedUsdMicros,
+    "0",
+    "the agent zero wins over an override row",
+  );
+  assert.equal(
+    resolved.hasOverride,
+    true,
+    "the row is still an override; only the included amount is forced",
+  );
+  // The other merged fields still come through.
+  assert.equal(resolved.endUserCap, 50);
+  assert.equal(resolved.note, "would grant credit if the merge won");
+
+  const starterMicros = await resolveOwnerStarterIncludedUsdMicros(agentId);
+  assert.equal(starterMicros, "0");
+});
+
+dbTest("a signed-in account with an override still gets the override", async (t) => {
+  const ownerId = await createTestUser();
+  const adminId = await createTestUser({ role: "admin" });
+  const userIds = [ownerId, adminId];
+
+  t.after(async () => {
+    await db
+      .delete(ownerBillingConfig)
+      .where(inArray(ownerBillingConfig.ownerUserId, userIds));
+    await db.delete(users).where(inArray(users.id, userIds));
+  });
+
+  await setOwnerBillingOverrides({
+    ownerUserId: ownerId,
+    starterIncludedUsdMicros: "15000000",
+    updatedBy: adminId,
+  });
+
+  const resolved = await resolveOwnerBilling(ownerId);
+  assert.equal(
+    resolved.starterIncludedUsdMicros,
+    "15000000",
+    "the zero-allowance rule is for agents only",
+  );
+  assert.equal(resolved.hasOverride, true);
+});
