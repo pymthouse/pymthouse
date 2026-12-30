@@ -72,7 +72,7 @@ defineRouteMetadata("post", "/api/v1/network/register", {
   tags: [OPENAPI_TAGS.network],
   summary: "Register network agent",
   description:
-    "Prove Ed25519 key possession and mint a one-time composite API key on the platform default app. Does not create a dashboard/Turnkey `users` account.",
+    "Prove Ed25519 key possession and mint a one-time composite API key on the platform default app. Does not create a dashboard/Turnkey `users` account. Grants no credit: paid work is refused with 402 until the agent has prepaid credit.",
   request: {
     body: {
       content: {

@@ -7,6 +7,7 @@ import {
 } from "@/lib/billing/overage-limits";
 import type { BillingReason } from "@/lib/billing/billing-state";
 import { getUnbilledDebtUsdMicros } from "@/lib/billing/unbilled-debt";
+import { isNetworkAgentExternalUserId } from "@/lib/network-agent-id";
 import { getAppBillingConfig } from "@/lib/openmeter/billing-profiles";
 import { resolveOpenMeterMeterClientId } from "@/lib/openmeter/meter-client-id";
 import { getProviderApp } from "@/lib/provider-apps";
@@ -25,6 +26,17 @@ export async function resolveSoftNegativeGate(input: {
   if (input.spendableUsdMicros > 0n) {
     return {
       allow: true,
+      unbilledDebtUsdMicros: 0n,
+      softNegativeUsdMicros: 0n,
+    };
+  }
+  // A network agent spends only prepaid credit. An unfunded agent is denied at
+  // the gate itself, whatever says it may overage: overage eligibility is
+  // assumed absent for agents (no paid plan), but the invariant is enforced
+  // here rather than trusted from the caller.
+  if (isNetworkAgentExternalUserId(input.externalUserId)) {
+    return {
+      allow: false,
       unbilledDebtUsdMicros: 0n,
       softNegativeUsdMicros: 0n,
     };
@@ -108,8 +120,13 @@ export function softNegativeDenyReason(input: {
   softNegativeUsdMicros: bigint;
   /** When overage is closed: false → no card; otherwise plan/mode cannot overage. */
   hasDefaultPaymentMethod?: boolean | null;
+  /** The subject refused; a network agent is told how to get funded. */
+  externalUserId?: string;
 }): BillingReason {
   if (!input.allowsOverageInvoicing) {
+    if (isNetworkAgentExternalUserId(input.externalUserId ?? "")) {
+      return "agent_not_funded";
+    }
     return input.hasDefaultPaymentMethod === false
       ? "no_payment_method"
       : "overage_not_available";

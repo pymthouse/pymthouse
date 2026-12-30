@@ -42,6 +42,8 @@ export type BillingReason =
   | "overage_not_available"
   | "debt_ceiling_reached"
   | "billing_unavailable"
+  /** A network agent with no prepaid credit left: agents have no included credit. Never a billing state. */
+  | "agent_not_funded"
   /** The app's balance is in the clearinghouse: its work runs through the worker, never the old signer. */
   | "signing_moved";
 
@@ -55,6 +57,8 @@ export const BILLING_REASON_MESSAGE: Record<BillingReason, string> = {
   overage_not_available: "Add funds to continue",
   debt_ceiling_reached: "Overage limit reached while payment is collected",
   billing_unavailable: "Billing allowance could not be confirmed",
+  agent_not_funded:
+    "This agent has no credit: agents get no free credit. Ask PymtHouse support to add prepaid credit to the agent, or use an API key from a signed-in PymtHouse account",
   signing_moved: "Signing moved: run work through the worker with a router token",
 };
 
