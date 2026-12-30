@@ -63,8 +63,8 @@
   },
   "inferenceGateway": {
     "repo": "pymthouse/inference-gateway",
-    "ref": "ea26c71a3c6f168dbd513a2eca79d22bca0f167a",
-    "note": "NE-Build-Track/inference-gateway main (375fa58, after v0.3.0) with engine credentials (GATEWAY_AUTH=engine), callers who pay from their own allocation (GATEWAY_ALLOCATION_MODE=per_actor) and the engine's routes under a prefix (GATEWAY_ENGINE_ROUTES_PREFIX). The commit is the head of the branch pymthouse/per-actor-engine there."
+    "ref": "43cf91143231d49a2b230f67449fa94fbed684c7",
+    "note": "NE-Build-Track/inference-gateway main (375fa58, after v0.3.0) with engine credentials (GATEWAY_AUTH=engine), callers who pay from their own allocation (GATEWAY_ALLOCATION_MODE=per_actor) and the engine's routes under a prefix (GATEWAY_ENGINE_ROUTES_PREFIX), the engine's routes in the one published schema, and its engine dependency locked to builderCore.ref above (70a7bb1e): the two are installed together, so the gateway's lock must name the engine build deployed here. The commit is the head of the branch pymthouse/per-actor-engine there."
   },
   "builderDeployOrder": [
     "batteries",
