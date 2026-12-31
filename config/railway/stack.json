@@ -63,8 +63,8 @@
   },
   "inferenceGateway": {
     "repo": "pymthouse/inference-gateway",
-    "ref": "43cf91143231d49a2b230f67449fa94fbed684c7",
-    "note": "NE-Build-Track/inference-gateway main (375fa58, after v0.3.0) with engine credentials (GATEWAY_AUTH=engine), callers who pay from their own allocation (GATEWAY_ALLOCATION_MODE=per_actor) and the engine's routes under a prefix (GATEWAY_ENGINE_ROUTES_PREFIX), the engine's routes in the one published schema, and its engine dependency locked to builderCore.ref above (70a7bb1e): the two are installed together, so the gateway's lock must name the engine build deployed here. The commit is the head of the branch pymthouse/per-actor-engine there."
+    "ref": "08d0393366010d733b4b2768ab232c123ed7804a",
+    "note": "The head of the branch tasks/flintson-images-staging in pymthouse/inference-gateway, one commit past 43cf911 (the previous pin). 43cf911 carried the engine credentials (GATEWAY_AUTH=engine), callers who pay from their own allocation (GATEWAY_ALLOCATION_MODE=per_actor), the engine's routes under a prefix (GATEWAY_ENGINE_ROUTES_PREFIX), the engine's routes in the one published schema, and the engine dependency locked to builderCore.ref above (70a7bb1e), so this commit carries that pairing unchanged: its uv.lock still names livepeer-builder-core at 70a7bb1e, the build the clearinghouse and the worker deploy together. The commit adds POST /v1/images/generations, native routes only, charged per image to a runner that declares image_generations; nothing translates a picture into a chat message. Deployed to preview (router-test.pymthouse.com) as deployment 60fd429d. Not merged; the branch is not on NE-Build-Track/inference-gateway main."
   },
   "builderDeployOrder": [
     "batteries",
