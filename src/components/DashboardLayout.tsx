@@ -29,6 +29,7 @@ const APP_SUB_NAV_ITEMS: AppSubNavItem[] = [
   { id: "plans", label: "Billing Plans", href: "/plans" },
   { id: "payments", label: "Payments", href: "/payments" },
   { id: "usage", label: "Usage", href: "/usage" },
+  { id: "clearinghouse", label: "Clearinghouse", href: "/clearinghouse" },
 ];
 
 const API_REFERENCE_URL = "/api/v1/docs";
@@ -70,6 +71,13 @@ const allNavItems: NavItem[] = [
     label: "OIDC Clients",
     href: "/admin/oidc-clients",
     icon: "M8 11V7a4 4 0 118 0m-4 8v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2z",
+    roles: ["admin"],
+    group: "Admin",
+  },
+  {
+    label: "Clearinghouse",
+    href: "/admin/tenants",
+    icon: "M3 10h18M5 6h14a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2V8a2 2 0 012-2zm2 9h4",
     roles: ["admin"],
     group: "Admin",
   },

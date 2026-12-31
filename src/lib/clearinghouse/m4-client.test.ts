@@ -7,6 +7,7 @@ import {
   formatUsdMicros,
   getActor,
   getGrant,
+  getWalletReport,
   issueTenantAdminKey,
   onboardTenant,
 } from "@/lib/clearinghouse/m4-client";
@@ -253,4 +254,60 @@ test("an identifier that is not one path segment is refused without a request", 
 test("formats micros as a six-place USD decimal", () => {
   assert.equal(formatUsdMicros(20_000_000n), "20.000000");
   assert.equal(formatUsdMicros(1n), "0.000001");
+});
+
+test("getWalletReport reads the wallet as stated, converting nothing", async (t) => {
+  const seen = withM4(t, () =>
+    Response.json({
+      escrow: [
+        {
+          chain_id: "42161",
+          contract_address: "0xa8bB618B1520E284046F3dFc448851A1Ff26e41B",
+          sender: "0x0000000000000000000000000000000000000001",
+          deposit: { amount: "1.250000000000000001", currency: "ETH" },
+          reserve: { amount: "0.5", currency: "ETH" },
+          confirmed_through_block: 301,
+        },
+      ],
+      unspent_grants: [{ unspent: { amount: "412.75", currency: "USD" }, grants: 9 }],
+      signer: { ready: false, reason: "unavailable" },
+    }),
+  );
+  assert.deepEqual(await getWalletReport(), {
+    kind: "applied",
+    value: {
+      escrow: [
+        {
+          chainId: "42161",
+          contractAddress: "0xa8bB618B1520E284046F3dFc448851A1Ff26e41B",
+          sender: "0x0000000000000000000000000000000000000001",
+          deposit: { amount: "1.250000000000000001", currency: "ETH" },
+          reserve: { amount: "0.5", currency: "ETH" },
+          confirmedThroughBlock: 301,
+        },
+      ],
+      unspentGrants: [{ unspent: { amount: "412.75", currency: "USD" }, grants: 9 }],
+      signer: { ready: false, reason: "unavailable" },
+    },
+  });
+  assert.equal(seen[0].url.pathname, "/v1/clearinghouse/wallet");
+  assert.equal(seen[0].init.method, "GET");
+});
+
+test("getWalletReport keeps an escrow list the provider does not follow empty, and refuses a half-readable report", async (t) => {
+  let answer: unknown = { escrow: [], unspent_grants: [], signer: { ready: true, reason: null } };
+  withM4(t, () => Response.json(answer));
+  assert.deepEqual(await getWalletReport(), {
+    kind: "applied",
+    value: { escrow: [], unspentGrants: [], signer: { ready: true, reason: null } },
+  });
+  answer = { escrow: [{ chain_id: "42161" }], unspent_grants: [], signer: { ready: true } };
+  assert.equal((await getWalletReport()).kind, "transient");
+});
+
+test("getWalletReport is a permanent 404 where the clearinghouse has no wallet route", async (t) => {
+  withM4(t, () => Response.json({ error: "Not Found" }, { status: 404 }));
+  const read = await getWalletReport();
+  assert.equal(read.kind, "permanent");
+  assert.equal(read.kind === "permanent" && read.status, 404);
 });
