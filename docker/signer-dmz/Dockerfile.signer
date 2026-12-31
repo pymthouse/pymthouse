@@ -18,6 +18,7 @@ COPY --from=livepeer-src /usr/local/lib/ /usr/local/lib/
 COPY --from=livepeer-src /usr/local/cuda/targets/x86_64-linux/lib/libnppc.so* /usr/local/cuda/targets/x86_64-linux/lib/
 COPY --from=livepeer-src /usr/local/cuda/targets/x86_64-linux/lib/libnppig.so* /usr/local/cuda/targets/x86_64-linux/lib/
 COPY --from=livepeer-src /usr/local/cuda/targets/x86_64-linux/lib/libnppicc.so* /usr/local/cuda/targets/x86_64-linux/lib/
+COPY docker/signer-dmz/scripts/signer-limits.sh /opt/pymthouse/scripts/signer-limits.sh
 COPY docker/signer-dmz/livepeer-signer-entrypoint.sh /usr/local/bin/livepeer-signer-entrypoint
 
 ENV LD_LIBRARY_PATH=/usr/local/cuda/targets/x86_64-linux/lib:/usr/local/lib

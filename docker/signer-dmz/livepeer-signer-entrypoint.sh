@@ -8,6 +8,11 @@ if [ ! -f /data/.eth-password ]; then
 fi
 
 ARGS="-remoteSigner -network=$SIGNER_NETWORK -httpAddr=0.0.0.0:$SIGNER_PORT -cliAddr=0.0.0.0:4935 -ethUrl=$ETH_RPC_URL -ethPassword=/data/.eth-password -datadir=/data -v=99"
+# Largest ticket face value, as a share of the TicketBroker deposit (docs/signer-face-value-limit.md).
+# shellcheck source=scripts/signer-limits.sh
+. /opt/pymthouse/scripts/signer-limits.sh
+_limit_args="$(signer_limit_args)" || exit 1
+ARGS="$ARGS $_limit_args"
 if [ -n "${SIGNER_ETH_ADDR:-}" ]; then
   ARGS="$ARGS -ethAcctAddr=$SIGNER_ETH_ADDR"
 fi

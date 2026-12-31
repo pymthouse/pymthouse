@@ -21,6 +21,8 @@ services:
         value: https://arb1.arbitrum.io/rpc
       - key: SIGNER_ETH_ADDR
         sync: false # Set this in Render dashboard (optional)
+      - key: SIGNER_DEPOSIT_MULTIPLIER
+        sync: false # Optional: largest ticket face value = deposit / this (docs/signer-face-value-limit.md)
       - key: SIGNER_REMOTE_DISCOVERY
         value: 1
     disk:

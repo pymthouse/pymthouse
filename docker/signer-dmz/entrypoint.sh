@@ -132,6 +132,11 @@ if [ -z "${SIGNER_UPSTREAM:-}" ] && [ -x /usr/local/bin/livepeer ]; then
   # Raise max payment EV above go-livepeer default (20k gwei) so large BYOC/batch
   # fees can settle in fewer tickets without hitting -maxTotalEV before the 100-ticket cap.
   ARGS="$ARGS -maxTotalEV=${SIGNER_MAX_TOTAL_EV:-100000000000000}"
+  # Largest ticket face value, as a share of the TicketBroker deposit (docs/signer-face-value-limit.md).
+  # shellcheck source=scripts/signer-limits.sh
+  . /opt/pymthouse/scripts/signer-limits.sh
+  _limit_args="$(signer_limit_args)" || exit 1
+  ARGS="$ARGS $_limit_args"
   # Pinned CI binaries may predate -remoteSignerUsageIdentityMode (feat/remote-signing-identity).
   if /usr/local/bin/livepeer -help 2>&1 | grep -q 'remoteSignerUsageIdentityMode'; then
     ARGS="$ARGS -remoteSignerUsageIdentityMode=${REMOTE_SIGNER_USAGE_IDENTITY_MODE:-trusted_headers}"

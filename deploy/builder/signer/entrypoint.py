@@ -14,6 +14,9 @@ SIGNER_MAX_INPUT_TOKEN_PRICE and SIGNER_MAX_OUTPUT_TOKEN_PRICE (USD per million
 tokens) and SIGNER_MAX_TOKEN_PAYMENT (USD in one signed payment) are the ceilings
 of a token-priced payment. They are set together or not at all; without them the
 signer refuses every token payment.
+
+SIGNER_DEPOSIT_MULTIPLIER limits a ticket's face value to the TicketBroker deposit
+divided by it (docs/signer-face-value-limit.md). Unset, livepeer/node's default applies.
 """
 
 import json
@@ -29,6 +32,7 @@ HEX_TOKEN = re.compile(r"^[0-9a-f]{64}$")
 ACCOUNT = re.compile(r"^0x[0-9a-fA-F]{40}$")
 DECIMAL = re.compile(r"^[0-9]+$")
 USD = re.compile(r"^(0|[1-9][0-9]*)(\.[0-9]+)?$")
+DEPOSIT_MULTIPLIER = re.compile(r"^[1-9][0-9]{0,8}$")
 TOKEN_CEILINGS = (
     ("SIGNER_MAX_INPUT_TOKEN_PRICE", "MaxInputTokenPrice"),
     ("SIGNER_MAX_OUTPUT_TOKEN_PRICE", "MaxOutputTokenPrice"),
@@ -61,6 +65,17 @@ def token_ceiling_lines() -> list[str]:
             sys.exit(f"{name} must be a positive decimal USD amount")
         lines.append(f'{key} = "{value}"')
     return lines
+
+
+def deposit_multiplier_lines() -> list[str]:
+    """The face value limit, or none when unset. An unusable value stops the start: it must never mean no limit."""
+    value = os.environ.get("SIGNER_DEPOSIT_MULTIPLIER", "")
+    if not value:
+        print("SIGNER_DEPOSIT_MULTIPLIER is unset; livepeer/node's default ticket face value limit applies", flush=True)  # noqa: T201
+        return []
+    if DEPOSIT_MULTIPLIER.fullmatch(value) is None:
+        sys.exit("SIGNER_DEPOSIT_MULTIPLIER must be a whole number from 1 to 999999999")
+    return [f"DepositMultiplier = {value}"]
 
 
 def require_token(name: str) -> str:
@@ -184,6 +199,7 @@ def main() -> None:
     # a private address, which needs a destination grant (fc00::/7 covers its ULAs).
     discovery_url = os.environ.get("SIGNER_DISCOVERY_URL", "").strip()
     token_lines = token_ceiling_lines()
+    multiplier_lines = deposit_multiplier_lines()
     funding_token = os.environ.get("SIGNER_FUNDING_TOKEN", "").strip()
     funding_lines: list[str] = []
     if funding_token:
@@ -217,6 +233,7 @@ def main() -> None:
                 f'MaxFixedPrice = "{fixed}"',
                 f'MaxTicketEV = "{ticket_ev}"',
                 f'MaxBatchEV = "{batch_ev}"',
+                *multiplier_lines,
                 *token_lines,
                 'AuthWebhookFile = "/run/secrets/webhook-url"',
                 'AuthWebhookHeadersFile = "/run/secrets/webhook-headers"',
