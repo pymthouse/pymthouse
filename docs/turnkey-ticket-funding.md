@@ -4,8 +4,19 @@ When ETH lands in the signer wallet on Arbitrum, Turnkey sends `balances:finaliz
 webhooks to `POST /webhooks/turnkey-balance`. Pymthouse verifies the signature,
 checks the deposit against configured thresholds, and calls the livepeer/node
 signer `POST /ticketbroker/fund` to credit the Livepeer TicketBroker deposit.
-That route runs `fundDepositAndReserve` with the signer's own key and waits for
-the receipt. It is published only when the signer has `SIGNER_FUNDING_TOKEN`.
+That route runs `fundDepositAndReserve` from the signer's own account and waits
+for the receipt. It is published only when the signer has `SIGNER_FUNDING_TOKEN`.
+
+Turnkey signs the funding transaction, so the signer's Turnkey API user needs a
+policy that allows it, unless it is a root user. Without one, funding fails with
+a 502 from the signer and the webhook marks the event `failed`; the signer's log
+has Turnkey's reason.
+
+For TicketBroker on Arbitrum One, the policy condition is:
+
+```
+activity.kind == 'SIGN_TRANSACTION' && eth.tx.chain_id == 42161 && eth.tx.to == '0xa8bb618b1520e284046f3dfc448851a1ff26e41b' && eth.tx.data[0..10] == '0x511f4073'
+```
 
 Register the webhook:
 
@@ -134,5 +145,6 @@ later `decision: fund` / `funded successfully` line and confirm
 4. Send **≥ 0.002 ETH** to the signer address on Arbitrum One.
 5. Vercel logs: `[turnkey-balance] funded successfully`.
 6. DB: `SELECT * FROM turnkey_funding_events ORDER BY created_at DESC LIMIT 5;`
-7. On-chain: Arbiscan shows `fundDepositAndReserve` from the signer to TicketBroker.
-8. Signer admin: deposit increased via cli-status / signer dashboard.
+7. Turnkey: the activity log shows a `SIGN_TRANSACTION` activity for the deposit.
+8. On-chain: Arbiscan shows `fundDepositAndReserve` from the signer to TicketBroker.
+9. Signer admin: deposit increased via cli-status / signer dashboard.

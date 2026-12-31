@@ -10,7 +10,7 @@ copies of the `deploy/railway` stack in the builder-core deployments repository.
 | Railway service | Built from | Role | Public address (production; preview uses the `-test` names) |
 |---|---|---|---|
 | `batteries` | `batteries/` (clearinghouse-batteries v0.0.3) | Grants, allocations, the signer's authorize webhook and its Kafka | none |
-| `signer` | `signer/` (livepeer/node's token-pricing fork, `eliteprox/node` `2848483102dfb28907dcefcde3138f2cb1d5bad3` on v1.0.13) | Remote signer. Its key comes from the Turnkey wallet. | `signer.pymthouse.com` (port 8937) |
+| `signer` | `signer/` (livepeer/node's token-pricing fork, `eliteprox/node` `6fead6ac2dcbdf701610b5e44a39c2493620943c` on v1.0.13, and external-signer) | Remote signer. It signs with the Turnkey wallet account. | `signer.pymthouse.com` (port 8937) |
 | `discovery` | `discovery-aggregator/` | livepeer/node's `livepeer-discovery` aggregator (v1.0.13, `7fafb26`): merges its sources' inventories for the clearinghouse and the signer. | none |
 | `discovery-chain` | `discovery-chain/` | livepeer-onchain-discovery (`75a71b5`) over the Arbitrum AI service registry: the chain source the aggregator polls. | public Railway domain (no custom domain); the aggregator reads it there on port 8939 |
 | `clearinghouse` | builder-core, `LPB_ROLE=clearinghouse` | M4 clearinghouse: tenants, grants, allocations. Public listener on 8080, private admin listener on 8081. | `clearing.pymthouse.com` (8080), `clearing-admin.pymthouse.com` (8081, admin key required) |
@@ -52,7 +52,7 @@ Services refer to each other's variables, so each token is set once on `batterie
 | Service | Variables |
 |---|---|
 | `batteries` | `OPERATOR_TOKEN`, `ENGINE_TOKEN`, `WEBHOOK_TOKEN`, `KAFKA_READER_TOKEN`, `KAFKA_PRODUCER_TOKEN` (64 lowercase hex each), `PORT=8081` |
-| `signer` | `SIGNER_DISCOVERY_URL=http://discovery.railway.internal:8939` and `SIGNER_DISCOVERY_GRANTS=fc00::/7,10.0.0.0/8` (serves `GET /discover-orchestrators` for SDK clients), `BATTERIES_PRIVATE_HOST=batteries.railway.internal`, `WEBHOOK_TOKEN` and `KAFKA_PRODUCER_TOKEN` (references to `batteries`), `SIGNER_RPC_URL`, `TURNKEY_ORG_ID`, `TURNKEY_API_PUBLIC_KEY`, `TURNKEY_API_PRIVATE_KEY`, `TURNKEY_WALLET_NAME`, optional `TURNKEY_API_HOST` and `SIGNER_ETH_ADDR`, `PORT=8937`. Optional, all three or none: `SIGNER_MAX_INPUT_TOKEN_PRICE` and `SIGNER_MAX_OUTPUT_TOKEN_PRICE` (USD per million tokens) and `SIGNER_MAX_TOKEN_PAYMENT` (USD per signed payment), the ceilings of a token-priced payment; without them the signer refuses token payments |
+| `signer` | `SIGNER_DISCOVERY_URL=http://discovery.railway.internal:8939` and `SIGNER_DISCOVERY_GRANTS=fc00::/7,10.0.0.0/8` (serves `GET /discover-orchestrators` for SDK clients), `BATTERIES_PRIVATE_HOST=batteries.railway.internal`, `WEBHOOK_TOKEN` and `KAFKA_PRODUCER_TOKEN` (references to `batteries`), `SIGNER_RPC_URL`, `TURNKEY_ORG_ID`, `TURNKEY_API_PUBLIC_KEY`, `TURNKEY_API_PRIVATE_KEY`, `SIGNER_ETH_ADDR` (the wallet account to sign with, required with Turnkey), optional `TURNKEY_API_HOST` and `SIGNER_FUNDING_TOKEN`, `PORT=8937`. Optional, all three or none: `SIGNER_MAX_INPUT_TOKEN_PRICE` and `SIGNER_MAX_OUTPUT_TOKEN_PRICE` (USD per million tokens) and `SIGNER_MAX_TOKEN_PAYMENT` (USD per signed payment), the ceilings of a token-priced payment; without them the signer refuses token payments |
 | `discovery` | `LIVEPEER_DISCOVERY_NODES` (base URLs, comma-separated — the aggregator appends `/discovery` to each — the chain service's public URL and the public aggregates, e.g. `https://discovery-chain-<env>…up.railway.app,https://controlcenter-api.livepeer.live`), `PORT=8939` |
 | `discovery-chain` | `LIVEPEER_ONCHAIN_DISCOVERY_RPC_URL` (a provider URL, often carrying a key: a sealed variable), `PORT=8939`. The image sets `LIVEPEER_ONCHAIN_DISCOVERY_REFRESH_INTERVAL=30s` (probe cadence) and `LIVEPEER_ONCHAIN_DISCOVERY_DIRECTORY_INTERVAL=5m` (chain directory reload; the upstream default is 1h, which would hide a new registration for up to an hour) |
 
@@ -113,9 +113,18 @@ High and accepts an explicit effort. All profiles enable thinking except the exp
 |---|---|
 | `LPB_OPENAI_MODELS` | `model=app` pairs separated by commas, the model being the name the runner serves: `Qwen4-35B-A3B=blueclaw/chat/qwen4-35b-a3b` in both environments. Not a secret. `LPB_OPENAI_APP` (one app for every model) is the alternative; set one, not both |
 
-**Signer key.** The signer keeps PymtHouse's Turnkey automation.
-- At each start, `signer-turnkey-bootstrap` exports the wallet account into a keystore under
-  `/run/signer-key`, never the volume. The keystore is encrypted with a password made for that start.
+**Signer key.** With `TURNKEY_ORG_ID` set, the container runs two processes:
+[external-signer](https://github.com/livepeer/external-signer), which has the Turnkey credentials, and
+`livepeer-signer`, which asks it for signatures on `127.0.0.1:8550`.
+- At each start, external-signer exports the `SIGNER_ETH_ADDR` account into its own memory and signs
+  tickets with it. No keystore is written. Anyone who controls the container can still take the key.
+- TicketBroker funding transactions are signed inside Turnkey, so they appear in its activity log.
+- The account must already exist in the Turnkey organization. The image does not create wallets. Create
+  one in the Turnkey dashboard or with `docker/signer-dmz/turnkey-bootstrap`. `TURNKEY_WALLET_NAME` is
+  no longer read.
+- The Turnkey API user needs permission to export that account and to sign `fundDepositAndReserve`
+  transactions ([example policies](https://github.com/livepeer/external-signer/blob/main/docs/turnkey.md)).
+- If either process stops, the container exits and Railway restarts it.
 - Without `TURNKEY_ORG_ID`, the signer takes `SIGNER_ACCOUNT`, `SIGNER_KEYSTORE_JSON` and
   `SIGNER_KEYSTORE_PASSWORD` instead.
 - There is no default account or RPC URL.

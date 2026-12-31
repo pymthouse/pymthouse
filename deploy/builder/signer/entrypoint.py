@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Write the livepeer/node signer config and start livepeer-signer.
 
-The signing key comes from PymtHouse's Turnkey wallet when TURNKEY_ORG_ID is
-set: signer-turnkey-bootstrap exports the wallet account into a throwaway
-keystore under /run (never the volume), encrypted with a password made for
-this start. Without Turnkey, SIGNER_KEYSTORE_JSON and SIGNER_KEYSTORE_PASSWORD
-supply it. The account and RPC URL have no defaults.
+With TURNKEY_ORG_ID set, the signer signs through external-signer, which holds the
+key of the Turnkey wallet account SIGNER_ETH_ADDR in its own memory (sidecar.py).
+The key is never written to disk. Without Turnkey, SIGNER_ACCOUNT,
+SIGNER_KEYSTORE_JSON and SIGNER_KEYSTORE_PASSWORD supply a keystore instead. The
+account and RPC URL have no defaults.
 
 With SIGNER_DISCOVERY_URL set, the signer also answers GET /discover-orchestrators
 from that discovery service, for SDK clients that find runners through it.
@@ -19,11 +19,12 @@ signer refuses every token payment.
 import json
 import os
 import re
-import secrets as tokens
 import subprocess
 import sys
 from pathlib import Path
 from urllib.parse import urlparse
+
+import sidecar
 
 HEX_TOKEN = re.compile(r"^[0-9a-f]{64}$")
 ACCOUNT = re.compile(r"^0x[0-9a-fA-F]{40}$")
@@ -35,7 +36,8 @@ TOKEN_CEILINGS = (
     ("SIGNER_MAX_TOKEN_PAYMENT", "MaxTokenPayment"),
 )
 
-TURNKEY_DIR = Path("/run/signer-key")
+SIGNER_BINARY = "/usr/local/bin/livepeer-signer"
+SECRETS = Path("/run/secrets")
 DEFAULT_MAX_HOURLY_PRICE = "1000000"
 DEFAULT_MAX_FIXED_PRICE = "1000000"
 DEFAULT_MAX_BATCH_EV = "100000000000000"
@@ -88,42 +90,6 @@ def require(name: str) -> str:
     return value
 
 
-def turnkey_keystore() -> tuple[str, str, str]:
-    """Export the Turnkey wallet account into a throwaway keystore.
-
-    Returns (account, keystore JSON, password). SIGNER_ETH_ADDR picks the
-    account; without it the bootstrap uses the wallet's first account.
-    """
-    password = tokens.token_hex(32)
-    TURNKEY_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
-    env = {
-        **os.environ,
-        "SIGNER_ETH_KEYSTORE_PASSWORD": password,
-        "SIGNER_DATADIR": str(TURNKEY_DIR),
-        "SIGNER_ADDRESS_OUT": str(TURNKEY_DIR / "address"),
-    }
-    done = subprocess.run(["/usr/local/bin/signer-turnkey-bootstrap"], env=env, check=False)  # noqa: S603
-    if done.returncode != 0:
-        sys.exit("signer-turnkey-bootstrap failed")
-    account = (TURNKEY_DIR / "address").read_text(encoding="utf-8").strip()
-    files = sorted((TURNKEY_DIR / "keystore").glob("UTC--*"))
-    if len(files) != 1:
-        sys.exit(f"expected one Turnkey keystore, found {len(files)}")
-    keystore = files[0].read_text(encoding="utf-8").strip()
-    for leftover in (*files, TURNKEY_DIR / ".eth-password", TURNKEY_DIR / "address"):
-        leftover.unlink(missing_ok=True)
-    return account, keystore, password
-
-
-def env_keystore() -> tuple[str, str, str]:
-    """The keystore and password from SIGNER_KEYSTORE_JSON / SIGNER_KEYSTORE_PASSWORD."""
-    return (
-        require("SIGNER_ACCOUNT"),
-        os.environ.get("SIGNER_KEYSTORE_JSON", "").strip(),
-        os.environ.get("SIGNER_KEYSTORE_PASSWORD", ""),
-    )
-
-
 def write_secret(path: Path, contents: str) -> None:
     if contents.endswith("\n") or contents.endswith("\r"):
         sys.exit(f"{path.name} must not end with a newline")
@@ -131,13 +97,46 @@ def write_secret(path: Path, contents: str) -> None:
     os.chmod(path, 0o600)
 
 
+def account_from(name: str) -> str:
+    account = require(name)
+    if ACCOUNT.fullmatch(account) is None:
+        sys.exit(f"{name} must be an 0x Ethereum address")
+    return account
+
+
+def turnkey_key() -> tuple[str, list[str]]:
+    """The Turnkey wallet account and the settings that sign through external-signer."""
+    require("TURNKEY_API_PUBLIC_KEY")
+    require("TURNKEY_API_PRIVATE_KEY")
+    return account_from("SIGNER_ETH_ADDR"), [f'ExternalSigner = "{sidecar.URL}"']
+
+
+def keystore_key() -> tuple[str, list[str]]:
+    """The account of a keystore given in the environment, and the settings that open it."""
+    account = account_from("SIGNER_ACCOUNT")
+    keystore_text = os.environ.get("SIGNER_KEYSTORE_JSON", "").strip()
+    password = os.environ.get("SIGNER_KEYSTORE_PASSWORD", "")
+    try:
+        keystore = json.loads(keystore_text)
+    except json.JSONDecodeError:
+        sys.exit("the signer keystore is not valid JSON")
+    if str(keystore.get("address", "")).lower() != account.lower().removeprefix("0x"):
+        sys.exit("the keystore address does not match the signer account")
+    if not password or "\n" in password or "\r" in password:
+        sys.exit("the keystore password must be a single line")
+    write_secret(SECRETS / "keystore.json", keystore_text)
+    write_secret(SECRETS / "keystore-password", password)
+    return account, [
+        'KeystoreFile = "/run/secrets/keystore.json"',
+        'KeystorePasswordFile = "/run/secrets/keystore-password"',
+    ]
+
+
 def main() -> None:
     os.umask(0o077)
-    account, keystore_text, password = (
-        turnkey_keystore() if os.environ.get("TURNKEY_ORG_ID", "").strip() else env_keystore()
-    )
-    if ACCOUNT.fullmatch(account) is None:
-        sys.exit("the signer account must be an 0x Ethereum address")
+    SECRETS.mkdir(mode=0o700, exist_ok=True)
+    use_turnkey = bool(os.environ.get("TURNKEY_ORG_ID", "").strip())
+    account, key_lines = turnkey_key() if use_turnkey else keystore_key()
     rpc_url = http_url("SIGNER_RPC_URL", require("SIGNER_RPC_URL"))
     hourly = env_or("SIGNER_MAX_HOURLY_PRICE", DEFAULT_MAX_HOURLY_PRICE)
     fixed = env_or("SIGNER_MAX_FIXED_PRICE", DEFAULT_MAX_FIXED_PRICE)
@@ -158,26 +157,12 @@ def main() -> None:
     webhook = require_token("WEBHOOK_TOKEN")
     producer = require_token("KAFKA_PRODUCER_TOKEN")
 
-    try:
-        keystore = json.loads(keystore_text)
-    except json.JSONDecodeError:
-        sys.exit("the signer keystore is not valid JSON")
-    address = str(keystore.get("address", "")).lower()
-    if address != account.lower().removeprefix("0x"):
-        sys.exit("the keystore address does not match the signer account")
-    if not password or "\n" in password or "\r" in password:
-        sys.exit("the keystore password must be a single line")
-
-    secrets = Path("/run/secrets")
-    secrets.mkdir(mode=0o700, exist_ok=True)
     Path("/data/node").mkdir(parents=True, mode=0o700, exist_ok=True)
-    write_secret(secrets / "keystore.json", keystore_text)
-    write_secret(secrets / "keystore-password", password)
-    write_secret(secrets / "rpc-url", rpc_url)
-    write_secret(secrets / "webhook-url", f"http://{batteries_host}:8080/v1/signer/authorize")
-    write_secret(secrets / "webhook-headers", f"Livepeer-Clearinghouse-Token:{webhook}")
-    write_secret(secrets / "kafka-username", "producer")
-    write_secret(secrets / "kafka-password", producer)
+    write_secret(SECRETS / "rpc-url", rpc_url)
+    write_secret(SECRETS / "webhook-url", f"http://{batteries_host}:8080/v1/signer/authorize")
+    write_secret(SECRETS / "webhook-headers", f"Livepeer-Clearinghouse-Token:{webhook}")
+    write_secret(SECRETS / "kafka-username", "producer")
+    write_secret(SECRETS / "kafka-password", producer)
 
     # SDK clients find runners through the signer (GET /discover-orchestrators), so the
     # signer polls the same discovery service the clearinghouse reads. On Railway that is
@@ -189,7 +174,7 @@ def main() -> None:
     if funding_token:
         if "\n" in funding_token or "\r" in funding_token:
             sys.exit("SIGNER_FUNDING_TOKEN must be a single line")
-        write_secret(secrets / "funding-token", funding_token)
+        write_secret(SECRETS / "funding-token", funding_token)
         funding_lines = ['FundingTokenFile = "/run/secrets/funding-token"']
     discovery_lines: list[str] = []
     if discovery_url:
@@ -211,8 +196,7 @@ def main() -> None:
                 'Network = "arbitrum-one-mainnet"',
                 f'Account = "{account}"',
                 'RPCURLFile = "/run/secrets/rpc-url"',
-                'KeystoreFile = "/run/secrets/keystore.json"',
-                'KeystorePasswordFile = "/run/secrets/keystore-password"',
+                *key_lines,
                 f'MaxHourlyPrice = "{hourly}"',
                 f'MaxFixedPrice = "{fixed}"',
                 f'MaxTicketEV = "{ticket_ev}"',
@@ -242,7 +226,7 @@ def main() -> None:
     # The outbox path is absolute. Migrate that file, not the default
     # events.sqlite under the data dir. Pre-deploy has no volume, so this runs
     # in the start container before livepeer-signer opens the outbox.
-    migrate_config = secrets / "signer-migrate.toml"
+    migrate_config = SECRETS / "signer-migrate.toml"
     migrate_config.write_text(
         '[Kafka]\nOutboxDB = "/data/signer-events.sqlite"\n',
         encoding="utf-8",
@@ -251,26 +235,21 @@ def main() -> None:
     # The binary path is the image COPY destination. migrate_config is written above.
     migrated = subprocess.run(  # noqa: S603
         [
-            "/usr/local/bin/livepeer-signer",
+            SIGNER_BINARY,
             "migrate",
             "up",
             "--config",
             str(migrate_config),
         ],
+        env=sidecar.split_env(os.environ)[1],
         check=False,
     )
     if migrated.returncode != 0:
         sys.exit(migrated.returncode)
-    os.execv(  # noqa: S606
-        "/usr/local/bin/livepeer-signer",
-        [
-            "/usr/local/bin/livepeer-signer",
-            "--data-dir",
-            "/data/node",
-            "--config",
-            str(config_path),
-        ],
-    )
+    signer_command = [SIGNER_BINARY, "--data-dir", "/data/node", "--config", str(config_path)]
+    if use_turnkey:
+        sidecar.serve(account, signer_command)
+    os.execv(SIGNER_BINARY, signer_command)  # noqa: S606
 
 
 if __name__ == "__main__":
