@@ -56,20 +56,41 @@ async function resolveDeveloperAppFromPublicClient(
   return rows[0] ?? null;
 }
 
+type ResolveSubjectOptions = {
+  expectedPublicClientId?: string | null;
+  dbConn?: typeof db;
+};
+
 /**
  * Resolve a PymtHouse-issued user access JWT (`aud=issuer`) to developer app context
  * and stable external user id. Supports `sub` from app_users, end_users, or users.
  */
 export async function resolveSubjectAccessToken(
   subjectToken: string,
-  options?: {
-    expectedPublicClientId?: string | null;
-    dbConn?: typeof db;
-  },
+  options?: ResolveSubjectOptions,
+): Promise<ResolvedSubjectAccessToken> {
+  const payload = await verifyAccessToken(subjectToken);
+  if (!payload) {
+    throw new SubjectAccessTokenResolveError(
+      "invalid_grant",
+      "subject_token is not a valid access token for this issuer",
+      400,
+    );
+  }
+  return resolveSubjectFromPayload(payload, options);
+}
+
+/**
+ * The identity half of {@link resolveSubjectAccessToken}, for a payload the
+ * caller has already verified under its own audience policy (the resource
+ * server accepts the Builder resource audience as well as the issuer).
+ */
+export async function resolveSubjectFromPayload(
+  payload: Record<string, unknown>,
+  options?: ResolveSubjectOptions,
 ): Promise<ResolvedSubjectAccessToken> {
   const dbConn = options?.dbConn ?? db;
-  const payload = await verifyAccessToken(subjectToken);
-  if (!payload || typeof payload.sub !== "string" || !payload.sub.trim()) {
+  if (typeof payload.sub !== "string" || !payload.sub.trim()) {
     throw new SubjectAccessTokenResolveError(
       "invalid_grant",
       "subject_token is not a valid access token for this issuer",
@@ -77,8 +98,7 @@ export async function resolveSubjectAccessToken(
     );
   }
 
-  const rec = payload as Record<string, unknown>;
-  const publicClientId = readTokenClientId(rec);
+  const publicClientId = readTokenClientId(payload);
   if (!publicClientId) {
     throw new SubjectAccessTokenResolveError(
       "invalid_grant",
@@ -123,7 +143,7 @@ export async function resolveSubjectAccessToken(
   const appUser = appUserRows[0];
   if (appUser?.externalUserId) {
     return {
-      payload: rec,
+      payload,
       sub,
       publicClientId,
       developerAppId: appUser.developerAppId,
@@ -139,7 +159,7 @@ export async function resolveSubjectAccessToken(
   const endUser = endUserRows[0];
   if (endUser?.externalUserId) {
     return {
-      payload: rec,
+      payload,
       sub,
       publicClientId,
       developerAppId: developerApp.appId,
@@ -159,7 +179,7 @@ export async function resolveSubjectAccessToken(
     const externalUserId = `user:${sub}`;
     await findOrCreateAppEndUser(developerApp.appId, externalUserId);
     return {
-      payload: rec,
+      payload,
       sub,
       publicClientId,
       developerAppId: developerApp.appId,

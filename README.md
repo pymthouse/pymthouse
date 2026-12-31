@@ -220,7 +220,7 @@ Deleting an app removes its payment routes and keeps its receipts as payment his
 
 ### M4 connection
 
-All calls use the clearinghouse-admin named-tenant routes on the private listener: `M4_PRIVATE_URL` (bare http(s) origin) and `M4_ADMIN_TOKEN`. An app's tenant is registered with the worker that runs its owner's jobs (`src/lib/workers`). Today that is the platform worker, PymtHouse's builder-core work engine serving every owner's tenant: `ROUTER_ADMIN_URL` (its bare http(s) origin), `ROUTER_ADMIN_TOKEN` (its clearinghouse admin key) and `ROUTER_TOKEN_AUDIENCE` (its `LPB_JWT_AUDIENCE`). Without all three there is no platform worker.
+All calls use the clearinghouse-admin named-tenant routes on the private listener: `M4_PRIVATE_URL` (bare http(s) origin) and `M4_ADMIN_TOKEN`. An app's tenant is registered with the worker that runs its owner's jobs (`src/lib/workers`). Today that is the platform worker, PymtHouse's builder-core work engine, behind the inference gateway, serving every owner's tenant: `ROUTER_ADMIN_URL` (where it serves its engine's routes: its http(s) origin, with the `/v2` path once the worker is the [inference gateway](deploy/builder/README.md#the-worker-as-a-gateway-v1-and-v2-routes)), `ROUTER_ADMIN_TOKEN` (its clearinghouse admin key) and `ROUTER_TOKEN_AUDIENCE` (its `LPB_JWT_AUDIENCE`). Without all three there is no platform worker.
 
 #### Router tokens
 

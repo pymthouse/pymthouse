@@ -1,8 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 
+import { bearerCredentialFailure } from "@/lib/api-guards";
 import {
-  authenticateEndUser,
+  authenticateEndUserOutcome,
   endUserSubjectOverrideError,
+  type EndUserAuth,
 } from "@/lib/auth/end-user";
 import { parseUsageRequestDateRange } from "@/lib/billing-utils";
 import { listEndUserSignedTicketSessions } from "@/lib/openmeter/signed-ticket-events";
@@ -22,7 +24,7 @@ async function requireEndUserAuth(
   publicClientId: string | undefined,
   resourceLabel: string,
 ): Promise<
-  | { auth: NonNullable<Awaited<ReturnType<typeof authenticateEndUser>>> }
+  | { auth: EndUserAuth }
   | { response: Response }
 > {
   const override = endUserSubjectOverrideError(
@@ -33,15 +35,15 @@ async function requireEndUserAuth(
     return { response: override };
   }
 
-  const auth = await authenticateEndUser(request, {
+  const outcome = await authenticateEndUserOutcome(request, {
     expectedPublicClientId: publicClientId,
   });
-  if (!auth) {
-    return {
-      response: NextResponse.json({ error: "Unauthorized" }, { status: 401 }),
-    };
+  if (outcome?.status !== "valid") {
+    // 401 with the RFC 6750 challenge for a missing or bad credential, 503
+    // when it could not be verified.
+    return { response: bearerCredentialFailure(outcome).response };
   }
-  return { auth };
+  return { auth: outcome.auth };
 }
 
 /** End-user usage aggregates for path-scoped `/apps/{clientId}/me/usage`. */

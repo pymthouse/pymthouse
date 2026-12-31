@@ -3,7 +3,10 @@
  * points at OpenMeter (builder-core docs/contracts/engine.md#job-events).
  *
  * - `livepeer.job.delivered`, once per job that succeeded, with the job's measured usage under `$.usage`
- *   when it was reported by then: `input_tokens` and `output_tokens` for a token-priced job (D88).
+ *   when it was reported by then: `input_tokens` and `output_tokens`. The engine meters them for a
+ *   token-priced job (D88, the worker's V2 routes). The inference gateway reports what it measured for
+ *   a job on its own routes (V1), which is priced by the second: there the counts describe the job
+ *   and its cost event bills it. The `app` dimension tells the two apart.
  * - `livepeer.job.cost`, when the job's cost is observed, then once per correction with only the
  *   difference, so a SUM over a job's cost events is its cost.
  *

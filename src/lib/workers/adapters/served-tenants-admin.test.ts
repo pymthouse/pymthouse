@@ -3,7 +3,7 @@ import test from "node:test";
 
 import { servedTenantsAdmin } from "@/lib/workers/adapters/served-tenants-admin";
 
-const worker = servedTenantsAdmin({ origin: "http://worker.invalid", token: "worker-admin" });
+const worker = servedTenantsAdmin({ base: "http://worker.invalid", token: "worker-admin" });
 
 function withWorker(t: test.TestContext, respond: (url: URL, init: RequestInit) => Response | Promise<Response>) {
   const seen: Array<{ url: URL; init: RequestInit }> = [];

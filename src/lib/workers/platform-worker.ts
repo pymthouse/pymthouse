@@ -2,7 +2,9 @@
  * The platform worker: PymtHouse's own work engine, serving every app's tenant, where
  * an app's jobs run unless its owner runs their own worker. Configured by environment:
  *
- * - ROUTER_ADMIN_URL: the worker's http(s) origin, without credentials;
+ * - ROUTER_ADMIN_URL: where the worker serves its engine's routes: its http(s) origin, with the
+ *   path they sit under when the worker is a gateway that serves them under a prefix
+ *   (`https://router.pymthouse.com/v2`); no credentials, query or fragment;
  * - ROUTER_ADMIN_TOKEN: its admin API key (`lpb bootstrap-admin` on the worker);
  * - ROUTER_TOKEN_AUDIENCE: its LPB_JWT_AUDIENCE, the `aud` of the tokens it accepts.
  *
@@ -18,8 +20,18 @@ export function platformWorker(): Worker | null {
   const audience = process.env.ROUTER_TOKEN_AUDIENCE?.trim();
   if (!url || !token || !audience) return null;
   const parsed = new URL(url);
-  if (!["http:", "https:"].includes(parsed.protocol) || parsed.username || parsed.password) {
-    throw new Error("ROUTER_ADMIN_URL must be an http(s) origin without credentials");
+  if (
+    !["http:", "https:"].includes(parsed.protocol) ||
+    parsed.username ||
+    parsed.password ||
+    parsed.search ||
+    parsed.hash
+  ) {
+    throw new Error("ROUTER_ADMIN_URL must be an http(s) URL without credentials, query or fragment");
   }
-  return { kind: "platform", audience, admin: servedTenantsAdmin({ origin: parsed.origin, token }) };
+  // Strip trailing slashes without a regex: the pattern `/\/+$/` trips the ReDoS rule.
+  let path = parsed.pathname;
+  while (path.endsWith("/")) path = path.slice(0, -1);
+  const base = parsed.origin + path;
+  return { kind: "platform", audience, admin: servedTenantsAdmin({ base, token }) };
 }

@@ -35,3 +35,20 @@ This repository runs security checks in CI, including CodeQL, Snyk, and secret
 scanning. Findings may appear under the repository
 [Security](https://github.com/pymthouse/pymthouse/security) tab when uploaded as
 code scanning results.
+
+## API credential verification (resource server)
+
+The Builder, billing and end-user API surfaces are one OAuth 2.0 resource
+server: every bearer credential is verified in a single module,
+[`src/lib/oidc/resource-server.ts`](src/lib/oidc/resource-server.ts), and no
+route verifies a token itself (enforced by
+[`src/test/resource-server-structure.test.ts`](src/test/resource-server-structure.test.ts)).
+
+JWT access tokens must be RFC 9068 (`typ: at+jwt`, RS256 against the issuer's
+JWKS, required `exp`/`iat`/`jti`, issuer-checked audience); an ID token is not
+an API credential, a sender-constrained (`cnf`) token is refused, and a token
+longer than `RESOURCE_SERVER_MAX_TOKEN_LIFETIME_S` (default 3600s) is refused.
+A bad credential answers 401 with `WWW-Authenticate: Bearer`; an unreachable
+key source answers 503, never 401. See
+[docs/adr-resource-server.md](docs/adr-resource-server.md) for the audience
+migration window and the decisions behind the rules.

@@ -68,6 +68,28 @@ M2M secret rotation remains at `POST /api/v1/apps/{clientId}/credentials` (provi
 | `m2m_…` | Confidential M2M sibling | `client_credentials` only — Builder API / machine tokens |
 | `web_…` | Confidential web RP sibling | `authorization_code` + secret + redirects — portal SSO (e.g. Kong Dev Portal); **not** `client_credentials` |
 
+### Bearer JWT rules on these surfaces
+
+Every JWT presented as a Bearer credential to the Builder, billing and end-user
+surfaces is verified by one resource server
+([`src/lib/oidc/resource-server.ts`](../src/lib/oidc/resource-server.ts),
+[ADR](adr-resource-server.md)):
+
+- Only RFC 9068 access tokens pass: `typ: at+jwt` is required. An ID token
+  (`typ: JWT`) or any other token type is rejected with 401, even when its
+  `iss`/`aud` would otherwise match.
+- RS256 only, verified against this issuer's published JWKS; `iss` and `aud`
+  are checked, and `exp`, `iat` and `jti` are required claims.
+- A sender-constrained token (`cnf`) is refused; a token whose lifetime exceeds
+  `RESOURCE_SERVER_MAX_TOKEN_LIFETIME_S` (default 3600s) is refused.
+- A 401 carries `WWW-Authenticate: Bearer` (RFC 6750 §3.1). When the key
+  source cannot be read the answer is 503, never 401.
+
+During the audience migration window an issuer-audience token is accepted on
+these surfaces; after the cutoff only a token minted for the Builder/payments
+resource (`BUILDER_API_RESOURCE`, RFC 8707 `resource`) is. See the ADR's
+decision log.
+
 Headless **agent network registration** (`GET/POST /api/v1/network/register*`) mints the same presented `app_<24hex>_<secret>` on the platform default app via Ed25519 challenge — it is **not** an M2M client and **not** a platform developer / Turnkey `users` account. See [Onboarding → Agent network registration](onboarding.md#agent-network-registration-headless).
 
 ### Client shapes (siblings under one developer app)

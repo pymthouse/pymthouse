@@ -6,10 +6,10 @@ const skipDb = !(
 );
 
 test(
-  "authenticateRequestAsync still accepts pmth bearer tokens",
+  "authenticateRequestOutcome accepts pmth bearer tokens",
   { skip: skipDb },
   async () => {
-    const { createSession, authenticateRequestAsync } = await import("./auth");
+    const { createSession, authenticateRequestOutcome } = await import("./auth");
     const { token } = await createSession({
       scopes: "sign:job",
       expiresInDays: 1,
@@ -21,9 +21,10 @@ test(
       }),
     } as any;
 
-    const auth = await authenticateRequestAsync(request);
-    assert.ok(auth);
-    assert.equal(auth.scopes, "sign:job");
-    assert.equal(auth.source, "session");
+    const outcome = await authenticateRequestOutcome(request);
+    assert.equal(outcome?.status, "valid");
+    if (outcome?.status !== "valid") return;
+    assert.equal(outcome.auth.scopes, "sign:job");
+    assert.equal(outcome.auth.source, "session");
   },
 );

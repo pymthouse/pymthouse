@@ -2,12 +2,17 @@ import assert from "node:assert/strict";
 import { NextRequest } from "next/server";
 import * as jose from "jose";
 
-import { getAdminUser } from "@/lib/admin-auth";
+import { resolveAdminUser } from "@/lib/admin-auth";
 import { createSession } from "@/lib/auth";
 import { getCanonicalIssuer } from "@/lib/oidc/issuer-urls";
 import { ACCESS_TOKEN_JWT_TYP, ensureSigningKey } from "@/lib/oidc/jwks";
 import { test } from "@/test-utils/db-guard";
 import { createTestUserWithCleanup } from "@/test-utils/fixtures";
+
+async function adminFor(request: NextRequest) {
+  const resolution = await resolveAdminUser(request);
+  return resolution.status === "admin" ? resolution.user : null;
+}
 
 function bearerRequest(token: string): NextRequest {
   return new NextRequest("http://localhost/api/v1/admin/billing/platform", {
@@ -43,7 +48,7 @@ async function signOidcAccessToken(claims: {
     .sign(key.privateKey);
 }
 
-test("getAdminUser accepts pmth bearer with admin scope and DB admin role", async (t) => {
+test("resolveAdminUser accepts pmth bearer with admin scope and DB admin role", async (t) => {
   const adminId = await createTestUserWithCleanup(t, { role: "admin" });
   const { token } = await createSession({
     userId: adminId,
@@ -51,12 +56,12 @@ test("getAdminUser accepts pmth bearer with admin scope and DB admin role", asyn
     expiresInDays: 1,
   });
 
-  const admin = await getAdminUser(bearerRequest(token));
+  const admin = await adminFor(bearerRequest(token));
   assert.equal(admin?.id, adminId);
   assert.equal(admin?.role, "admin");
 });
 
-test("getAdminUser rejects OIDC admin JWT when the user is not a DB admin", async (t) => {
+test("resolveAdminUser rejects OIDC admin JWT when the user is not a DB admin", async (t) => {
   const developerId = await createTestUserWithCleanup(t, { role: "developer" });
   const jwt = await signOidcAccessToken({
     sub: developerId,
@@ -64,11 +69,11 @@ test("getAdminUser rejects OIDC admin JWT when the user is not a DB admin", asyn
     client_id: "web_customer_service",
   });
 
-  const admin = await getAdminUser(bearerRequest(jwt));
+  const admin = await adminFor(bearerRequest(jwt));
   assert.equal(admin, null);
 });
 
-test("getAdminUser accepts OIDC admin JWT for a DB admin (CS BFF)", async (t) => {
+test("resolveAdminUser accepts OIDC admin JWT for a DB admin (CS BFF)", async (t) => {
   const adminId = await createTestUserWithCleanup(t, { role: "admin" });
   const jwt = await signOidcAccessToken({
     sub: adminId,
@@ -76,11 +81,11 @@ test("getAdminUser accepts OIDC admin JWT for a DB admin (CS BFF)", async (t) =>
     client_id: "web_customer_service",
   });
 
-  const admin = await getAdminUser(bearerRequest(jwt));
+  const admin = await adminFor(bearerRequest(jwt));
   assert.equal(admin?.id, adminId);
 });
 
-test("getAdminUser rejects OIDC admin JWT from a non-CS client", async (t) => {
+test("resolveAdminUser rejects OIDC admin JWT from a non-CS client", async (t) => {
   const adminId = await createTestUserWithCleanup(t, { role: "admin" });
   const jwt = await signOidcAccessToken({
     sub: adminId,
@@ -88,22 +93,22 @@ test("getAdminUser rejects OIDC admin JWT from a non-CS client", async (t) => {
     client_id: "web_developer_app",
   });
 
-  const admin = await getAdminUser(bearerRequest(jwt));
+  const admin = await adminFor(bearerRequest(jwt));
   assert.equal(admin, null);
 });
 
-test("getAdminUser rejects OIDC admin JWT with no client_id", async (t) => {
+test("resolveAdminUser rejects OIDC admin JWT with no client_id", async (t) => {
   const adminId = await createTestUserWithCleanup(t, { role: "admin" });
   const jwt = await signOidcAccessToken({
     sub: adminId,
     scope: "openid profile admin",
   });
 
-  const admin = await getAdminUser(bearerRequest(jwt));
+  const admin = await adminFor(bearerRequest(jwt));
   assert.equal(admin, null);
 });
 
-test("getAdminUser accepts OIDC admin JWT for CS_OIDC_CLIENT_ID override", async (t) => {
+test("resolveAdminUser accepts OIDC admin JWT for CS_OIDC_CLIENT_ID override", async (t) => {
   const previous = process.env.CS_OIDC_CLIENT_ID;
   t.after(() => {
     if (previous === undefined) delete process.env.CS_OIDC_CLIENT_ID;
@@ -118,6 +123,6 @@ test("getAdminUser accepts OIDC admin JWT for CS_OIDC_CLIENT_ID override", async
     client_id: "web_already_provisioned",
   });
 
-  const admin = await getAdminUser(bearerRequest(jwt));
+  const admin = await adminFor(bearerRequest(jwt));
   assert.equal(admin?.id, adminId);
 });

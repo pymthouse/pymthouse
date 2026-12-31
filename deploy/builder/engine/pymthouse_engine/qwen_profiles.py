@@ -2,6 +2,7 @@
 
 import json
 import logging
+from collections.abc import Iterable
 
 from fastapi import FastAPI
 from livepeer_builder import EngineSettings
@@ -31,18 +32,28 @@ def with_qwen_profiles(settings: EngineSettings) -> EngineSettings:
 
 
 def extend_qwen_profiles(app: FastAPI, engine: EngineApi) -> None:
+    """For the engine's own app, which serves its OpenAI routes at the root."""
     apps = getattr(engine, "openai_apps", None)
     if apps is not None and _MODEL in apps.models:
         app.add_middleware(QwenProfiles)
 
 
+def add_qwen_profiles(app: FastAPI, models: Iterable[str], prefixes: Iterable[str]) -> None:
+    """For an app that serves OpenAI routes under each of ``prefixes`` ("" is the root), when one of the
+    ``models`` it serves is the Qwen model."""
+    if _MODEL in models:
+        app.add_middleware(QwenProfiles, prefixes=tuple(prefixes))
+
+
 class QwenProfiles:
-    def __init__(self, app: ASGIApp) -> None:
+    def __init__(self, app: ASGIApp, *, prefixes: tuple[str, ...] = ("",)) -> None:
         self.app = app
+        self.chat = frozenset(prefix + _CHAT for prefix in prefixes)
+        self.paths = self.chat | {prefix + _COMPLETIONS for prefix in prefixes}
         self.limited = RequestSizeLimit(self.rewrite, max_bytes=DEFAULT_MAX_REQUEST_BYTES)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] == "http" and scope["method"] == "POST" and scope["path"] in (_CHAT, _COMPLETIONS):
+        if scope["type"] == "http" and scope["method"] == "POST" and scope["path"] in self.paths:
             await self.limited(scope, receive, send)
         else:
             await self.app(scope, receive, send)
@@ -65,7 +76,7 @@ class QwenProfiles:
         if isinstance(model, str) and (model in _ALIASES or model == _MODEL):
             payload["model"] = _MODEL
             options = payload.get("chat_template_kwargs", {})
-            if scope["path"] == _CHAT and isinstance(options, dict):
+            if scope["path"] in self.chat and isinstance(options, dict):
                 effort = _ALIASES.get(model, payload.get("reasoning_effort") or "high")
                 thinking = model != _OFF
                 payload["chat_template_kwargs"] = {**options, "enable_thinking": thinking}

@@ -1,0 +1,12 @@
+{
+  "models": [
+    {
+      "name": "Qwen4-35B-A3B",
+      "app": "blueclaw/chat/qwen4-35b-a3b",
+      "mode": "native",
+      "runner_version": "v1",
+      "display_name": "Qwen4 35B A3B",
+      "description": "Priced by the second on stock livepeer/node orchestrators. The token-priced offer is the engine's, under /v2."
+    }
+  ]
+}

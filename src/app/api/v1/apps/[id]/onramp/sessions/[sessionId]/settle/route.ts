@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getAdminUser } from "@/lib/admin-auth";
+import { resolveAdminUser } from "@/lib/admin-auth";
+import { jsonServiceUnavailable } from "@/lib/api-guards";
 import { getAuthorizedProviderApp } from "@/lib/provider-apps";
 import { M4BalanceAppError } from "@/lib/clearinghouse/authority";
 import { settleOnRampSession } from "@/lib/onramp/sessions";
@@ -11,8 +12,11 @@ export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ id: string; sessionId: string }> },
 ) {
-  const admin = await getAdminUser(request);
-  if (!admin) {
+  const resolution = await resolveAdminUser(request);
+  if (resolution.status === "unavailable") {
+    return jsonServiceUnavailable(resolution.reason).response;
+  }
+  if (resolution.status !== "admin") {
     return NextResponse.json(
       { error: "Only a platform admin can settle MoonPay on-ramp sessions." },
       { status: 403 },
