@@ -10,6 +10,10 @@
 # inference gateway at stack.json inferenceGateway.ref (override with INFERENCE_GATEWAY_REF), with
 # PymtHouse's engine parts and deploy/builder/gateway copied in under pymthouse/; its builder-core is
 # the commit the gateway's uv.lock names, which must be builderCore.ref.
+# worker takes WORKER_IMAGE=engine to build the bare builder-core engine image instead (the
+# clearinghouse's recipe, at builderCore.ref): the worker runs the engine's own routes at the root,
+# with no inference gateway in front. The default (gateway) build is unchanged, so production
+# deploys are unaffected; only the environment given here builds what this says.
 # Variables are set on the services, not here (deploy/builder/README.md).
 set -euo pipefail
 
@@ -44,7 +48,18 @@ if [[ -n "$SERVICE_PROJECT" ]]; then
 fi
 
 CORE_REF="$(jq -r '.builderCore.ref' "$STACK")"
-if [[ "$SERVICE" == worker ]]; then
+WORKER_IMAGE="${WORKER_IMAGE:-gateway}"
+case "$WORKER_IMAGE" in
+  gateway|engine) ;;
+  *) echo "WORKER_IMAGE must be gateway or engine, not $WORKER_IMAGE" >&2; exit 1 ;;
+esac
+if [[ "$SERVICE" == worker && "$WORKER_IMAGE" == engine ]]; then
+  # The bare engine image, the clearinghouse's recipe: builder-core at builderCore.ref, with
+  # deploy/builder/engine copied in. The engine serves the work routes itself; the gateway's V1
+  # catalog and routes are not in this image.
+  REPO="$(jq -r '.builderCore.repo' "$STACK")"
+  REF="${BUILDER_CORE_REF:-$CORE_REF}"
+elif [[ "$SERVICE" == worker ]]; then
   REPO="$(jq -r '.inferenceGateway.repo' "$STACK")"
   REF="${INFERENCE_GATEWAY_REF:-$(jq -r '.inferenceGateway.ref' "$STACK")}"
 else
@@ -61,7 +76,7 @@ git init -q "$WORK"
 git -C "$WORK" remote add origin "https://github.com/$REPO.git"
 git -C "$WORK" fetch --depth 1 -q origin "$REF"
 git -C "$WORK" checkout -q --detach FETCH_HEAD
-if [[ "$SERVICE" == worker ]]; then
+if [[ "$SERVICE" == worker && "$WORKER_IMAGE" == gateway ]]; then
   # One engine for the clearinghouse and the worker: they share the clearinghouse's contracts, and
   # the worker's database is migrated by the engine the gateway installs.
   grep -q "livepeer-builder-core?rev=[^#]*#$CORE_REF" "$WORK/uv.lock" || {
