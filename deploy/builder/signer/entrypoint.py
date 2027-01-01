@@ -14,6 +14,11 @@ SIGNER_MAX_INPUT_TOKEN_PRICE and SIGNER_MAX_OUTPUT_TOKEN_PRICE (USD per million
 tokens) and SIGNER_MAX_TOKEN_PAYMENT (USD in one signed payment) are the ceilings
 of a token-priced payment. They are set together or not at all; without them the
 signer refuses every token payment.
+
+SIGNER_NETWORK names the payment network (default: Arbitrum One). Another network
+also takes SIGNER_CHAIN_ID and SIGNER_CONTROLLER_ADDRESS. SIGNER_WEI_PER_USD fixes
+the units per USD; it changes what the EV limits count, so it is refused unless
+SIGNER_MAX_TICKET_EV and SIGNER_MAX_BATCH_EV are set beside it.
 """
 
 import json
@@ -29,6 +34,7 @@ HEX_TOKEN = re.compile(r"^[0-9a-f]{64}$")
 ACCOUNT = re.compile(r"^0x[0-9a-fA-F]{40}$")
 DECIMAL = re.compile(r"^[0-9]+$")
 USD = re.compile(r"^(0|[1-9][0-9]*)(\.[0-9]+)?$")
+NETWORK = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 TOKEN_CEILINGS = (
     ("SIGNER_MAX_INPUT_TOKEN_PRICE", "MaxInputTokenPrice"),
     ("SIGNER_MAX_OUTPUT_TOKEN_PRICE", "MaxOutputTokenPrice"),
@@ -40,6 +46,7 @@ DEFAULT_MAX_HOURLY_PRICE = "1000000"
 DEFAULT_MAX_FIXED_PRICE = "1000000"
 DEFAULT_MAX_BATCH_EV = "100000000000000"
 DEFAULT_MAX_TICKET_EV = "3000000000000"
+DEFAULT_NETWORK = "arbitrum-one-mainnet"
 
 
 def env_or(name: str, default: str) -> str:
@@ -60,6 +67,36 @@ def token_ceiling_lines() -> list[str]:
         if USD.fullmatch(value) is None or not any(c in "123456789" for c in value):
             sys.exit(f"{name} must be a positive decimal USD amount")
         lines.append(f'{key} = "{value}"')
+    return lines
+
+
+def positive_integer(name: str, value: str) -> str:
+    if DECIMAL.fullmatch(value) is None or not value.strip("0"):
+        sys.exit(f"{name} must be a positive integer")
+    return value
+
+
+def network_lines() -> list[str]:
+    """The payment network: its name and, when set, chain id, Controller and units per USD."""
+    network = env_or("SIGNER_NETWORK", DEFAULT_NETWORK)
+    if NETWORK.fullmatch(network) is None:
+        sys.exit("SIGNER_NETWORK must be lowercase letters, digits and hyphens")
+    lines = [f'Network = "{network}"']
+    chain_id = os.environ.get("SIGNER_CHAIN_ID", "").strip()
+    if chain_id:
+        lines.append(f"ChainID = {int(positive_integer('SIGNER_CHAIN_ID', chain_id))}")
+    controller = os.environ.get("SIGNER_CONTROLLER_ADDRESS", "").strip()
+    if controller:
+        if ACCOUNT.fullmatch(controller) is None:
+            sys.exit("SIGNER_CONTROLLER_ADDRESS must be an 0x Ethereum address")
+        lines.append(f'Controller = "{controller}"')
+    wei_per_usd = os.environ.get("SIGNER_WEI_PER_USD", "").strip()
+    if wei_per_usd:
+        # The default EV limits are wei of ETH. In other units they cap nothing.
+        for name in ("SIGNER_MAX_TICKET_EV", "SIGNER_MAX_BATCH_EV"):
+            if not os.environ.get(name, "").strip():
+                sys.exit(f"{name} is required with SIGNER_WEI_PER_USD")
+        lines.append(f'WeiPerUSD = "{positive_integer("SIGNER_WEI_PER_USD", wei_per_usd)}"')
     return lines
 
 
@@ -184,6 +221,7 @@ def main() -> None:
     # a private address, which needs a destination grant (fc00::/7 covers its ULAs).
     discovery_url = os.environ.get("SIGNER_DISCOVERY_URL", "").strip()
     token_lines = token_ceiling_lines()
+    chain_lines = network_lines()
     funding_token = os.environ.get("SIGNER_FUNDING_TOKEN", "").strip()
     funding_lines: list[str] = []
     if funding_token:
@@ -208,7 +246,7 @@ def main() -> None:
                 # boa refuses a non-loopback bind unless the address carries this prefix.
                 'Listen = "unsafe@[::]:8937"',
                 'MetricsListen = "[::1]:8938"',
-                'Network = "arbitrum-one-mainnet"',
+                *chain_lines,
                 f'Account = "{account}"',
                 'RPCURLFile = "/run/secrets/rpc-url"',
                 'KeystoreFile = "/run/secrets/keystore.json"',
