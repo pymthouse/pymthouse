@@ -200,9 +200,8 @@ async function loadPublicSignJobClient(appId: string) {
 
 function signerSessionFromMint(
   minted: Awaited<ReturnType<typeof mintSignerJwtForExternalUser>>,
-  publicClientId: string,
 ) {
-  const signerUrl = getClientSignerApiUrl(publicClientId);
+  const signerUrl = getClientSignerApiUrl();
   return buildSignerSessionEnvelope({
     access_token: minted.access_token,
     expires_in: minted.expires_in,
@@ -702,7 +701,7 @@ export async function handleMintUserSignerToken(input: {
     developerAppId: row.appId,
     externalUserId,
   });
-  return signerSessionFromMint(minted, publicClient.clientId);
+  return signerSessionFromMint(minted);
 }
 
 export async function handleM2mOwnerSignJob(input: {
@@ -719,5 +718,5 @@ export async function handleM2mOwnerSignJob(input: {
     developerAppId: allowed.developerAppId,
     externalUserId: allowed.ownerId,
   });
-  return signerSessionFromMint(minted, allowed.publicClientId);
+  return signerSessionFromMint(minted);
 }
