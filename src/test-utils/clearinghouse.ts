@@ -25,7 +25,7 @@ import {
 import type { CreditDeps } from "@/lib/clearinghouse/prepaid-credit";
 
 function keyOf(key: ReceiptKey): string {
-  return `${key.livemode}|${key.stripeAccountId}|${key.paymentIntentId}`;
+  return `${key.livemode}|${key.accountRef}|${key.paymentRef}`;
 }
 
 export function memoryReceiptStore(): ReceiptStore & { rows: Map<string, PrepaidReceipt> } {
@@ -225,8 +225,9 @@ export const ACTOR: M4Allocation = {
 export function endUserPayment(overrides: Partial<PrepaidPayment> = {}): PrepaidPayment {
   return {
     livemode: false,
-    stripeAccountId: "acct_merchant",
-    paymentIntentId: "pi_123",
+    provider: "stripe",
+    accountRef: "acct_merchant",
+    paymentRef: "pi_123",
     appId: "dev_app_1",
     clientId: "app_public",
     payerId: "user_1",
@@ -241,7 +242,7 @@ export function endUserPayment(overrides: Partial<PrepaidPayment> = {}): Prepaid
 
 export function ownerPayment(overrides: Partial<PrepaidPayment> = {}): PrepaidPayment {
   return endUserPayment({
-    stripeAccountId: "platform",
+    accountRef: "platform",
     payerId: "owner:user_owner",
     purpose: "developer_grant_funding",
     actorId: null,

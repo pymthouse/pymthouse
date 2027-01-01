@@ -512,6 +512,13 @@
       "when": 1788501100000,
       "tag": "0072_clearinghouse_history_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 74,
+      "version": "7",
+      "when": 1788501200000,
+      "tag": "0073_receipt_provider",
+      "breakpoints": true
     }
   ]
 }

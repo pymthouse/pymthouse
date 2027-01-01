@@ -127,7 +127,7 @@ test("signed M4 prepaid deliveries fund through the webhook and Postgres", async
   const [receipt] = await db
     .select()
     .from(clearinghousePrepaidReceipts)
-    .where(and(eq(clearinghousePrepaidReceipts.paymentIntentId, pi), eq(clearinghousePrepaidReceipts.stripeAccountId, account)));
+    .where(and(eq(clearinghousePrepaidReceipts.paymentRef, pi), eq(clearinghousePrepaidReceipts.accountRef, account)));
   assert.equal(receipt.state, "completed");
 
   // Platform-signed owner top-up: grant only.

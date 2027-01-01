@@ -164,7 +164,7 @@ test("route adoption waits for a rebind in flight and then writes nothing in the
 test("saga on Postgres: crash after the grant leg, then reconcile completes with no second grant", async (t) => {
   const app = await seededM4App(t);
   await setAppBalanceBinding(app.clientId, { sandbox: ACTOR.tenantId, authority: "m4" });
-  const payment = endUserPayment({ appId: app.clientId, paymentIntentId: `pi_${randomUUID().replaceAll("-", "")}` });
+  const payment = endUserPayment({ appId: app.clientId, paymentRef: `pi_${randomUUID().replaceAll("-", "")}` });
   const m4 = fakeM4(ACTOR);
   const clock = { now: new Date() };
   const deps = {
@@ -194,12 +194,12 @@ test("saga on Postgres: crash after the grant leg, then reconcile completes with
   assert.equal(m4.calls.filter((c) => c.op === "fundGrant").length, 1);
   // A second reconcile leases nothing for this receipt.
   const again = await drizzleReceiptStore.leaseDue(new Date(clock.now.getTime() + 60 * 60_000), new Date(), 200);
-  assert.ok(!again.some((r) => r.paymentIntentId === payment.paymentIntentId));
+  assert.ok(!again.some((r) => r.paymentRef === payment.paymentRef));
 });
 
 test("insert-on-conflict keeps the first receipt for a PaymentIntent", async (t) => {
   const app = await seededM4App(t);
-  const payment = endUserPayment({ appId: app.clientId, paymentIntentId: `pi_${randomUUID().replaceAll("-", "")}` });
+  const payment = endUserPayment({ appId: app.clientId, paymentRef: `pi_${randomUUID().replaceAll("-", "")}` });
   const now = new Date();
   const first = await drizzleReceiptStore.open(payment, { state: "received", lastError: null, nextAttemptAt: now, now });
   const second = await drizzleReceiptStore.open(
@@ -227,7 +227,7 @@ test("deleting an app removes its routes and keeps its receipts, and is refused 
     actorId: ACTOR.actorId,
     allocationId: ACTOR.allocationId,
   });
-  const payment = endUserPayment({ appId: app.clientId, paymentIntentId: `pi_${randomUUID().replaceAll("-", "")}` });
+  const payment = endUserPayment({ appId: app.clientId, paymentRef: `pi_${randomUUID().replaceAll("-", "")}` });
   const now = new Date();
   await drizzleReceiptStore.open(payment, { state: "held", lastError: "tenant_rebound", nextAttemptAt: null, now });
 
@@ -247,13 +247,13 @@ test("deleting an app removes its routes and keeps its receipts, and is refused 
   assert.equal(kept?.state, "completed", "a deleted app's receipts stay as payment history");
   assert.equal(kept?.appId, null);
   t.after(async () => {
-    await db.delete(clearinghousePrepaidReceipts).where(eq(clearinghousePrepaidReceipts.paymentIntentId, payment.paymentIntentId));
+    await db.delete(clearinghousePrepaidReceipts).where(eq(clearinghousePrepaidReceipts.paymentRef, payment.paymentRef));
   });
 
   // A payment that arrives after the app is gone is recorded with no app.
-  const late = endUserPayment({ appId: null, paymentIntentId: `pi_${randomUUID().replaceAll("-", "")}` });
+  const late = endUserPayment({ appId: null, paymentRef: `pi_${randomUUID().replaceAll("-", "")}` });
   t.after(async () => {
-    await db.delete(clearinghousePrepaidReceipts).where(eq(clearinghousePrepaidReceipts.paymentIntentId, late.paymentIntentId));
+    await db.delete(clearinghousePrepaidReceipts).where(eq(clearinghousePrepaidReceipts.paymentRef, late.paymentRef));
   });
   const held = await drizzleReceiptStore.open(late, { state: "held", lastError: "app_deleted", nextAttemptAt: null, now });
   assert.equal(held.appId, null);
@@ -266,7 +266,7 @@ test("deleting an app removes its routes and keeps its receipts, and is refused 
 
 test("a transition on Postgres is fenced by the lease it was made under", async (t) => {
   const app = await seededM4App(t);
-  const payment = endUserPayment({ appId: app.clientId, paymentIntentId: `pi_${randomUUID().replaceAll("-", "")}` });
+  const payment = endUserPayment({ appId: app.clientId, paymentRef: `pi_${randomUUID().replaceAll("-", "")}` });
   const now = new Date();
   await drizzleReceiptStore.open(payment, { state: "received", lastError: null, nextAttemptAt: now, now });
   const first = await drizzleReceiptStore.claim(receiptKey(payment), now, new Date(now.getTime() + 1_000));

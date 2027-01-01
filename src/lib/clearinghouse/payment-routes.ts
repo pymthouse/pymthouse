@@ -536,24 +536,26 @@ async function ensureOwnerRoute(
   });
 }
 
+export type PrepaidRouteInput = {
+  app: string;
+  /** `fundsSandbox`: the owner pays for the app's sandbox grant, whatever the payment's plane. */
+  payer: { ownerUserId: string; fundsSandbox?: boolean } | { externalUserId: string };
+  livemode: boolean;
+  amountUsdMicros: bigint;
+};
+
 /**
- * Stripe metadata that pins where a new prepaid payment will be credited.
- * OpenMeter apps get the legacy authority. M4 apps get the route's ids; an end
+ * Where a new prepaid payment will be credited, whatever carries the payment.
+ * Null for an app still on OpenMeter. An M4 app gets the route's ids; an end
  * user without one is allotted one first, and refused before any charge (503)
  * while the router cannot allot. A test payment is refused before any charge
  * where it could not be credited (assertSandboxFunded). An owner's live payment
  * with `fundsSandbox` pins the app's sandbox tenant (`sandbox_grant_funding`).
  */
-export async function prepaidPaymentMetadata(
-  input: {
-    app: string;
-    /** `fundsSandbox`: the owner pays for the app's sandbox grant, whatever the payment's plane. */
-    payer: { ownerUserId: string; fundsSandbox?: boolean } | { externalUserId: string };
-    livemode: boolean;
-    amountUsdMicros: bigint;
-  },
+export async function pinPrepaidRoute(
+  input: PrepaidRouteInput,
   deps: CheckoutRouteDeps = defaultCheckoutDeps,
-): Promise<Record<string, string>> {
+): Promise<PinnedRoute | null> {
   const binding = await deps.loadBinding(input.app);
   if (binding?.authority !== "m4") {
     // The wallet's figures are frozen once its move starts: credit landing there now would be stranded.
@@ -563,7 +565,7 @@ export async function prepaidPaymentMetadata(
         "Your wallet is moving to your builder account: top up your builder account instead",
       );
     }
-    return openMeterPrepaidMetadata();
+    return null;
   }
   let pinned: PinnedRoute;
   if ("ownerUserId" in input.payer) {
@@ -576,5 +578,14 @@ export async function prepaidPaymentMetadata(
     pinned = { purpose: "end_user_prepaid", ...route };
   }
   await assertSandboxFunded(pinned, input.amountUsdMicros, input.livemode, deps);
-  return m4PrepaidMetadata(pinned);
+  return pinned;
+}
+
+/** Stripe metadata that pins where a new prepaid payment will be credited (pinPrepaidRoute). */
+export async function prepaidPaymentMetadata(
+  input: PrepaidRouteInput,
+  deps: CheckoutRouteDeps = defaultCheckoutDeps,
+): Promise<Record<string, string>> {
+  const pinned = await pinPrepaidRoute(input, deps);
+  return pinned ? m4PrepaidMetadata(pinned) : openMeterPrepaidMetadata();
 }

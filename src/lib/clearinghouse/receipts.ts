@@ -1,6 +1,7 @@
 /**
- * Durable prepaid receipts: the saga's state, one row per captured
- * PaymentIntent keyed by (livemode, stripe_account_id, payment_intent_id).
+ * Durable prepaid receipts: the saga's state, one row per captured payment,
+ * keyed by (livemode, accountRef, paymentRef). For Stripe those are the account
+ * that took the payment and its PaymentIntent.
  *
  * The saga talks to a {@link ReceiptStore} port; {@link drizzleReceiptStore}
  * is the Postgres implementation. Safety does not depend on the lease:
@@ -37,21 +38,26 @@ export const ACTIVE_RECEIPT_STATES: readonly ReceiptState[] = ["received", "gran
 /** Stripe account scope for payments taken on the platform account itself. */
 export const PLATFORM_STRIPE_ACCOUNT = "platform";
 
+/** What carried a payment: Stripe, or a USDC transfer from the payer's wallet to the collector's. */
+export type PrepaidProvider = "stripe" | "usdc";
+
 export type ReceiptKey = {
   livemode: boolean;
-  /** `acct_…`, or {@link PLATFORM_STRIPE_ACCOUNT}. */
-  stripeAccountId: string;
-  paymentIntentId: string;
+  /** Who took the payment. Stripe: `acct_…`, or {@link PLATFORM_STRIPE_ACCOUNT}. USDC: the collector's address. */
+  accountRef: string;
+  /** The payment's id with its provider. Stripe: the PaymentIntent, `pi_…`. USDC: the authorization nonce. */
+  paymentRef: string;
 };
 
-/** What a verified Stripe payment asks M4 to fund. Ids are pinned at payment creation. */
 /**
  * Hold reason for a payment whose app no longer exists. It is recorded, never
  * funded automatically, and an operator refunds it or funds it by hand.
  */
 export const APP_DELETED_HOLD = "app_deleted";
 
+/** What a verified payment asks M4 to fund. Ids are pinned at payment creation. */
 export type PrepaidPayment = ReceiptKey & {
+  provider: PrepaidProvider;
   /** `developer_apps.id`; null when the app no longer exists (see {@link APP_DELETED_HOLD}). */
   appId: string | null;
   clientId: string;
@@ -113,8 +119,8 @@ export type ReceiptStore = {
 export function receiptKey(value: ReceiptKey): ReceiptKey {
   return {
     livemode: value.livemode,
-    stripeAccountId: value.stripeAccountId,
-    paymentIntentId: value.paymentIntentId,
+    accountRef: value.accountRef,
+    paymentRef: value.paymentRef,
   };
 }
 
@@ -122,8 +128,9 @@ export function receiptKey(value: ReceiptKey): ReceiptKey {
 export function samePayment(a: PrepaidPayment, b: PrepaidPayment): boolean {
   return (
     a.livemode === b.livemode &&
-    a.stripeAccountId === b.stripeAccountId &&
-    a.paymentIntentId === b.paymentIntentId &&
+    a.provider === b.provider &&
+    a.accountRef === b.accountRef &&
+    a.paymentRef === b.paymentRef &&
     a.appId === b.appId &&
     a.clientId === b.clientId &&
     a.payerId === b.payerId &&
@@ -140,6 +147,7 @@ type Row = typeof receipts.$inferSelect;
 function fromRow(row: Row): PrepaidReceipt {
   return {
     ...row,
+    provider: row.provider as PrepaidProvider,
     purpose: row.purpose as PrepaidPurpose,
     state: row.state as ReceiptState,
   };
@@ -148,8 +156,8 @@ function fromRow(row: Row): PrepaidReceipt {
 function byKey(key: ReceiptKey) {
   return and(
     eq(receipts.livemode, key.livemode),
-    eq(receipts.stripeAccountId, key.stripeAccountId),
-    eq(receipts.paymentIntentId, key.paymentIntentId),
+    eq(receipts.accountRef, key.accountRef),
+    eq(receipts.paymentRef, key.paymentRef),
   );
 }
 

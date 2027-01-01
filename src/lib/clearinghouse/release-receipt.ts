@@ -59,20 +59,28 @@ const defaultReleaseDeps: ReleaseDeps = {
   now: () => new Date(),
 };
 
-/** A receipt id is `<live|sbx>:<acct_…|platform>:<pi_…>`. */
+const ADDRESS = /^0x[0-9a-fA-F]{40}$/;
+const AUTHORIZATION_NONCE = /^0x[0-9a-fA-F]{64}$/;
+
+/**
+ * A receipt id is `<live|sbx>:<account>:<payment>`. Stripe: `<acct_…|platform>:<pi_…>`.
+ * USDC: `<collector address>:<authorization nonce>`.
+ */
 export function formatReceiptId(key: ReceiptKey): string {
-  return `${key.livemode ? "live" : "sbx"}:${key.stripeAccountId}:${key.paymentIntentId}`;
+  return `${key.livemode ? "live" : "sbx"}:${key.accountRef}:${key.paymentRef}`;
 }
 
 export function parseReceiptId(id: string): ReceiptKey {
-  const [plane, account, pi, ...rest] = id.trim().split(":");
-  if (rest.length || (plane !== "live" && plane !== "sbx") || !pi?.startsWith("pi_")) {
-    throw new ReceiptReleaseError("invalid_receipt_id", "Receipt id must be <live|sbx>:<acct_…|platform>:<pi_…>");
+  const [plane, account = "", payment = "", ...rest] = id.trim().split(":");
+  const stripe = (account === PLATFORM_STRIPE_ACCOUNT || account.startsWith("acct_")) && payment.startsWith("pi_");
+  const usdc = ADDRESS.test(account) && AUTHORIZATION_NONCE.test(payment);
+  if (rest.length || (plane !== "live" && plane !== "sbx") || !(stripe || usdc)) {
+    throw new ReceiptReleaseError(
+      "invalid_receipt_id",
+      "Receipt id must be <live|sbx>:<acct_…|platform>:<pi_…> or <live|sbx>:<collector address>:<authorization nonce>",
+    );
   }
-  if (account !== PLATFORM_STRIPE_ACCOUNT && !account?.startsWith("acct_")) {
-    throw new ReceiptReleaseError("invalid_receipt_id", "Receipt account must be acct_… or platform");
-  }
-  return { livemode: plane === "live", stripeAccountId: account, paymentIntentId: pi };
+  return { livemode: plane === "live", accountRef: account, paymentRef: payment };
 }
 
 export async function releaseReceipt(

@@ -362,12 +362,18 @@ export const clearinghousePaymentRoutes = pgTable("clearinghouse_payment_routes"
     .where(sql`${t.allocationId} IS NOT NULL`),
 ]);
 
-/** One durable receipt per captured PaymentIntent; see src/lib/clearinghouse/prepaid-credit.ts. */
+/** One durable receipt per captured payment; see src/lib/clearinghouse/prepaid-credit.ts. */
 export const clearinghousePrepaidReceipts = pgTable("clearinghouse_prepaid_receipts", {
   livemode: boolean("livemode").notNull(),
-  /** Connected account (`acct_…`) that took the payment, or `platform`. */
-  stripeAccountId: text("stripe_account_id").notNull(),
-  paymentIntentId: text("payment_intent_id").notNull(),
+  /** What carried the payment. It says how to read the two refs below. */
+  provider: text("provider").notNull().default("stripe"),
+  /**
+   * Who took the payment: for Stripe, the connected account (`acct_…`) or `platform`.
+   * The SQL names predate other providers and are kept: the staging database is shared.
+   */
+  accountRef: text("stripe_account_id").notNull(),
+  /** The payment's own id with that provider: for Stripe, the PaymentIntent (`pi_…`). */
+  paymentRef: text("payment_intent_id").notNull(),
   /** Null once the app is deleted, or when the payment arrived after it was. */
   appId: text("app_id").references(() => developerApps.id, { onDelete: "set null" }),
   clientId: text("client_id").notNull(),
@@ -388,7 +394,7 @@ export const clearinghousePrepaidReceipts = pgTable("clearinghouse_prepaid_recei
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
-  primaryKey({ columns: [t.livemode, t.stripeAccountId, t.paymentIntentId] }),
+  primaryKey({ columns: [t.livemode, t.accountRef, t.paymentRef] }),
   index("ch_receipts_due").on(t.state, t.nextAttemptAt),
   // Payment history (docs/design-management-ui.md §5.2): a tenant's receipts, and one payer's in one app.
   index("ch_receipts_tenant_created").on(t.tenantId, t.createdAt),

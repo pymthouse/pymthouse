@@ -66,7 +66,7 @@ export default function TenantPaymentsTable({ payments, livemode, operatorDetail
         </thead>
         <tbody>
           {payments.map((payment) => (
-            <tr key={`${payment.livemode ? "live" : "test"}:${payment.paymentIntentId}`} className={BODY_ROW}>
+            <tr key={`${payment.livemode ? "live" : "test"}:${payment.paymentRef}`} className={BODY_ROW}>
               <td className={`${TD} whitespace-nowrap`}>{formatUtcDay(payment.createdAt)}</td>
               <td className={TD_ID}>{payment.payerId}</td>
               <td className={TD}>
@@ -84,8 +84,8 @@ export default function TenantPaymentsTable({ payments, livemode, operatorDetail
                   <p className="mt-1 max-w-[28rem] break-words text-[12px] text-zinc-500">{payment.lastError}</p>
                 ) : null}
               </td>
-              <td className={TD_ID}>{payment.paymentIntentId}</td>
-              {operatorDetail ? <td className={TD_ID}>{payment.stripeAccountId}</td> : null}
+              <td className={TD_ID}>{payment.paymentRef}</td>
+              {operatorDetail ? <td className={TD_ID}>{payment.accountRef}</td> : null}
             </tr>
           ))}
         </tbody>
