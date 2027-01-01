@@ -90,8 +90,8 @@ function paymentRef(kind: OperationRefKind, receipt: PrepaidPayment): string {
   return buildOperationRef({
     kind,
     plane: operationRefPlane(receipt.livemode),
-    scope: receipt.stripeAccountId,
-    id: receipt.paymentIntentId,
+    scope: receipt.accountRef,
+    id: receipt.paymentRef,
   });
 }
 
@@ -159,7 +159,7 @@ export async function holdPrepaidPayment(
   const receipt = await deps.store.open(payment, { state: "held", lastError: reason, nextAttemptAt: null, now });
   assertSame(receipt, payment);
   if (receipt.state === "held") {
-    console.error(TAG, "payment held", sanitizeForLog(payment.paymentIntentId), sanitizeForLog(reason));
+    console.error(TAG, "payment held", sanitizeForLog(payment.paymentRef), sanitizeForLog(reason));
     return outcomeOf(receipt);
   }
   if (receipt.grantAppliedAt) {
@@ -176,7 +176,7 @@ export async function holdPrepaidPayment(
 async function park(receipt: PrepaidReceipt, reason: string, deps: CreditDeps): Promise<CreditOutcome> {
   const held = await move(receipt, { state: "held", lastError: reason, nextAttemptAt: null, leaseExpiresAt: null }, deps);
   if (!held) return lostRace(receipt, deps);
-  console.error(TAG, "payment held", sanitizeForLog(receipt.paymentIntentId), sanitizeForLog(reason));
+  console.error(TAG, "payment held", sanitizeForLog(receipt.paymentRef), sanitizeForLog(reason));
   return outcomeOf(held);
 }
 
@@ -308,7 +308,7 @@ async function lostRace(receipt: PrepaidReceipt, deps: CreditDeps): Promise<Cred
 async function fail(receipt: PrepaidReceipt, failure: M4Failure, deps: CreditDeps): Promise<CreditOutcome> {
   const now = deps.now();
   const attempts = receipt.attempts + 1;
-  const ref = sanitizeForLog(receipt.paymentIntentId);
+  const ref = sanitizeForLog(receipt.paymentRef);
   if (failure.kind === "transient") {
     await move(
       receipt,

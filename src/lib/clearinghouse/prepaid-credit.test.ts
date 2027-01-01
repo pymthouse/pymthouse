@@ -143,7 +143,7 @@ test("reconcile counts transient failures as retry_due and respects the batch li
   const { m4, deps, clock } = setup();
   for (const id of ["pi_a", "pi_b", "pi_c"]) {
     m4.next("fundGrant", { kind: "transient", detail: "down" });
-    await assert.rejects(creditPrepaidPayment(ownerPayment({ paymentIntentId: id }), deps), RetryableCreditError);
+    await assert.rejects(creditPrepaidPayment(ownerPayment({ paymentRef: id }), deps), RetryableCreditError);
   }
   clock.now = new Date(clock.now.getTime() + 61_000);
   m4.next("fundGrant", { kind: "transient", detail: "still down" });
@@ -255,7 +255,7 @@ test("a worker whose lease was taken over cannot overwrite the new holder's prog
 
 test("reconcile leases each receipt just before processing it", async () => {
   const { m4, deps, store, clock } = setup();
-  const payments = ["pi_a", "pi_b", "pi_c"].map((id) => ownerPayment({ paymentIntentId: id }));
+  const payments = ["pi_a", "pi_b", "pi_c"].map((id) => ownerPayment({ paymentRef: id }));
   for (const payment of payments) {
     m4.next("fundGrant", { kind: "transient", detail: "HTTP 503" });
     await assert.rejects(creditPrepaidPayment(payment, deps), RetryableCreditError);
@@ -265,7 +265,7 @@ test("reconcile leases each receipt just before processing it", async () => {
     // Each M4 call takes 90s, longer than half a lease.
     m4.next("fundGrant", async () => {
       const row = await store.get(receiptKey(payment));
-      assert.ok(row?.leaseExpiresAt && row.leaseExpiresAt > clock.now, `${payment.paymentIntentId} is processed under a live lease`);
+      assert.ok(row?.leaseExpiresAt && row.leaseExpiresAt > clock.now, `${payment.paymentRef} is processed under a live lease`);
       clock.now = new Date(clock.now.getTime() + 90_000);
       return { kind: "applied", value: undefined };
     });

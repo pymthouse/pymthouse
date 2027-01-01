@@ -46,11 +46,16 @@ async function rejectsWith(promise: Promise<unknown>, code: string) {
 }
 
 test("receipt ids round-trip and reject malformed input", () => {
-  const key = { livemode: true, stripeAccountId: "acct_1", paymentIntentId: "pi_1" };
+  const key = { livemode: true, accountRef: "acct_1", paymentRef: "pi_1" };
   assert.equal(formatReceiptId(key), "live:acct_1:pi_1");
   assert.deepEqual(parseReceiptId("live:acct_1:pi_1"), key);
-  assert.deepEqual(parseReceiptId("sbx:platform:pi_2"), { livemode: false, stripeAccountId: "platform", paymentIntentId: "pi_2" });
-  for (const bad of ["prod:acct_1:pi_1", "live:cus_1:pi_1", "live:acct_1:ch_1", "live:acct_1:pi_1:x", "::"]) {
+  assert.deepEqual(parseReceiptId("sbx:platform:pi_2"), { livemode: false, accountRef: "platform", paymentRef: "pi_2" });
+  const collector = `0x${"ab".repeat(20)}`;
+  const nonce = `0x${"cd".repeat(32)}`;
+  const usdc = { livemode: false, accountRef: collector, paymentRef: nonce };
+  assert.deepEqual(parseReceiptId(formatReceiptId(usdc)), usdc);
+  const mixed = [`live:acct_1:${nonce}`, `live:${collector}:pi_1`, `live:${collector}:0x12`];
+  for (const bad of ["prod:acct_1:pi_1", "live:cus_1:pi_1", "live:acct_1:ch_1", "live:acct_1:pi_1:x", "::", ...mixed]) {
     assert.throws(() => parseReceiptId(bad), ReceiptReleaseError);
   }
 });
@@ -89,12 +94,12 @@ test("completed, in-flight and missing receipts are refused, and nothing changes
   await rejectsWith(releaseReceipt(receiptKey(ownerPayment()), who, release), "already_completed");
   assert.equal((await store.get(receiptKey(ownerPayment())))?.state, "completed");
 
-  const retrying = endUserPayment({ paymentIntentId: "pi_retry" });
+  const retrying = endUserPayment({ paymentRef: "pi_retry" });
   m4.next("getActor", { kind: "transient", detail: "down" });
   await assert.rejects(creditPrepaidPayment(retrying, credit), RetryableCreditError);
   await rejectsWith(releaseReceipt(receiptKey(retrying), who, release), "not_parked");
 
-  await rejectsWith(releaseReceipt(receiptKey(endUserPayment({ paymentIntentId: "pi_none" })), who, release), "not_found");
+  await rejectsWith(releaseReceipt(receiptKey(endUserPayment({ paymentRef: "pi_none" })), who, release), "not_found");
   await rejectsWith(releaseReceipt(receiptKey(ownerPayment()), { operator: "", reason: "x" }, release), "invalid_request");
 });
 

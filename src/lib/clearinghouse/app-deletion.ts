@@ -39,13 +39,13 @@ export class AppHoldsClearinghouseTenant extends Error {
 export async function deleteAppClearinghouseRecords(tx: DeletionTx, appId: string): Promise<void> {
   await tx.select({ id: developerApps.id }).from(developerApps).where(eq(developerApps.id, appId)).for("update");
   const [unsettled] = await tx
-    .select({ paymentIntentId: receipts.paymentIntentId, state: receipts.state })
+    .select({ paymentRef: receipts.paymentRef, state: receipts.state })
     .from(receipts)
     .where(and(eq(receipts.appId, appId), ne(receipts.state, "completed")))
     .limit(1);
   if (unsettled) {
     throw new AppHasUnsettledPrepaidPayments(
-      `This app has a prepaid payment that is not settled yet (${unsettled.paymentIntentId}, ${unsettled.state}). ` +
+      `This app has a prepaid payment that is not settled yet (${unsettled.paymentRef}, ${unsettled.state}). ` +
         "It can be deleted once every prepaid payment has completed or an operator has settled it.",
     );
   }

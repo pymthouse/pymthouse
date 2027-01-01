@@ -56,7 +56,7 @@ export const defaultPrepaidWebhookDeps: PrepaidWebhookDeps = {
 export type PrepaidWebhookResponse = { status: number; body: Record<string, unknown> };
 
 function settled(outcome: CreditOutcome): PrepaidWebhookResponse {
-  const paymentIntentId = outcome.receipt.paymentIntentId;
+  const paymentIntentId = outcome.receipt.paymentRef;
   switch (outcome.status) {
     case "completed":
       return { status: 200, body: { received: true, credited: true, paymentIntentId } };

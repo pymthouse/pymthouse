@@ -76,7 +76,7 @@ async function replay(receipt: PrepaidReceipt, deps: CreditDeps): Promise<Replay
     // A database error mid-step: the lease expires and a later run retries.
     console.error(
       "[clearinghouse-reconcile] receipt failed",
-      sanitizeForLog(receipt.paymentIntentId),
+      sanitizeForLog(receipt.paymentRef),
       sanitizeForLog(err instanceof Error ? err.message : String(err)),
     );
     return "failed";

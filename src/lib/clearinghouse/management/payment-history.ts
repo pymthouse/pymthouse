@@ -14,8 +14,8 @@ import type { PrepaidPurpose, ReceiptState } from "@/lib/clearinghouse/receipts"
 export type PaymentHistoryEntry = {
   /** The plane of the payment itself; a sandbox grant is funded by a live payment. */
   livemode: boolean;
-  stripeAccountId: string;
-  paymentIntentId: string;
+  accountRef: string;
+  paymentRef: string;
   clientId: string;
   payerId: string;
   purpose: PrepaidPurpose;
@@ -41,7 +41,7 @@ async function receiptsWhere(filter: SQL | undefined, page: HistoryPage): Promis
       .from(receipts)
       .where(filter)
       // The payment's id breaks a tie in time, so pages do not overlap.
-      .orderBy(desc(receipts.createdAt), desc(receipts.paymentIntentId))
+      .orderBy(desc(receipts.createdAt), desc(receipts.paymentRef))
       .limit(page.pageSize)
       .offset((page.page - 1) * page.pageSize),
     db.select({ total: sql<number>`count(*)::int` }).from(receipts).where(filter),
@@ -49,8 +49,8 @@ async function receiptsWhere(filter: SQL | undefined, page: HistoryPage): Promis
   return {
     items: rows.map((row) => ({
       livemode: row.livemode,
-      stripeAccountId: row.stripeAccountId,
-      paymentIntentId: row.paymentIntentId,
+      accountRef: row.accountRef,
+      paymentRef: row.paymentRef,
       clientId: row.clientId,
       payerId: row.payerId,
       purpose: row.purpose as PrepaidPurpose,

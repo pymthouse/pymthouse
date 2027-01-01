@@ -143,8 +143,9 @@ export function parseM4Prepaid(raw: string, livemode: boolean): ParsedPrepaid | 
     account,
     payment: {
       livemode,
-      stripeAccountId: account ?? PLATFORM_STRIPE_ACCOUNT,
-      paymentIntentId,
+      provider: "stripe",
+      accountRef: account ?? PLATFORM_STRIPE_ACCOUNT,
+      paymentRef: paymentIntentId,
       clientId: field(meta.client_id, "client_id"),
       payerId: recipient.payerId,
       purpose: recipient.purpose,

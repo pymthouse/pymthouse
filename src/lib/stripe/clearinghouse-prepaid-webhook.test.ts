@@ -77,7 +77,7 @@ function harness(overrides: Partial<PrepaidWebhookDeps> = {}) {
 test("parser accepts only captured USD M4 payments with consistent pinned metadata", () => {
   const parsed = parseM4Prepaid(piEvent(endUserMeta), false);
   assert.equal(parsed?.payment.amountUsdMicros, 20_000_000n, "gross of the application fee");
-  assert.equal(parsed?.payment.stripeAccountId, "acct_merchant");
+  assert.equal(parsed?.payment.accountRef, "acct_merchant");
   assert.equal(parsed?.payment.purpose, "end_user_prepaid");
   assert.equal(parseM4Prepaid(event("invoice.paid", { ...intent, metadata: endUserMeta }), false), null);
   assert.throws(() => parseM4Prepaid(piEvent(endUserMeta), true), InvalidPayment);
@@ -100,7 +100,7 @@ test("parser accepts only captured USD M4 payments with consistent pinned metada
   // Checkout and its PaymentIntent are one payment.
   assert.deepEqual(parseM4Prepaid(checkoutEvent(endUserMeta), false), parseM4Prepaid(piEvent(endUserMeta), false));
   const owner = parseM4Prepaid(piEvent(ownerMeta, {}, null), false);
-  assert.equal(owner?.payment.stripeAccountId, "platform");
+  assert.equal(owner?.payment.accountRef, "platform");
   assert.equal(owner?.payment.actorId, null);
   assert.throws(
     () => parseM4Prepaid(piEvent({ ...ownerMeta, m4_actor_id: "a", m4_allocation_id: "b" }, {}, null), false),
@@ -187,7 +187,7 @@ test("a builder's payment to PymtHouse funds their account in the platform defau
   assert.equal(response?.body.credited, true);
   assert.deepEqual(m4.calls.map((c) => c.op), ["getActor", "fundGrant", "fundAllocation"]);
   const [receipt] = [...store.rows.values()];
-  assert.equal(receipt.stripeAccountId, "platform");
+  assert.equal(receipt.accountRef, "platform");
   assert.equal(receipt.appId, "default_app");
   // The default app has no Connected Account: a Connect-signed payment for it is refused.
   const other = harness({ loadBinding: async () => ({ ...binding, appId: "default_app" }) });
