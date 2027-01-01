@@ -10,7 +10,6 @@ import {
   ensurePlatformDefaultApp,
   resolvePlatformDefaultClientId,
 } from "@/lib/platform-default-app";
-import { getClientSignerApiUrl } from "@/lib/signer-proxy";
 
 export type OnboardingPersona = "explorer" | "builder";
 
@@ -238,7 +237,6 @@ export async function mintDefaultAppNetworkKey(input: {
   try {
     sdkToken = createLivepeerPythonSdkToken({
       apiKey: created.apiKey,
-      signer: getClientSignerApiUrl(clientId),
     });
   } catch {
     sdkToken = null;
