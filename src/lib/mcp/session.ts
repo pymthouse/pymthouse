@@ -78,7 +78,7 @@ export async function createSignerSessionForPrincipal(
       scope: minted.scope,
       balanceUsdMicros: minted.balanceUsdMicros,
       lifetimeGrantedUsdMicros: minted.lifetimeGrantedUsdMicros,
-      signer_url: getClientSignerApiUrl(allowed.publicClientId),
+      signer_url: getClientSignerApiUrl(),
       discovery_url: getSignerDiscoveryUrl(),
       issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
     });

@@ -19,7 +19,6 @@ import { createCorrelationId, writeAuditLog } from "@/lib/audit";
 import { createLivepeerPythonSdkToken } from "@/lib/livepeer-python-sdk-token";
 import { networkAgentExternalUserId } from "@/lib/network-agent-id";
 import { ensurePlatformDefaultApp } from "@/lib/platform-default-app";
-import { getClientSignerApiUrl } from "@/lib/signer-proxy";
 
 const CHALLENGE_TTL_MS = 5 * 60 * 1000;
 const ED25519_SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
@@ -524,7 +523,6 @@ export async function registerNetworkAgent(input: {
   try {
     sdkToken = createLivepeerPythonSdkToken({
       apiKey: created.apiKey,
-      signer: getClientSignerApiUrl(clientId),
     });
   } catch {
     sdkToken = null;

@@ -120,10 +120,8 @@ export function getSignerTokenAudienceEnv(): string | null {
 }
 
 /** Default discovery URL for a signer base: `{signer}/discover-orchestrators`. */
-export function getSignerDiscoveryUrl(
-  appClientId?: string | null,
-): string | undefined {
-  const signerUrl = getClientSignerApiUrl(appClientId).trim();
+export function getSignerDiscoveryUrl(): string | undefined {
+  const signerUrl = getClientSignerApiUrl().trim();
   if (!signerUrl) return undefined;
   return buildDiscoverOrchestratorsUrl(signerUrl);
 }
@@ -432,11 +430,11 @@ export async function handleAppScopedSignerTokenExchange(
     throw err;
   }
 
-  const signerUrl = deps.getClientSignerApiUrl(subject.publicClientId);
+  const signerUrl = deps.getClientSignerApiUrl();
   const discoveryOverride = input.discovery_url?.trim();
   const discoveryUrl =
     discoveryOverride ||
-    deps.getSignerDiscoveryUrl(subject.publicClientId) ||
+    deps.getSignerDiscoveryUrl() ||
     (signerUrl ? buildDiscoverOrchestratorsUrl(signerUrl) : undefined);
 
   return buildSignerSessionEnvelope({

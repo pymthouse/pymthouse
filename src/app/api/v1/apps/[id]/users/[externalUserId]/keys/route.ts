@@ -17,7 +17,6 @@ import {
   revokeAppUserApiKey,
 } from "@/lib/app-api-keys";
 import { createLivepeerPythonSdkToken } from "@/lib/livepeer-python-sdk-token";
-import { getClientSignerApiUrl } from "@/lib/signer-proxy";
 import { bearerCredentialFailure, jsonUnauthorized, type GuardResult } from "@/lib/api-guards";
 
 type UserKeysAccess = {
@@ -164,7 +163,6 @@ export async function POST(
 
   const sdkToken = createLivepeerPythonSdkToken({
     apiKey: created.apiKey,
-    signer: getClientSignerApiUrl(clientId),
   });
 
   return NextResponse.json(
