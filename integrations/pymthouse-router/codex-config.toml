@@ -1,0 +1,16 @@
+# Codex — pymthouse OpenAI-compatible router
+# Place at ~/.codex/config.toml (merge with existing config if you have one).
+#
+# The Vela template targets the Responses protocol, but the pymthouse router
+# does not serve /v1/responses (404), so wire_api is "chat" here.
+
+model_provider = "pymthouse"
+model = "Qwen4-35B-A3B"
+
+[model_providers.pymthouse]
+name = "PymtHouse"
+base_url = "https://router.pymthouse.com/v1"
+env_key = "PYMTHOUSE_TOKEN"
+wire_api = "chat"
+supports_websockets = false
+request_max_retries = 0

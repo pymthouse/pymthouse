@@ -1,0 +1,41 @@
+{
+  "models": {
+    "mode": "merge",
+    "providers": {
+      "pymthouse": {
+        "baseUrl": "https://router.pymthouse.com/v1",
+        "apiKey": "${PYMTHOUSE_TOKEN}",
+        "api": "openai-completions",
+        "models": [
+          {
+            "id": "Qwen4-35B-A3B",
+            "name": "Qwen4-35B-A3B"
+          },
+          {
+            "id": "Qwen4-35B-A3B-low",
+            "name": "Qwen4-35B-A3B-low"
+          },
+          {
+            "id": "Qwen4-35B-A3B-high",
+            "name": "Qwen4-35B-A3B-high"
+          },
+          {
+            "id": "Qwen4-35B-A3B-xhigh",
+            "name": "Qwen4-35B-A3B-xhigh"
+          },
+          {
+            "id": "Qwen4-35B-A3B-off",
+            "name": "Qwen4-35B-A3B-off"
+          }
+        ]
+      }
+    }
+  },
+  "agents": {
+    "defaults": {
+      "model": {
+        "primary": "pymthouse/Qwen4-35B-A3B"
+      }
+    }
+  }
+}

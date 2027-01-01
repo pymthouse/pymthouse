@@ -1,0 +1,33 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "pymthouse/Qwen4-35B-A3B",
+  "providers": {
+    "pymthouse": {
+      "name": "PymtHouse",
+      "env": [
+        "PYMTHOUSE_TOKEN"
+      ],
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "baseURL": "https://router.pymthouse.com/v1"
+      },
+      "models": {
+        "Qwen4-35B-A3B": {
+          "name": "Qwen4-35B-A3B"
+        },
+        "Qwen4-35B-A3B-low": {
+          "name": "Qwen4-35B-A3B-low"
+        },
+        "Qwen4-35B-A3B-high": {
+          "name": "Qwen4-35B-A3B-high"
+        },
+        "Qwen4-35B-A3B-xhigh": {
+          "name": "Qwen4-35B-A3B-xhigh"
+        },
+        "Qwen4-35B-A3B-off": {
+          "name": "Qwen4-35B-A3B-off"
+        }
+      }
+    }
+  }
+}
